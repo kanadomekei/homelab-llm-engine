@@ -14,23 +14,24 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 
 | | 1トークン | 備考 |
 |---|---|---|
-| **GPU＋置き場（1層64個中37個）** | **平均29.6ms**（毎秒約34） | 中央値26.0、95%点55.7。1,600トークン |
-| 　うち計算だけ | 約15ms | 全部がGPUにあるとき。別に測定 |
+| **GPU＋置き場（1層64個中37個）** | **平均17.9ms**（毎秒約56） | 中央値14.6、95%点36.9。記録した文章の1,600トークン |
+| 　うち計算だけ | 約7.5ms | 全部がGPUにあるとき。転送と重ねる前に、ランダムな重みで測定 |
 | CPUだけ（transformers） | 約70ms | 段階0の記録時。速度重視のソフトではない |
 
 ### llama.cpp との比較
-**同じ仕組みは llama.cpp にもすでにあり（`--moe-cache-mib`）、この実装より約2倍速いです。** 実用には llama.cpp を勧めます。
+**同じ仕組みは llama.cpp にもすでにあり（`--moe-cache-mib`）、この実装より約1.2倍速いです。** 実用には llama.cpp を勧めます。
 
 | | 1トークン（平均） | 各回 | 入力の処理（1トークン） | ヒット率 | 増えたVRAM |
 |---|---|---|---|---|---|
-| **llama.cpp、置き場あり** | **15.2ms** | 15.7 / 14.7 | 約7ms | 87.8% | 8,437MiB |
-| **この実装** | **30.8ms** | 30.5 / 31.1 | 約31ms | 86.7% | 約8.3GB（別の回に測定） |
+| **llama.cpp、置き場あり** | **15.2ms** | 15.2 / 15.1 | 約8ms | 87.8% | 8,437MiB |
+| **この実装** | **18.3ms** | 18.3 / 18.2 | 約17ms | 86.4% | 約8.3GB（別の回に測定） |
 | llama.cpp、9層分をGPUに固定 | 45.5ms | 41.8 / 49.2 | 約7ms | – | 8,235MiB |
 | llama.cpp、エキスパートは全部CPU | 93.4ms | 1回だけ | 14ms | – | 1,339MiB |
 | llama.cpp、全部CPU | 130.3ms | 1回だけ | 24ms | – | 159MiB |
 
 - 同じ8問、各200トークン。llama.cpp は build 13368（7b923e60a）。CPUは8スレッド。
-- 置き場の大きさとヒット率はほぼ同じなので、2倍の差は計算か転送の速さから来ている（内訳は [NOTES.md](NOTES.md)）。
+- 上の2行は交互に測った。下の3行は、それより前の回の測定（このとき llama.cpp の置き場ありは15.2ms、この実装は改善前で30.8ms）。
+- この実装は、計算を直し、転送を直し、2つを重ねて、30.8ms → 25.4ms → 20.1ms → 18.3msになった（[NOTES.md](NOTES.md)）。
 - 重みの形式が違う（この実装はbf16、llama.cpp は公式のf16。大きさは同じ）。
 - 別の計算がCPUを使っている中で測ったので、CPUを使う下の3行は特に遅めに出ている可能性がある。
 
@@ -67,11 +68,12 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 |---|---|
 | `run.sh` | MAXのコンテナで実行する（ネットワークなし、メモリ上限18GB、チャットは止めない） |
 | `stage0/` | どのエキスパートが選ばれるかを記録し、ヒット率を計算する |
-| `stage1/kernels/expert_cache.mojo` | **置き場の本体**（Mojo）。探す・運ぶ・置き場から直接計算する |
+| `stage1/kernels/expert_cache.mojo` | **置き場の本体**（Mojo）。探す・運ぶ・運びながら計算する |
 | `stage1/` | 本体のPython側（`cache.py`）、検証、転送の速度測定 |
 | `stage2/` | OLMoEをMAXのグラフで書いたもの（`olmoe.py`）、正解データの作成、検証 |
 | `compare/` | llama.cpp と同じ条件で交互に測る |
 | `stage3/` | 置き場を組み込んだ全体（`engine.py`）、検証と速度測定、文章の生成 |
+| `stage4/` | 改善のための測定。計算の部分ごとの時間（`parts.py`）と、転送の速さ（`transfer.py`） |
 | `NOTES.md` | 次の候補、測定の注意、MAXについて分かったこと |
 
 `models/`、`stage0/traces/`、`stage2/ref/`、`.max-cache/`（コンパイル結果）はGitに含めません。どれも下の手順で作り直せます。
@@ -110,6 +112,8 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `./run.sh stage1/bench.py` | 転送の速度 | 1分 |
 | `./run.sh stage2/verify.py models/olmoe stage2/ref` | 置き場なしのモデルが元と一致するか | 1〜3分 |
 | `./run.sh stage3/verify.py models/olmoe stage2/ref stage0/traces` | 置き場ありの全体が元と一致するか、速度 | 4〜6分 |
+| `./run.sh stage4/parts.py models/olmoe grouped gemv route attention` | 計算の部分ごとの時間 | 3分 |
+| `./run.sh stage4/transfer.py` | 同時に読む組の数ごとの転送の速さ | 1〜2分 |
 | `.venv/bin/python compare/run.py GGUFファイル` | llama.cpp との速度の比較 | 約30分 |
 
 比較には、公式の [allenai/OLMoE-1B-7B-0924-Instruct-GGUF](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF) のf16版（約14GB）と、
@@ -120,6 +124,6 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 ## ライセンスと参考にしたもの
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
 
-- `stage1/kernels/expert_cache.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。
+- `stage1/kernels/expert_cache.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
 - MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
 - 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。

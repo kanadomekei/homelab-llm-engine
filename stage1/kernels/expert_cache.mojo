@@ -2,30 +2,32 @@
 
 All expert weights live in pinned host memory. The GPU holds a pool with fewer slots per layer.
 
-- `expert_cache.fetch`: one pool for all layers, as plain bytes (stage 1).
-- `expert_cache.fetch_pair`: one layer whose experts are two matrices, each with its own pool (stage 3).
-- `expert_cache.matmul`: MAX's grouped matmul, reading its weights straight from a pool.
+- `expert_cache.fetch`: finds and copies, for one pool of plain bytes that all layers share (stage 1).
+- `expert_cache.resolve`, then `expert_cache.moe`: finds, then copies while it computes the experts' output (stage 3).
+  Here one layer's experts are two matrices, each with its own pool.
 
-A fetch runs two kinds of GPU kernel:
+The GPU work has two parts:
 
 1. resolve: marks the experts in use, finds them in the slot table, and gives each missing
    expert the least recently used slot that this call does not need.
 2. copy: reads each missing expert straight from pinned host memory into its slot.
 
-It returns the slot of every requested expert. The CPU never waits for the GPU.
+The CPU never waits for the GPU.
 If a call needs more distinct experts than there are slots, nothing is changed, every returned
 slot is -1, and the state's OVERFLOW counter goes up: the caller must split its input.
 
 The design follows `max/kernels/src/kv_cache/hisparse.mojo` in modular/modular, Copyright (c) 2026, Modular Inc.,
+and the product in `expert_cache.moe` follows `max/kernels/src/linalg/grouped_gemv.mojo` there. Both are
 licensed under the Apache License v2.0 with LLVM Exceptions. This file is under the same license; see LICENSE.
 """
 
 import extensibility
+import max.gpu.primitives.warp as warp
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
-from linalg.grouped_matmul import grouped_matmul
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_dim, block_idx, grid_dim, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
+from std.math import exp
 from std.memory import unsafe_stack_allocation
 from std.sys.info import size_of
 from std.utils import StaticTuple
@@ -150,7 +152,8 @@ def _resolve_kernel(
 
 
 comptime COPY_BLOCK = 256
-comptime COPY_GRID = 256
+comptime COPY_GRID = 16
+"""Blocks reading at once. More is slower: with 256, too many reads compete for the PCIe link (stage4/transfer.py)."""
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(COPY_BLOCK)))
@@ -305,14 +308,177 @@ def _pool_bytes[
     return size
 
 
-@extensibility.register("expert_cache.fetch_pair")
-struct ExpertCacheFetchPair:
-    """Like `expert_cache.fetch` for one layer whose experts are two matrices, each with its own pool."""
+comptime MOE_THREADS = 128
+comptime MOE_COPY_BLOCKS = COPY_GRID * COPY_BLOCK // MOE_THREADS  # as many reading threads as in _copy
+comptime MOE_TILE = 32  # output columns per block
+comptime MOE_MAX_ROWS = 8  # most tokens per expert
+comptime MOE_WARPS = MOE_THREADS // 32
+
+
+@always_inline
+def _gemv_block[
+    dtype: DType, //, SWIGLU: Bool
+](
+    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    pool: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    starts: ImmPointer[UInt32, ImmUntrackedOrigin],
+    slot: Int,
+    tile: Int,
+    n: Int,
+    k: Int,
+    sums: MutPointer[Float32, MutUntrackedOrigin, address_space=.shared],
+):
+    """Computes MOE_TILE output columns for the tokens of the expert in `slot`.
+
+    With SWIGLU, a source row holds two halves of `k` values, and the input is silu(first) * second.
+    """
+    comptime VEC = 16 // size_of[Scalar[dtype]]()
+    var start = Int(starts[unsafe_offset=slot])
+    var rows = Int(starts[unsafe_offset=slot + 1]) - start
+    var tid = Int(thread_idx.x)
+    var warp_at = tid // 32 * MOE_MAX_ROWS
+    var n0 = tile * MOE_TILE
+    var weights = pool.unsafe_offset((slot * n + n0) * k)
+    var acc = SIMD[DType.float32, MOE_TILE](0)
+    for r in range(rows):
+        comptime for j in range(MOE_TILE):
+            acc[j] = 0
+        var row = src.unsafe_offset((start + r) * (2 * k if SWIGLU else k))
+        for k0 in range(tid * VEC, k, MOE_THREADS * VEC):
+            var x = row.unsafe_offset(k0).unsafe_load[width=VEC, alignment=16]().cast[DType.float32]()
+            comptime if SWIGLU:
+                var up = row.unsafe_offset(k + k0).unsafe_load[width=VEC, alignment=16]().cast[DType.float32]()
+                x = x / (1 + exp(-x)) * up
+            comptime for j in range(MOE_TILE):
+                var w = weights.unsafe_offset(j * k + k0).unsafe_load[width=VEC, alignment=16]().cast[DType.float32]()
+                comptime for i in range(VEC):
+                    acc[j] += x[i] * w[i]
+        comptime for j in range(MOE_TILE):
+            var part = warp.sum(acc[j])
+            if tid % 32 == 0:
+                sums[unsafe_offset=(warp_at + r) * MOE_TILE + j] = part
+    barrier()
+    if tid < MOE_TILE:
+        for r in range(rows):
+            var total = Float32(0)
+            for w in range(MOE_WARPS):
+                total += sums[unsafe_offset=(w * MOE_MAX_ROWS + r) * MOE_TILE + tid]
+            dst[unsafe_offset=(start + r) * n + n0 + tid] = total.cast[dtype]()
+
+
+@__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
+@__name(t"expert_cache_moe_{STAGE}")
+def _moe_kernel[
+    dtype: DType, STAGE: Int
+](
+    y: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    h: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    x: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    pool_a: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    pool_b: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    host: ImmPointer[UInt8, ImmUntrackedOrigin],
+    state: ImmPointer[Int32, ImmUntrackedOrigin],
+    starts: ImmPointer[UInt32, ImmUntrackedOrigin],
+    slots_arg: Int32,
+    dim_arg: Int32,
+    ffn_arg: Int32,
+):
+    """Runs one step of `expert_cache.moe`. The first blocks copy, so they start at once; the rest compute."""
+    var slots = Int(slots_arg)
+    var dim = Int(dim_arg)
+    var ffn = Int(ffn_arg)
+    var misses = Int(state[unsafe_offset=MISSES])
+    var block = Int(block_idx.x)
+    comptime if STAGE < 2:
+        if block < MOE_COPY_BLOCKS:
+            var pool = (pool_a if STAGE == 0 else pool_b).unsafe_bitcast[UInt8]()
+            var pieces = (2 if STAGE == 0 else 1) * ffn * dim * size_of[Scalar[dtype]]() // 16
+            var total = misses * pieces
+            var piece = block * MOE_THREADS + Int(thread_idx.x)
+            while piece < total:
+                var m = piece // pieces
+                var at = 16 * (piece - m * pieces)
+                var slot = Int(state[unsafe_offset=MISS_SLOT + m])
+                var expert = Int(state[unsafe_offset=MISS_EXPERT + m])
+                var data = host.unsafe_offset(expert * 16 * pieces + at).unsafe_load[width=16, alignment=16]()
+                pool.unsafe_offset(slot * 16 * pieces + at).unsafe_store[width=16, alignment=16](0, data)
+                piece += MOE_COPY_BLOCKS * MOE_THREADS
+            return
+        block -= MOE_COPY_BLOCKS
+
+    # The blocks take the slots in turn. `up` makes h from x with the first matrix; otherwise y from h with the second.
+    var up_blocks = slots * (2 * ffn // MOE_TILE)
+    var up = STAGE == 0 or (STAGE == 1 and block < up_blocks)
+    comptime if STAGE == 1:
+        if not up:
+            block -= up_blocks
+    var slot = block % slots
+    if starts[unsafe_offset=slot] == starts[unsafe_offset=slot + 1]:
+        return
+    var missing = False
+    for m in range(misses):
+        if Int(state[unsafe_offset=MISS_SLOT + m]) == slot:
+            missing = True
+    # Step 0: up for the experts already here. Step 1: up for the new ones, down for the others. Step 2: down for the new ones.
+    if missing != (STAGE == 2 or (STAGE == 1 and up)):
+        return
+    var sums = unsafe_stack_allocation[MOE_WARPS * MOE_MAX_ROWS * MOE_TILE, Float32, address_space=.shared]()
+    var sums_ptr = sums.unsafe_origin_cast[MutUntrackedOrigin]()
+    if up:
+        comptime if STAGE < 2:
+            _gemv_block[False](h, x, pool_a.as_imm(), starts, slot, block // slots, 2 * ffn, dim, sums_ptr)
+    else:
+        comptime if STAGE > 0:
+            _gemv_block[True](y, h.as_imm(), pool_b.as_imm(), starts, slot, block // slots, dim, ffn, sums_ptr)
+
+
+@extensibility.register("expert_cache.resolve")
+struct ExpertCacheResolve:
+    """Finds a slot for every requested expert and queues the misses. `expert_cache.moe` must follow and copy them."""
 
     @staticmethod
     def execute(
         slots: Some[Output & Tensor],
         experts: Some[Input & Tensor],
+        state: Some[MutableInput & Tensor],
+        layer: UInt32,
+        num_experts: UInt32,
+        num_slots: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(slots), TileTensorable)
+        comptime assert conforms_to(type_of(experts), TileTensorable)
+        comptime assert conforms_to(type_of(state), TileTensorable)
+        var experts_t = experts.to_tile_tensor[.int32]()
+        var state_t = state.to_tile_tensor[.int32]()
+        if Int(state_t.dim[1]()) != STATE_WIDTH or Int(layer) >= Int(state_t.dim[0]()):
+            raise Error("expert_cache: bad state shape or layer")
+        _resolve(
+            slots.to_tile_tensor[.int32]().unsafe_ptr(),
+            experts_t.unsafe_ptr().as_imm(),
+            state_t.unsafe_ptr().unsafe_offset(Int(layer) * STATE_WIDTH),
+            Int(experts_t.dim[0]()) * Int(experts_t.dim[1]()),
+            Int(num_experts),
+            Int(num_slots),
+            ctx,
+        )
+
+
+@extensibility.register("expert_cache.moe")
+struct ExpertCacheMoe:
+    """The experts' SwiGLU, computed while the missing experts are copied.
+
+    `x` holds the tokens in slot order, `starts` the first row of each slot, at most 8 rows per slot.
+    `h` is working space. The new experts' weights arrive in `pool_a` and `pool_b`.
+    """
+
+    @staticmethod
+    def execute(
+        y: Some[Output & Tensor],
+        h: Some[Output & Tensor],
+        x: Some[Input & Tensor],
+        starts: Some[Input & Tensor],
         state: Some[MutableInput & Tensor],
         pool_a: Some[MutableInput & Tensor],
         pool_b: Some[MutableInput & Tensor],
@@ -321,86 +487,53 @@ struct ExpertCacheFetchPair:
         layer: UInt32,
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(slots), TileTensorable)
-        comptime assert conforms_to(type_of(experts), TileTensorable)
+        comptime assert conforms_to(type_of(y), TileTensorable)
+        comptime assert conforms_to(type_of(h), TileTensorable)
+        comptime assert conforms_to(type_of(x), TileTensorable)
+        comptime assert conforms_to(type_of(starts), TileTensorable)
         comptime assert conforms_to(type_of(state), TileTensorable)
         comptime assert conforms_to(type_of(pool_a), TileTensorable)
         comptime assert conforms_to(type_of(pool_b), TileTensorable)
         comptime assert conforms_to(type_of(host_a), TileTensorable)
         comptime assert conforms_to(type_of(host_b), TileTensorable)
-        comptime assert type_of(experts).rank == 2 and type_of(state).rank == 2
-        comptime assert ctx.target.is_gpu(), "expert_cache.fetch_pair runs on the GPU"
-        comptime A = type_of(pool_a).dtype
-        comptime B = type_of(pool_b).dtype
-
-        var experts_t = experts.to_tile_tensor[.int32]()
-        var state_t = state.to_tile_tensor[.int32]()
-        var pa = pool_a.to_tile_tensor[A]()
-        var pb = pool_b.to_tile_tensor[B]()
-        var ha = host_a.to_tile_tensor[A]()
-        var hb = host_b.to_tile_tensor[B]()
+        comptime D = type_of(x).dtype
+        var pa = pool_a.to_tile_tensor[D]()
+        var pb = pool_b.to_tile_tensor[D]()
         var num_slots = Int(pa.dim[0]())
-        var num_experts = Int(ha.dim[0]())
-        var size_a = _pool_bytes(pool_a, host_a, num_slots, num_experts)
-        var size_b = _pool_bytes(pool_b, host_b, num_slots, num_experts)
-        if Int(state_t.dim[1]()) != STATE_WIDTH or Int(layer) >= Int(state_t.dim[0]()):
-            raise Error("expert_cache: bad state shape or layer")
-        var count = Int(experts_t.dim[0]()) * Int(experts_t.dim[1]())
-        if count == 0:
-            return
+        var dim = Int(pa.dim[2]())
+        var ffn = Int(pb.dim[2]())
+        var num_experts = Int(host_a.to_tile_tensor[D]().dim[0]())
+        _ = _pool_bytes(pool_a, host_a, num_slots, num_experts)
+        _ = _pool_bytes(pool_b, host_b, num_slots, num_experts)
+        if Int(pa.dim[1]()) != 2 * ffn or Int(pb.dim[1]()) != dim:
+            raise Error("expert_cache: the pools must be [slots, 2 * ffn, dim] and [slots, dim, ffn]")
+        if dim % MOE_TILE != 0 or ffn % MOE_TILE != 0:
+            raise Error("expert_cache: dim and ffn must be multiples of ", MOE_TILE)
+        var state_row = state.to_tile_tensor[.int32]().unsafe_ptr().unsafe_offset(Int(layer) * STATE_WIDTH)
+        var up_blocks = num_slots * (2 * ffn // MOE_TILE)
+        var down_blocks = num_slots * (dim // MOE_TILE)
 
-        var state_row = state_t.unsafe_ptr().unsafe_offset(Int(layer) * STATE_WIDTH)
-        _resolve(
-            slots.to_tile_tensor[.int32]().unsafe_ptr(),
-            experts_t.unsafe_ptr().as_imm(),
-            state_row,
-            count,
-            num_experts,
-            num_slots,
-            ctx,
-        )
-        _copy(
-            pa.unsafe_ptr().unsafe_bitcast[UInt8](),
-            ha.unsafe_ptr().as_imm().unsafe_bitcast[UInt8](),
-            state_row.as_imm(),
-            size_a,
-            ctx,
-        )
-        _copy(
-            pb.unsafe_ptr().unsafe_bitcast[UInt8](),
-            hb.unsafe_ptr().as_imm().unsafe_bitcast[UInt8](),
-            state_row.as_imm(),
-            size_b,
-            ctx,
-        )
-
-
-@extensibility.register("expert_cache.matmul")
-struct ExpertCacheMatmul:
-    """`matmul.grouped.ragged` with its weights read straight from a pool, which is a mutable buffer."""
-
-    @staticmethod
-    def execute(
-        c: Some[Output & Tensor],
-        a: Some[Input & Tensor],
-        pool: Some[MutableInput & Tensor],
-        starts: Some[Input & Tensor],
-        ids: Some[Input & Tensor],
-        stats: Some[Input & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        comptime assert conforms_to(type_of(c), TileTensorable)
-        comptime assert conforms_to(type_of(a), TileTensorable)
-        comptime assert conforms_to(type_of(pool), TileTensorable)
-        comptime assert conforms_to(type_of(starts), TileTensorable)
-        comptime assert conforms_to(type_of(ids), TileTensorable)
-        comptime assert conforms_to(type_of(stats), TileTensorable)
-        grouped_matmul(
-            c.to_tile_tensor[type_of(c).dtype](),
-            a.to_tile_tensor[type_of(a).dtype]().as_imm(),
-            pool.to_tile_tensor[type_of(pool).dtype]().as_imm(),
-            starts.to_tile_tensor[.uint32]().as_imm(),
-            ids.to_tile_tensor[.int32]().as_imm(),
-            stats.to_tile_tensor[.uint32]().as_imm(),
-            ctx,
-        )
+        comptime for STAGE in range(3):
+            var host = (host_a.to_tile_tensor[D]().unsafe_ptr().as_imm().unsafe_bitcast[UInt8]().unsafe_origin_cast[ImmUntrackedOrigin]())
+            comptime if STAGE == 1:
+                host = host_b.to_tile_tensor[D]().unsafe_ptr().as_imm().unsafe_bitcast[UInt8]().unsafe_origin_cast[ImmUntrackedOrigin]()
+            var grid = MOE_COPY_BLOCKS + up_blocks
+            comptime if STAGE == 1:
+                grid += down_blocks
+            comptime if STAGE == 2:
+                grid = down_blocks
+            ctx.enqueue_function[_moe_kernel[D, STAGE]](
+                y.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                h.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                x.to_tile_tensor[D]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                pa.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                pb.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                host,
+                state_row.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                starts.to_tile_tensor[.uint32]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                Int32(num_slots),
+                Int32(dim),
+                Int32(ffn),
+                grid_dim=grid,
+                block_dim=MOE_THREADS,
+            )

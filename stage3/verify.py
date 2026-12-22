@@ -4,6 +4,7 @@ Prompts go in small chunks, the rest one token at a time, as in a chat. Usage: v
 """
 import json
 from engine import *
+from cache import OWNER
 
 model, refs, traces = map(Path, sys.argv[1:4]); slots = int(sys.argv[4]) if len(sys.argv) > 4 else 37
 say = lambda *a: print(*a, flush=True)
@@ -24,4 +25,12 @@ say(f"transformers-bf16: error {err(hf):.2%}, same top token {acc(hf):.2%}")
 ok = err(got) < 1.25 * err(hf) and acc(got) > acc(hf) - 0.01
 say(f"MAX + cache:       error {err(got):.2%}, same top token {acc(got):.2%}  {'OK' if ok else 'FAIL'}")
 say(f"{len(ms)} single-token steps, {slots} slots: hit rate {1 - miss / need:.1%}, mean {np.mean(ms):.1f} ms, median {np.median(ms):.1f}, p95 {np.percentile(ms, 95):.1f}")
+state, held, wrong, per = e.state.to(CPU()).to_numpy(), 0, 0, 5 + len(layer_shapes(e.c))
+for l in range(e.c.layers):                                    # what the copies left in VRAM, against the originals in RAM
+    _, *pools = e.inputs[4 + l * per:7 + l * per]; hosts = e.inputs[7 + l * per:9 + l * per]
+    for pool, host in zip(pools, hosts):
+        pool, host = pool.view(DType.uint16).to(CPU()).to_numpy(), host.view(DType.uint16).to_numpy()
+        for slot, owner in enumerate(state[l, OWNER:OWNER + slots]):
+            if owner: held += 1; wrong += not np.array_equal(pool[slot], host[owner - 1])
+say(f"cache contents: {held} matrices checked, {wrong} differ from RAM"); ok = ok and held and not wrong
 sys.exit(not ok)

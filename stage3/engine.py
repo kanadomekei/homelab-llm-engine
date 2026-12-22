@@ -12,10 +12,16 @@ from max.driver import CPU  # noqa: E402
 from cache import OVERFLOW, TOTAL_MISS, TOTAL_NEED, WIDTH, pinned  # noqa: E402
 
 
-def matmul_in_pool(x, pool, starts, ids, stats):
-    """grouped_matmul_ragged on a buffer. The normal op needs a tensor, and loading the pool as one copies all of it."""
-    return ops.inplace_custom("expert_cache.matmul", device=GPU, values=[x, pool, starts, ids, stats],
-                              out_types=[TensorType(BF, [x.shape[0], pool.shape[1]], GPU)])[0].tensor
+def moe_while_copying(x, weight, index, l, state, pools, hosts, c):
+    """`moe` for one layer that computes with the experts already in VRAM while the missing ones arrive."""
+    cpu, slots = DeviceRef.CPU(), int(pools[0].shape[0]); u32 = lambda v: ops.constant(v, DType.uint32, device=cpu)
+    slot = ops.inplace_custom("expert_cache.resolve", device=GPU, values=[index, state, u32(l), u32(c.experts), u32(slots)],
+                              out_types=[TensorType(DType.int32, index.shape, GPU)])[0].tensor
+    order, starts, restore, *_ = moe_create_indices(ops.reshape(slot, [-1]), slots)
+    x = ops.gather(x, (order // c.k).cast(DType.int32), axis=0)
+    y = ops.inplace_custom("expert_cache.moe", device=GPU, values=[x, starts, state, *pools, *hosts, u32(l)],
+                           out_types=[TensorType(BF, x.shape, GPU), TensorType(BF, [x.shape[0], 2 * c.ffn], GPU)])[0].tensor
+    return moe_finalize(y, restore, weight, BF)
 
 
 def model_graph(c, slots, max_len):
@@ -35,10 +41,7 @@ def model_graph(c, slots, max_len):
             x = x + attention(rms_norm(x, w["input_layernorm"], c.eps), w, kv.buffer, start, pos, max_len, c)
             y = rms_norm(x, w["post_attention_layernorm"], c.eps)
             weight, index = route(y, w["mlp.gate"], c)
-            slot = ops.inplace_custom("expert_cache.fetch_pair", device=GPU, out_types=[TensorType(DType.int32, index.shape, GPU)],
-                                      values=[index, state.buffer, pool_gu.buffer, pool_dn.buffer, host_gu.tensor, host_dn.tensor,
-                                              ops.constant(l, DType.uint32, device=cpu)])[0].tensor
-            x = x + moe(y, weight, slot, pool_gu.buffer, pool_dn.buffer, c, matmul_in_pool)
+            x = x + moe_while_copying(y, weight, index, l, state.buffer, [pool_gu.buffer, pool_dn.buffer], [host_gu.tensor, host_dn.tensor], c)
         logits = linear(rms_norm(x, norm.tensor, c.eps), lm.tensor).cast(F32)
         g.output(logits, ops.argmax(logits[-1, :], axis=-1))
     return g
@@ -48,6 +51,7 @@ class Engine(Runtime):
     def __init__(self, model, slots=37, max_len=512, log=print, layers=None):
         super().__init__(model); c, t = self.c, time.time(); c.layers = layers or c.layers; self.slots, self.max_len = slots, max_len
         self.chunk = slots // c.k                              # this many tokens can never need more experts than slots
+        assert self.chunk <= 8                                 # the most rows per expert that expert_cache.moe takes
         self.model = self.load(model_graph(c, slots, max_len)); log(f"compiled in {time.time() - t:.0f}s"); t = time.time()
         self.state = Buffer.from_numpy(np.zeros((c.layers, WIDTH), np.int32)).to(self.dev)
         self.inputs = [self.state, *(self.bf16(self.w[n]) for n in ("model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"))]
