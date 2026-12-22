@@ -1,5 +1,8 @@
 # homelab-llm-engine
 
+Running a mixture-of-experts model larger than VRAM on one home GPU: every expert stays in pinned RAM, and an LRU cache
+keeps the recently used ones in VRAM. Built as a custom Mojo operation for Modular MAX. A learning project; the docs are in Japanese.
+
 VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすための実験です。
 エキスパート（MoEの計算部品）は全部RAMに置き、最近使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。
 [Modular MAX](https://docs.modular.com/max) に外付けの追加部品として作っていて、MAX本体は改造していません。学習・研究用です。
@@ -54,7 +57,7 @@ llama.cpp とは未比較です。
 | `stage1/` | 本体のPython側（`cache.py`）、検証、転送の速度測定 |
 | `stage2/` | OLMoEをMAXのグラフで書いたもの（`olmoe.py`）、正解データの作成、検証 |
 | `stage3/` | 置き場を組み込んだ全体（`engine.py`）、検証と速度測定、文章の生成 |
-| `HANDOFF.md` | 作業を続けるための状況、注意点、MAXについて分かったこと |
+| `NOTES.md` | 次の候補、測定の注意、MAXについて分かったこと |
 
 `models/`、`stage0/traces/`、`stage2/ref/`、`.max-cache/`（コンパイル結果）はGitに含めません。どれも下の手順で作り直せます。
 
@@ -95,5 +98,9 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 
 段階3はVRAMを約8.5GB使うので、他のGPUの検証と同時に動かさないでください。
 
-## 参考にしたもの
-置き場の処理は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Apache-2.0 with LLVM exceptions）の設計を参考にしています。
+## ライセンスと参考にしたもの
+このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
+
+- `stage1/kernels/expert_cache.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。
+- MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
+- 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。

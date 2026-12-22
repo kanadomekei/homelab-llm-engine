@@ -4,3 +4,4 @@ __pycache__/
 /stage0/traces/
 /.max-cache/
 /stage2/ref/
+/HANDOFF.md

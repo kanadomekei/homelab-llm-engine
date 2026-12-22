@@ -16,7 +16,8 @@ It returns the slot of every requested expert. The CPU never waits for the GPU.
 If a call needs more distinct experts than there are slots, nothing is changed, every returned
 slot is -1, and the state's OVERFLOW counter goes up: the caller must split its input.
 
-The design follows `kv_cache/hisparse.mojo` in modular/modular (Apache-2.0 with LLVM exceptions).
+The design follows `max/kernels/src/kv_cache/hisparse.mojo` in modular/modular, Copyright (c) 2026, Modular Inc.,
+licensed under the Apache License v2.0 with LLVM Exceptions. This file is under the same license; see LICENSE.
 """
 
 import extensibility
