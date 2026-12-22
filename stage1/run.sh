@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs a stage 1 script in the MAX container: no network, chat keeps running. Usage: run.sh SCRIPT [args...]
+set -euo pipefail
+R="$(cd "$(dirname "$0")/.." && pwd)"; mkdir -p "$R/.max-cache/compiler"
+exec docker run --rm --name "expert-cache-$$" --network none --device nvidia.com/gpu=all --user "$(id -u):$(id -g)" \
+  --cpus 6 --cpu-shares 512 --memory 10g --memory-swap 10g --ulimit memlock=-1 \
+  -e HOME=/tmp -e MODULAR_MAX_CACHE_DIR=/cache -e MAX_SERVE_DISABLE_TELEMETRY=1 -e OTEL_SDK_DISABLED=true \
+  -e PYTHONDONTWRITEBYTECODE=1 -v "$R/.max-cache:/cache" -v "$R/.max-cache/compiler:/opt/venv/share/max/cache" -v "$R:/repo:ro" -w /repo \
+  --entrypoint python modular/max-nvidia-full:26.8.0 -u "$@"

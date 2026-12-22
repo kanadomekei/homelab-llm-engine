@@ -1,0 +1,10 @@
+[
+ {"id":"en_chat","text":"I have a free weekend and like quiet places. Suggest how to spend it, and explain your reasons in detail."},
+ {"id":"en_science","text":"Explain step by step why the sky is blue but sunsets are red, for a high school student."},
+ {"id":"en_story","text":"Write a short story about a lighthouse keeper who finds a message in a bottle."},
+ {"id":"en_math","text":"A train leaves at 9:00 at 60 km/h. A second train leaves the same station at 10:00 at 90 km/h on the same track. When does it catch up? Show every step, then solve the general case with speeds u and v."},
+ {"id":"code_py","text":"Write a Python class implementing an LRU cache with get and put in O(1), then write unit tests for it."},
+ {"id":"code_sql","text":"Write SQL to create tables for customers, orders and order items, then a query for the top 10 customers by revenue per month."},
+ {"id":"ja_chat","text":"日本の四季について、それぞれの季節の特徴と楽しみ方を詳しく説明してください。"},
+ {"id":"en_long","text":"Read these notes and write a detailed summary with action items.\n\nNotes: The team met on Monday to discuss the migration of the storage server. Alice reported that the old disks show rising error counts and should be replaced within the month. Bob prefers to buy two new NVMe drives and mirror them, while Carol suggested keeping one hard disk for backups because capacity is cheaper there. The budget is limited to 600 dollars. A test restore has not been done since spring, and everyone agreed that this is the largest risk. The network upgrade was postponed because the new switch has not arrived. Dave will ask the supplier for a delivery date. The group also discussed monitoring: alerts are currently sent to an address nobody reads, so they should go to the shared chat instead. Finally, documentation is out of date, and new members have trouble finding the recovery steps. The next meeting is in two weeks, and each owner should bring a short written status."}
+]

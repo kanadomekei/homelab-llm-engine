@@ -1,0 +1,14 @@
+[project]
+name = "homelab-llm-engine"
+version = "0.0.1"
+description = "Experiments in running MoE models larger than VRAM on a single home GPU"
+requires-python = ">=3.12"
+dependencies = ["torch", "transformers", "numpy", "accelerate"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
