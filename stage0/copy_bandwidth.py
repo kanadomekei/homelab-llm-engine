@@ -1,4 +1,4 @@
-import time, inspect
+import time
 import max.driver as D
 from max.dtype import DType
 from max._core.driver import Usage

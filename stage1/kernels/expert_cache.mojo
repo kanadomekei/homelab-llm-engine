@@ -1,7 +1,12 @@
 """An LRU expert cache: finds the experts a step needs and copies the missing ones into VRAM.
 
-All expert weights live in pinned host memory, `[layers, experts, bytes]`. The GPU holds a
-pool, `[layers, slots, bytes]`. For one layer, `expert_cache.fetch` runs two GPU kernels:
+All expert weights live in pinned host memory. The GPU holds a pool with fewer slots per layer.
+
+- `expert_cache.fetch`: one pool for all layers, as plain bytes (stage 1).
+- `expert_cache.fetch_pair`: one layer whose experts are two matrices, each with its own pool (stage 3).
+- `expert_cache.matmul`: MAX's grouped matmul, reading its weights straight from a pool.
+
+A fetch runs two kinds of GPU kernel:
 
 1. resolve: marks the experts in use, finds them in the slot table, and gives each missing
    expert the least recently used slot that this call does not need.
@@ -16,10 +21,12 @@ The design follows `kv_cache/hisparse.mojo` in modular/modular (Apache-2.0 with 
 
 import extensibility
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from linalg.grouped_matmul import grouped_matmul
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_dim, block_idx, grid_dim, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
 from std.memory import unsafe_stack_allocation
+from std.sys.info import size_of
 from std.utils import StaticTuple
 
 comptime MAX_EXPERTS = 64
@@ -170,6 +177,48 @@ def _copy_kernel(
         piece += step
 
 
+def _resolve(
+    slots: MutPointer[Int32, _],
+    experts: ImmPointer[Int32, _],
+    state_row: MutPointer[Int32, _],
+    count: Int,
+    num_experts: Int,
+    num_slots: Int,
+    ctx: DeviceContext,
+) raises:
+    if num_slots > MAX_EXPERTS or num_experts > MAX_EXPERTS:
+        raise Error("expert_cache: at most ", MAX_EXPERTS, " experts and slots per layer")
+    ctx.enqueue_function[_resolve_kernel](
+        slots.unsafe_origin_cast[MutUntrackedOrigin](),
+        experts.unsafe_origin_cast[ImmUntrackedOrigin](),
+        state_row.unsafe_origin_cast[MutUntrackedOrigin](),
+        Int32(count),
+        Int32(num_experts),
+        Int32(num_slots),
+        grid_dim=1,
+        block_dim=MAX_EXPERTS,
+    )
+
+
+def _copy(
+    pool: MutPointer[UInt8, _],
+    host: ImmPointer[UInt8, _],
+    state_row: ImmPointer[Int32, _],
+    expert_bytes: Int,
+    ctx: DeviceContext,
+) raises:
+    if expert_bytes % 16 != 0:
+        raise Error("expert_cache: expert size must be a multiple of 16 bytes")
+    ctx.enqueue_function[_copy_kernel](
+        pool.unsafe_origin_cast[MutUntrackedOrigin](),
+        host.unsafe_origin_cast[ImmUntrackedOrigin](),
+        state_row.unsafe_origin_cast[ImmUntrackedOrigin](),
+        Int64(expert_bytes),
+        grid_dim=COPY_GRID,
+        block_dim=COPY_BLOCK,
+    )
+
+
 @extensibility.register("expert_cache.fetch")
 struct ExpertCacheFetch:
     @staticmethod
@@ -201,10 +250,8 @@ struct ExpertCacheFetch:
         var num_slots = Int(pool_t.dim[1]())
         var num_experts = Int(host_t.dim[1]())
         var size = Int(pool_t.dim[2]())
-        if Int(host_t.dim[2]()) != size or size % 16 != 0:
-            raise Error("expert_cache: expert sizes must match and be a multiple of 16 bytes")
-        if num_slots > MAX_EXPERTS or num_experts > MAX_EXPERTS:
-            raise Error("expert_cache: at most ", MAX_EXPERTS, " experts and slots per layer")
+        if Int(host_t.dim[2]()) != size:
+            raise Error("expert_cache: pool and host expert sizes differ")
         if Int(state_t.dim[1]()) != STATE_WIDTH:
             raise Error("expert_cache: state must be ", STATE_WIDTH, " wide")
         if (
@@ -218,26 +265,141 @@ struct ExpertCacheFetch:
             return
 
         var state_row = state_t.unsafe_ptr().unsafe_offset(l * STATE_WIDTH)
-        ctx.enqueue_function[_resolve_kernel](
-            slots.to_tile_tensor[.int32]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-            experts_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            state_row.unsafe_origin_cast[MutUntrackedOrigin](),
-            Int32(count),
-            Int32(num_experts),
-            Int32(num_slots),
-            grid_dim=1,
-            block_dim=MAX_EXPERTS,
+        _resolve(
+            slots.to_tile_tensor[.int32]().unsafe_ptr(),
+            experts_t.unsafe_ptr().as_imm(),
+            state_row,
+            count,
+            num_experts,
+            num_slots,
+            ctx,
         )
-        ctx.enqueue_function[_copy_kernel](
-            pool_t.unsafe_ptr()
-            .unsafe_offset(l * num_slots * size)
-            .unsafe_origin_cast[MutUntrackedOrigin](),
-            host_t.unsafe_ptr()
-            .as_imm()
-            .unsafe_offset(l * num_experts * size)
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
-            state_row.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            Int64(size),
-            grid_dim=COPY_GRID,
-            block_dim=COPY_BLOCK,
+        _copy(
+            pool_t.unsafe_ptr().unsafe_offset(l * num_slots * size),
+            host_t.unsafe_ptr().as_imm().unsafe_offset(l * num_experts * size),
+            state_row.as_imm(),
+            size,
+            ctx,
+        )
+
+
+def _pool_bytes[
+    T: Tensor
+](pool: T, host: Some[Tensor], num_slots: Int, num_experts: Int) raises -> Int:
+    """Checks one pool against its host copy and returns the bytes per expert."""
+    comptime assert conforms_to(T, TileTensorable)
+    comptime assert conforms_to(type_of(host), TileTensorable)
+    comptime assert T.rank == 3 and type_of(host).rank == 3, "pool and host must be [slots or experts, out, in]"
+    comptime assert T.dtype == type_of(host).dtype, "pool and host must have the same dtype"
+    var p = pool.to_tile_tensor[T.dtype]()
+    var h = host.to_tile_tensor[T.dtype]()
+    var size = Int(p.dim[1]()) * Int(p.dim[2]()) * size_of[Scalar[T.dtype]]()
+    if (
+        Int(p.dim[0]()) != num_slots
+        or Int(h.dim[0]()) != num_experts
+        or Int(h.dim[1]()) != Int(p.dim[1]())
+        or Int(h.dim[2]()) != Int(p.dim[2]())
+    ):
+        raise Error("expert_cache: pool and host shapes do not match")
+    return size
+
+
+@extensibility.register("expert_cache.fetch_pair")
+struct ExpertCacheFetchPair:
+    """Like `expert_cache.fetch` for one layer whose experts are two matrices, each with its own pool."""
+
+    @staticmethod
+    def execute(
+        slots: Some[Output & Tensor],
+        experts: Some[Input & Tensor],
+        state: Some[MutableInput & Tensor],
+        pool_a: Some[MutableInput & Tensor],
+        pool_b: Some[MutableInput & Tensor],
+        host_a: Some[Input & Tensor],
+        host_b: Some[Input & Tensor],
+        layer: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(slots), TileTensorable)
+        comptime assert conforms_to(type_of(experts), TileTensorable)
+        comptime assert conforms_to(type_of(state), TileTensorable)
+        comptime assert conforms_to(type_of(pool_a), TileTensorable)
+        comptime assert conforms_to(type_of(pool_b), TileTensorable)
+        comptime assert conforms_to(type_of(host_a), TileTensorable)
+        comptime assert conforms_to(type_of(host_b), TileTensorable)
+        comptime assert type_of(experts).rank == 2 and type_of(state).rank == 2
+        comptime assert ctx.target.is_gpu(), "expert_cache.fetch_pair runs on the GPU"
+        comptime A = type_of(pool_a).dtype
+        comptime B = type_of(pool_b).dtype
+
+        var experts_t = experts.to_tile_tensor[.int32]()
+        var state_t = state.to_tile_tensor[.int32]()
+        var pa = pool_a.to_tile_tensor[A]()
+        var pb = pool_b.to_tile_tensor[B]()
+        var ha = host_a.to_tile_tensor[A]()
+        var hb = host_b.to_tile_tensor[B]()
+        var num_slots = Int(pa.dim[0]())
+        var num_experts = Int(ha.dim[0]())
+        var size_a = _pool_bytes(pool_a, host_a, num_slots, num_experts)
+        var size_b = _pool_bytes(pool_b, host_b, num_slots, num_experts)
+        if Int(state_t.dim[1]()) != STATE_WIDTH or Int(layer) >= Int(state_t.dim[0]()):
+            raise Error("expert_cache: bad state shape or layer")
+        var count = Int(experts_t.dim[0]()) * Int(experts_t.dim[1]())
+        if count == 0:
+            return
+
+        var state_row = state_t.unsafe_ptr().unsafe_offset(Int(layer) * STATE_WIDTH)
+        _resolve(
+            slots.to_tile_tensor[.int32]().unsafe_ptr(),
+            experts_t.unsafe_ptr().as_imm(),
+            state_row,
+            count,
+            num_experts,
+            num_slots,
+            ctx,
+        )
+        _copy(
+            pa.unsafe_ptr().unsafe_bitcast[UInt8](),
+            ha.unsafe_ptr().as_imm().unsafe_bitcast[UInt8](),
+            state_row.as_imm(),
+            size_a,
+            ctx,
+        )
+        _copy(
+            pb.unsafe_ptr().unsafe_bitcast[UInt8](),
+            hb.unsafe_ptr().as_imm().unsafe_bitcast[UInt8](),
+            state_row.as_imm(),
+            size_b,
+            ctx,
+        )
+
+
+@extensibility.register("expert_cache.matmul")
+struct ExpertCacheMatmul:
+    """`matmul.grouped.ragged` with its weights read straight from a pool, which is a mutable buffer."""
+
+    @staticmethod
+    def execute(
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        pool: Some[MutableInput & Tensor],
+        starts: Some[Input & Tensor],
+        ids: Some[Input & Tensor],
+        stats: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(pool), TileTensorable)
+        comptime assert conforms_to(type_of(starts), TileTensorable)
+        comptime assert conforms_to(type_of(ids), TileTensorable)
+        comptime assert conforms_to(type_of(stats), TileTensorable)
+        grouped_matmul(
+            c.to_tile_tensor[type_of(c).dtype](),
+            a.to_tile_tensor[type_of(a).dtype]().as_imm(),
+            pool.to_tile_tensor[type_of(pool).dtype]().as_imm(),
+            starts.to_tile_tensor[.uint32]().as_imm(),
+            ids.to_tile_tensor[.int32]().as_imm(),
+            stats.to_tile_tensor[.uint32]().as_imm(),
+            ctx,
         )

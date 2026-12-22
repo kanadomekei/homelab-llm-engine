@@ -10,7 +10,7 @@ def timed(x):
     t = time.perf_counter(); c.fetch_device(x); c.dev.synchronize(); return (time.perf_counter() - t) * 1e3
 def reset(): c.state.inplace_copy_from(Buffer.from_numpy(np.zeros((2, WIDTH), np.int32)))
 
-src = Buffer(DType.uint8, [SIZE], device=c.dev, usage=Usage.STAGING); dst = Buffer(DType.uint8, [SIZE], device=c.dev)
+src = pinned(c.dev, DType.uint8, [SIZE]); dst = Buffer(DType.uint8, [SIZE], device=c.dev)
 r = []
 for _ in range(7):
     t = time.perf_counter()

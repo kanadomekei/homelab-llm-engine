@@ -8,7 +8,22 @@ from max.engine import InferenceSession
 from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 from max._core.driver import Usage
 
+# The layout of one layer's state row, as in kernels/expert_cache.mojo.
 OWNER, STAMP, CLOCK, MISSES, OVERFLOW, TOTAL_NEED, TOTAL_MISS, WIDTH = 0, 64, 128, 129, 130, 131, 132, 264
+
+
+def pinned(dev, dtype, shape):
+    """Host memory the GPU can read directly.
+
+    MAX sizes its pinned pool from the first request: asking for 1.6 GB first grew past 10 GB.
+    So the first request on each device is a small one, which keeps the pool at 1.4 GB.
+    """
+    if dev.id not in _opened: _opened[dev.id] = Buffer(DType.uint8, [1 << 20], device=dev, usage=Usage.STAGING)
+    b = Buffer(dtype, shape, device=dev, usage=Usage.STAGING); assert b.pinned
+    return b
+
+
+_opened = {}
 
 
 class ExpertCache:
@@ -17,10 +32,7 @@ class ExpertCache:
     def __init__(self, layers, experts, slots, size, k=8):
         self.dev = Accelerator()
         self.shape = layers, experts, slots, size
-        # MAX sizes its pinned pool from the first request: 1.6 GB first grew past 10 GB. A small one first keeps it at 1.4 GB.
-        self._first = Buffer(DType.uint8, [1 << 20], device=self.dev, usage=Usage.STAGING)
-        self.host = Buffer(DType.uint8, [layers, experts, size], device=self.dev, usage=Usage.STAGING)
-        assert self.host.pinned
+        self.host = pinned(self.dev, DType.uint8, [layers, experts, size])
         self.host_np = self.host.to_numpy()                    # a view: writes land in pinned memory
         self.pool = Buffer(DType.uint8, [layers, slots, size], device=self.dev)
         self.state = Buffer.from_numpy(np.zeros((layers, WIDTH), np.int32)).to(self.dev)
