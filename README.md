@@ -18,7 +18,21 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | 　うち計算だけ | 約15ms | 全部がGPUにあるとき。別に測定 |
 | CPUだけ（transformers） | 約70ms | 段階0の記録時。速度重視のソフトではない |
 
-llama.cpp とは未比較です。
+### llama.cpp との比較
+**同じ仕組みは llama.cpp にもすでにあり（`--moe-cache-mib`）、この実装より約2倍速いです。** 実用には llama.cpp を勧めます。
+
+| | 1トークン（平均） | 各回 | 入力の処理（1トークン） | ヒット率 | 増えたVRAM |
+|---|---|---|---|---|---|
+| **llama.cpp、置き場あり** | **15.2ms** | 15.7 / 14.7 | 約7ms | 87.8% | 8,437MiB |
+| **この実装** | **30.8ms** | 30.5 / 31.1 | 約31ms | 86.7% | 約8.3GB（別の回に測定） |
+| llama.cpp、9層分をGPUに固定 | 45.5ms | 41.8 / 49.2 | 約7ms | – | 8,235MiB |
+| llama.cpp、エキスパートは全部CPU | 93.4ms | 1回だけ | 14ms | – | 1,339MiB |
+| llama.cpp、全部CPU | 130.3ms | 1回だけ | 24ms | – | 159MiB |
+
+- 同じ8問、各200トークン。llama.cpp は build 13368（7b923e60a）。CPUは8スレッド。
+- 置き場の大きさとヒット率はほぼ同じなので、2倍の差は計算か転送の速さから来ている（内訳は [NOTES.md](NOTES.md)）。
+- 重みの形式が違う（この実装はbf16、llama.cpp は公式のf16。大きさは同じ）。
+- 別の計算がCPUを使っている中で測ったので、CPUを使う下の3行は特に遅めに出ている可能性がある。
 
 **出力の正しさ**（8つの文章、2,107トークン。32bitで計算した元のモデルが正解）
 
@@ -56,6 +70,7 @@ llama.cpp とは未比較です。
 | `stage1/kernels/expert_cache.mojo` | **置き場の本体**（Mojo）。探す・運ぶ・置き場から直接計算する |
 | `stage1/` | 本体のPython側（`cache.py`）、検証、転送の速度測定 |
 | `stage2/` | OLMoEをMAXのグラフで書いたもの（`olmoe.py`）、正解データの作成、検証 |
+| `compare/` | llama.cpp と同じ条件で交互に測る |
 | `stage3/` | 置き場を組み込んだ全体（`engine.py`）、検証と速度測定、文章の生成 |
 | `NOTES.md` | 次の候補、測定の注意、MAXについて分かったこと |
 
@@ -95,8 +110,12 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `./run.sh stage1/bench.py` | 転送の速度 | 1分 |
 | `./run.sh stage2/verify.py models/olmoe stage2/ref` | 置き場なしのモデルが元と一致するか | 1〜3分 |
 | `./run.sh stage3/verify.py models/olmoe stage2/ref stage0/traces` | 置き場ありの全体が元と一致するか、速度 | 4〜6分 |
+| `.venv/bin/python compare/run.py GGUFファイル` | llama.cpp との速度の比較 | 約30分 |
 
-段階3はVRAMを約8.5GB使うので、他のGPUの検証と同時に動かさないでください。
+比較には、公式の [allenai/OLMoE-1B-7B-0924-Instruct-GGUF](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF) のf16版（約14GB）と、
+`ghcr.io/mostlygeek/llama-swap:cuda` イメージが必要です。
+
+段階3と比較はVRAMを約8.5GB使うので、他のGPUの検証と同時に動かさないでください。
 
 ## ライセンスと参考にしたもの
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
