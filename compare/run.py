@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-IMAGE, PORT, NAME = "ghcr.io/mostlygeek/llama-swap:cuda", 18099, "llama-compare"
+IMAGE = "ghcr.io/mostlygeek/llama-swap:cuda@sha256:830d4c5f371f23cab1ea785be3696a8384b4ff24aaa355dc385d74316321bb3f"   # llama.cpp build 13597
+PORT, NAME = 18099, "llama-compare"
 BASE = "-c 512 -np 1 -b 512 -t 8 -fit off --no-webui -lv 4".split()
 CONFIGS = {                                                   # 7103 MiB = 37 slots x 16 layers x 12.6 MB, as in our pool
     "llama-cache": "-ngl all -cmoe --moe-cache-mib 7103 -lm none",

@@ -29,7 +29,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | llama.cpp、エキスパートは全部CPU | 93.4ms | 1回だけ | 14ms | – | 1,339MiB |
 | llama.cpp、全部CPU | 130.3ms | 1回だけ | 24ms | – | 159MiB |
 
-- 同じ8問、各200トークン。llama.cpp は build 13368（7b923e60a）。CPUは8スレッド。
+- 同じ8問、各200トークン。llama.cpp は build 13597（cbaade73f）。CPUは8スレッド。
 - 上の2行は交互に測った。下の3行は、それより前の回の測定（このとき llama.cpp の置き場ありは15.2ms、この実装は改善前で30.8ms）。
 - この実装は、計算を直し、転送を直し、2つを重ねて、30.8ms → 25.4ms → 20.1ms → 18.3msになった（[NOTES.md](NOTES.md)）。
 - 重みの形式が違う（この実装はbf16、llama.cpp は公式のf16。大きさは同じ）。
@@ -71,7 +71,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | `stage1/kernels/expert_cache.mojo` | **置き場の本体**（Mojo）。探す・運ぶ・運びながら計算する |
 | `stage1/` | 本体のPython側（`cache.py`）、検証、転送の速度測定 |
 | `stage2/` | OLMoEをMAXのグラフで書いたもの（`olmoe.py`）、正解データの作成、検証 |
-| `compare/` | llama.cpp と同じ条件で交互に測る |
+| `compare/` | llama.cpp と同じ条件で交互に測る（`run.py`）。実用モデルで llama.cpp の設定を比べる（`chat.py`） |
 | `stage3/` | 置き場を組み込んだ全体（`engine.py`）、検証と速度測定、文章の生成 |
 | `stage4/` | 改善のための測定。計算の部分ごとの時間（`parts.py`）と、転送の速さ（`transfer.py`） |
 | `NOTES.md` | 次の候補、測定の注意、MAXについて分かったこと |
@@ -117,7 +117,7 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `.venv/bin/python compare/run.py GGUFファイル` | llama.cpp との速度の比較 | 約30分 |
 
 比較には、公式の [allenai/OLMoE-1B-7B-0924-Instruct-GGUF](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF) のf16版（約14GB）と、
-`ghcr.io/mostlygeek/llama-swap:cuda` イメージが必要です。
+`ghcr.io/mostlygeek/llama-swap:cuda` イメージが必要です（版はスクリプトに固定してあります）。
 
 段階3と比較はVRAMを約8.5GB使うので、他のGPUの検証と同時に動かさないでください。
 
