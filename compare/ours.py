@@ -1,4 +1,4 @@
-"""Times this project's engine on the recorded prompts: greedy, 200 new tokens each. Prints one JSON line."""
+"""Times this project's engine on the recorded prompts: greedy, 200 new tokens each. Prints one JSON line. Usage: ours.py MODEL PROMPTS BITS"""
 import json
 import sys
 from pathlib import Path
@@ -6,7 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "stage3"))
 from engine import *  # noqa: E402,F403
 
-e = Engine(sys.argv[1], log=lambda *a: print(*a, file=sys.stderr)); out = []
+bits, _, rest = sys.argv[3].partition("/")            # as in stage3/verify.py
+e = Engine(sys.argv[1], bits=int(bits), rest=int(rest or bits), log=lambda *a: print(*a, file=sys.stderr)); out = []
 for name, ids in json.loads(Path(sys.argv[2]).read_text()).items():
     t = time.perf_counter(); token = e.prefill(ids)[0].to(CPU()).to_numpy().item(); first = time.perf_counter() - t
     a, t = e.counters(), time.perf_counter()

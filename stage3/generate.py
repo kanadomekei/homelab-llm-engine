@@ -1,9 +1,9 @@
-"""Generates text with the expert cache and shows where the time goes. Usage: generate.py MODEL PROMPT..."""
+"""Generates text with the expert cache and shows where the time goes. Usage: generate.py MODEL BITS PROMPT...   (BITS: 8 or 16)"""
 from engine import *
 from transformers import AutoTokenizer
 
 say = lambda *a: print(*a, flush=True)
-e = Engine(sys.argv[1], log=say); tok = AutoTokenizer.from_pretrained(sys.argv[1])
+e = Engine(sys.argv[1], log=say, bits=int(sys.argv[2])); tok = AutoTokenizer.from_pretrained(sys.argv[1])
 
 def generate(prompt, new=200):
     ids = tok.apply_chat_template([{"role": "user", "content": prompt}], add_generation_prompt=True, return_dict=True)["input_ids"]
@@ -21,7 +21,7 @@ def all_hits():
     return np.median(ts[50:])
 
 say(f"computing alone (all hits): {all_hits():.1f} ms per token")
-for p in sys.argv[2:]:
+for p in sys.argv[3:]:
     out, first, n, ms, hit = generate(p)
     say(f"--- {n} prompt tokens in {first:.2f} s, then {len(out)} tokens at {ms:.1f} ms ({1e3 / ms:.0f} per second), hit rate {hit:.1%}")
     say(tok.decode(out, skip_special_tokens=True))

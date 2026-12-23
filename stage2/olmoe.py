@@ -76,12 +76,14 @@ def rope(x, pos, c):                                           # x: [tokens, hea
     return ops.concat([a * cos - b * sin, b * cos + a * sin], axis=-1).cast(BF)
 
 
-def attention(x, w, kv, start, pos, max_len, c):
+def attention(x, w, kv, start, pos, max_len, c, attend=None):
+    """`attend(q, kv, start)`, if given, replaces the standard ops between the cache and the last product."""
     n = x.shape[0]; split = lambda t: ops.reshape(t, [n, c.heads, c.head_dim])
     q = rope(split(rms_norm(linear(x, w["self_attn.q_proj"]), w["self_attn.q_norm"], c.eps)), pos, c)
     k = rope(split(rms_norm(linear(x, w["self_attn.k_proj"]), w["self_attn.k_norm"], c.eps)), pos, c)
     v = split(linear(x, w["self_attn.v_proj"]))
     ops.buffer_store_slice(kv, ops.stack([k, v]), [slice(None), (slice(start, start + ops.shape_to_tensor([n])[0]), n)])
+    if attend: return linear(ops.reshape(attend(q, kv, start), [n, c.dim]), w["self_attn.o_proj"])
     all_kv = ops.buffer_load(kv)
     q, k, v = (ops.transpose(t, 0, 1) for t in (q, all_kv[0], all_kv[1]))              # [heads, tokens, head_dim]
     score = (q @ ops.transpose(k, 1, 2)).cast(F32) * (c.head_dim ** -0.5)

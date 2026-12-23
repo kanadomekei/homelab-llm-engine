@@ -7,10 +7,10 @@ from cache import *
 rng = np.random.default_rng(0)
 TRACES = Path(__file__).parent.parent / "stage0/traces"
 
-def make(layers, slots, size):
-    c = ExpertCache(layers, 64, slots, size)
+def make(layers, slots, size, experts=64):
+    c = ExpertCache(layers, experts, slots, size)
     for l in range(layers):                                   # random bytes: every expert is different
-        c.host_np[l] = rng.integers(0, 256, (64, size), dtype=np.uint8)
+        c.host_np[l] = rng.integers(0, 256, (experts, size), dtype=np.uint8)
     return c, [Reference(slots) for _ in range(layers)]
 
 def check(c, refs, x, content=True):
@@ -39,12 +39,12 @@ if mode == "traces":                                          # every recorded t
             if t >= p: need += 128; miss += sum(r.miss for r in refs) - before
     print(f"{n} tokens x 16 layers match; decode hit rate {1 - miss / need:.1%}")
 elif mode == "edge":
-    for slots in (8, 37, 64):
-        c, refs = make(2, slots, 4096)
+    for experts, slots in ((128, 76), (128, 128), (64, 8), (64, 37), (64, 64)):
+        c, refs = make(2, slots, 4096, experts)
         for i in range(400):                                  # 1-8 tokens at once, some need more than the slots
-            n = int(rng.integers(1, 9)); hot = int(rng.choice([8, 20, 40, 64]))
+            n = int(rng.integers(1, 9)); hot = int(rng.choice([8, 20, 40, 64] if experts == 64 else [8, 40, 90, 128]))
             check(c, refs, np.array([[rng.choice(hot, 8, replace=False) for _ in range(2)] for _ in range(n)]))
-        print(f"{slots} slots: 400 random calls match, refused {[r.refused for r in refs]}, misses {[r.miss for r in refs]}")
+        print(f"{experts} experts, {slots} slots: 400 random calls match, refused {[r.refused for r in refs]}, misses {[r.miss for r in refs]}")
     pool, st = c.read_pool(), c.read_state()
     for bad in (-1, 64, 2**31 - 1):
         x = np.zeros((1, 2, 8), np.int32) + np.arange(8); x[0, :, 3] = bad

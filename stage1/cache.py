@@ -9,7 +9,8 @@ from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 from max._core.driver import Usage
 
 # The layout of one layer's state row, as in kernels/expert_cache.mojo.
-OWNER, STAMP, CLOCK, MISSES, OVERFLOW, TOTAL_NEED, TOTAL_MISS, WIDTH = 0, 64, 128, 129, 130, 131, 132, 264
+MAX_EXPERTS = 128
+OWNER, STAMP, CLOCK = 0, MAX_EXPERTS, 2 * MAX_EXPERTS; MISSES, OVERFLOW, TOTAL_NEED, TOTAL_MISS = (CLOCK + i for i in (1, 2, 3, 4)); WIDTH = CLOCK + 8 + 2 * MAX_EXPERTS
 
 
 def pinned(dev, dtype, shape):
