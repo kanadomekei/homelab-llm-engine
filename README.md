@@ -71,7 +71,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | `stage1/kernels/expert_cache.mojo` | **置き場の本体**（Mojo）。探す・運ぶ・運びながら計算する |
 | `stage1/` | 本体のPython側（`cache.py`）、検証、転送の速度測定 |
 | `stage2/` | OLMoEをMAXのグラフで書いたもの（`olmoe.py`）、正解データの作成、検証 |
-| `compare/` | llama.cpp と同じ条件で交互に測る（`run.py`）。実用モデルで llama.cpp の設定を比べる（`chat.py`） |
+| `compare/` | llama.cpp と同じ条件で交互に測る（`run.py`）。実用モデルで llama.cpp の設定（`chat.py`）とモデル同士の答え（`answers.py`）を比べる |
 | `stage3/` | 置き場を組み込んだ全体（`engine.py`）、検証と速度測定、文章の生成 |
 | `stage4/` | 改善のための測定。計算の部分ごとの時間（`parts.py`）と、転送の速さ（`transfer.py`） |
 | `NOTES.md` | 次の候補、測定の注意、MAXについて分かったこと |

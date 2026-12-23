@@ -1,13 +1,13 @@
 """Compares llama.cpp settings for a chat model larger than VRAM, on chat-style requests.
 
-Usage: chat.py GGUF [--rounds N] [--only NAME,...] [--log DIR] [--image IMAGE]    (own container; the chat server is left alone)
+Usage: chat.py GGUF [--rounds N] [--only NAME,...] [--log DIR] [--image IMAGE] [--ctx N] [--margin MIB]    (own container; the chat server is left alone)
 """
 import argparse, json, re, statistics as st, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT, NAME = 18099, "llama-compare"
-BASE = "--fit-target 512 --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --jinja --ctx-size 32768 --parallel 1 --no-webui -lv 4".split()
+BASE = "--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --jinja --parallel 1 --no-webui -lv 4".split()
 CONFIGS = {
     "fit": "--fit on",                                         # fixed split, chosen by llama.cpp: the usual chat setting
     "cache": "--moe-cache-fit",                                # expert cache, sized by llama.cpp (build 13368 does not have this yet)
@@ -19,7 +19,7 @@ PROMPTS = {"weekend": "週末に家でゆっくり過ごすためのアイデア
            "code": "Write a Python function that finds the longest common subsequence of two strings, and explain it.",
            "math": "時速60kmで2時間、時速80kmで1時間半走りました。平均の速さを、考え方も含めて説明してください。", "long": LONG}
 p = argparse.ArgumentParser(); p.add_argument("gguf"); p.add_argument("--rounds", type=int, default=1)
-p.add_argument("--only", default="fit,cache"); p.add_argument("--log")
+p.add_argument("--only", default="fit,cache"); p.add_argument("--log"); p.add_argument("--ctx", default="32768"); p.add_argument("--margin", default="512", help="VRAM to leave free, in MiB")
 p.add_argument("--image", default="ghcr.io/mostlygeek/llama-swap:cuda@sha256:830d4c5f371f23cab1ea785be3696a8384b4ff24aaa355dc385d74316321bb3f"); a = p.parse_args()
 vram = lambda: int(subprocess.check_output(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]))
 
@@ -30,7 +30,7 @@ def run(args, log_to):
     before, free, t = vram(), ram(), time.time()
     subprocess.run(["docker", "run", "-d", "--name", NAME, "--device", "nvidia.com/gpu=all", "-p", f"127.0.0.1:{PORT}:8080", "--memory", "22g", "--memory-swap", "22g",
                     "-v", f"{Path(a.gguf).resolve()}:/m.gguf:ro", "--entrypoint", "/app/llama-server", a.image, "-m", "/m.gguf",
-                    "--host", "0.0.0.0", *BASE, *args.split()], check=True, capture_output=True)
+                    "--host", "0.0.0.0", *BASE, "--ctx-size", a.ctx, "--fit-target", a.margin, *args.split()], check=True, capture_output=True)
     logs = lambda: (lambda r: r.stdout + r.stderr)(subprocess.run(["docker", "logs", NAME], capture_output=True, text=True))
     try:
         while time.time() - t < 400:
