@@ -74,6 +74,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | `compare/` | llama.cpp と同じ条件で交互に測る（`run.py`）。実用モデルで llama.cpp の設定（`chat.py`）とモデル同士の答え（`answers.py`）を比べる |
 | `stage3/` | 置き場を組み込んだ全体（`engine.py`）、検証と速度測定、文章の生成 |
 | `stage4/` | 改善のための測定。計算の部分ごとの時間（`parts.py`）と、転送の速さ（`transfer.py`） |
+| `stage5/` | CPUとGPUを同時に働かせる実験（`round_trip.py`）。本体には組み込んでいない |
 | `NOTES.md` | 次の候補、測定の注意、MAXについて分かったこと |
 
 `models/`、`stage0/traces/`、`stage2/ref/`、`.max-cache/`（コンパイル結果）はGitに含めません。どれも下の手順で作り直せます。
@@ -114,6 +115,7 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `./run.sh stage3/verify.py models/olmoe stage2/ref stage0/traces` | 置き場ありの全体が元と一致するか、速度 | 4〜6分 |
 | `./run.sh stage4/parts.py models/olmoe grouped gemv route attention` | 計算の部分ごとの時間 | 3分 |
 | `./run.sh stage4/transfer.py` | 同時に読む組の数ごとの転送の速さ | 1〜2分 |
+| `CPUS=9 ./run.sh stage5/round_trip.py 6` | CPUとGPUのやり取りの待ちと、同時に進むか | 1分 |
 | `.venv/bin/python compare/run.py GGUFファイル` | llama.cpp との速度の比較 | 約30分 |
 
 比較には、公式の [allenai/OLMoE-1B-7B-0924-Instruct-GGUF](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF) のf16版（約14GB）と、
