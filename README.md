@@ -17,7 +17,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | **8bitの重み、全部GPU（1層64個）** | **平均4.8ms**（毎秒約210） | 同じ8問、各200トークン、3回の平均（4.3〜5.1）。注意機構と最後の出力も8bit |
 | **GPU＋置き場（16bit、1層64個中37個）** | **平均17.9ms**（毎秒約56） | 中央値14.6、95%点36.9。記録した文章の1,600トークン。注意機構を直した後の1回は14.8ms |
 | 　うち計算だけ | 約7.5ms | 全部がGPUにあるとき。転送と重ねる前に、ランダムな重みで測定 |
-| CPUだけ（transformers） | 約70ms | 段階0の記録時。速度重視のソフトではない |
+| CPUだけ（transformers） | 約70ms | `tests/make_traces.py` で記録したとき。速度重視のソフトではない |
 
 8bitにすると、エキスパートは全部で約6.4GBになり、VRAMに収まります。このモデルでは置き場の出番がなくなり、置き場は8bitでも入らない大きなモデルのためのものになります。
 
@@ -34,7 +34,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 
 - 同じ8問、各200トークン。llama.cpp は build 13597（cbaade73f）。CPUは8スレッド。
 - 上の2行は交互に測った。下の3行は、それより前の回の測定（このとき llama.cpp の置き場ありは15.2ms、この実装は改善前で30.8ms）。
-- この実装は、計算を直し、転送を直し、2つを重ねて、30.8ms → 25.4ms → 20.1ms → 18.3msになった（[NOTES.md](NOTES.md)）。
+- この実装は、計算を直し、転送を直し、2つを重ねて、30.8ms → 25.4ms → 20.1ms → 18.3msになった（[docs/speed.md](docs/speed.md)）。
 - 重みの形式が違う（この実装はbf16、llama.cpp は公式のf16。大きさは同じ）。
 - 別の計算がCPUを使っている中で測ったので、CPUを使う下の3行は特に遅めに出ている可能性がある。
 
@@ -48,7 +48,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | この実装、エキスパートだけ8bit（ほかはbf16） | 5.4ms | 4.9 / 6.0 / 5.2 | 1.7〜2.9ms | 約7.4GB（別の回に測定） |
 
 - 同じ8問、各200トークン。3つを交互に3回ずつ。PCが混んでいて、回ごとのぶれが大きい。
-- 直す前は6.5ms対3.4msで約1.9倍だった。改善の順番と内訳は [NOTES.md](NOTES.md)。
+- 直す前は6.5ms対3.4msで約1.9倍だった。改善の順番と内訳は [docs/speed.md](docs/speed.md)。
 - 単語を埋め込む表は、この実装ではどちらも16bitのまま（読む量が少なく、速さに影響しない）。
 
 **出力の正しさ**（8つの文章、2,107トークン。32bitで計算した元のモデルが正解）
@@ -61,7 +61,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | MAX、エキスパートだけ8bit | 2.88% | 97.53% |
 | MAX、全部8bit | 2.91% | 97.82% |
 
-**置き場の数とヒット率**（段階0の記録からの計算。37個は実機でも86.8%）
+**置き場の数とヒット率**（記録からの計算。37個は実機でも86.8%）
 
 | 1層の個数 | VRAM | ランダム | 固定配置 | 最近使った順（LRU） | 理論上の上限 |
 |---|---|---|---|---|---|
@@ -85,20 +85,36 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | 場所 | 内容 |
 |---|---|
 | `run.sh` | MAXのコンテナで実行する（ネットワークなし、メモリ上限18GB、チャットは止めない） |
-| `stage0/` | どのエキスパートが選ばれるかを記録し、ヒット率を計算する |
-| `stage1/kernels/expert_cache.mojo` | **置き場の本体**（Mojo）。探す・運ぶ・運びながら計算する |
-| `stage1/` | 本体のPython側（`cache.py`）、検証、転送の速度測定 |
-| `stage2/` | OLMoEをMAXのグラフで書いたもの（`olmoe.py`）、正解データの作成、検証 |
-| `compare/` | llama.cpp と同じ条件で交互に測る（`run.py`）。実用モデルで llama.cpp の設定（`chat.py`）とモデル同士の答え（`answers.py`、問題数を増やした `bench.py`）を比べる |
-| `stage3/` | 置き場を組み込んだ全体（`engine.py`、重みは8bitか16bit）、注意機構の専用の処理（`kernels/attention.mojo`）、検証と速度測定、文章の生成 |
-| `stage4/` | 改善のための測定。計算の部分ごとの時間（`parts.py`）と、転送の速さ（`transfer.py`） |
-| `stage5/` | CPUとGPUを同時に働かせる実験（`round_trip.py`）と、予想して先に進める方式の見積もり（`what_if.py`）。本体には組み込んでいない |
-| `stage6/` | エキスパートの重みを8bitと4bitにしたときの正確さ（`accuracy.py`）と計算の速さ（`speed.py`）。8bitだけ本体に組み込んだ |
-| `stage7/` | 8bit版の1トークンの時間を部分ごとに分けて測る（`breakdown.py`）。注意機構の検証と速さ（`attention.py`）、注意機構なども8bitにした効果（`rest_bits.py`） |
-| `stage8/` | Gemma 4 26B-A4Bを動かす準備（途中）。GGUFの読み込み（`gguf.py`）と、4bitのエキスパートの検証と速さ（`experts.py`） |
-| `NOTES.md` | 次の候補、測定の注意、MAXについて分かったこと |
+| **`engine/`** | **エンジン本体** |
+| 　`generate.py` | 文章を作る（ここから動かす） |
+| 　`engine.py` | 起動時に重みを置き、1回分の計算を実行する |
+| 　`models/olmoe.py` | OLMoEの大きさと計算の順番。重みの取得は `download_olmoe.sh` |
+| 　`layers.py` | モデルによらない計算の部品 |
+| 　`cache.py` | 置き場の、Python側の準備 |
+| 　`weights.py`、`gguf.py` | 重みを読む、8bitに丸める |
+| 　`gpu/` | GPUで動く処理（Mojo）。**置き場の本体** `expert_cache.mojo` と、注意機構 `attention.mojo` |
+| `tests/` | 答えが正しいかの検証。`make_traces.py` と `make_reference.py` は正解データを作る |
+| `benchmarks/` | 速さの測定と、llama.cpp との比較。`chat/` は実用のチャット用モデルどうしの比較 |
+| `research/` | 作る前の調べもの。エンジンからは使っていない |
+| 　`hit_rate/` | 置き場の数とヒット率 |
+| 　`compute/`、`transfer/` | 計算と転送の、やり方ごとの速さ |
+| 　`fewer_bits/` | 重みを8bitや4bitにしたときの正確さと速さ |
+| 　`cpu_and_gpu/` | CPUとGPUを同時に働かせる |
+| 　`guessing_ahead/` | 予想して先に進める |
+| `docs/` | 分かったことの記録（下の表） |
+| `data/` | 重み、記録、正解データ。Gitに含めない（下の手順で作り直せる） |
 
-`models/`、`stage0/traces/`、`stage2/ref/`、`.max-cache/`（コンパイル結果）はGitに含めません。どれも下の手順で作り直せます。
+| 文書 | 内容 |
+|---|---|
+| [next.md](docs/next.md) | 次の候補 |
+| [gemma4.md](docs/gemma4.md) | Gemma 4を動かす作業（途中） |
+| [speed.md](docs/speed.md) | エンジンを速くした記録 |
+| [experiments.md](docs/experiments.md) | 圧縮、CPUとの分担、予想を試した結果 |
+| [llama-cpp.md](docs/llama-cpp.md) | llama.cpp との比較と設定 |
+| [chat-models.md](docs/chat-models.md) | チャット用モデルの比較 |
+| [max.md](docs/max.md) | 測定の注意と、MAXについて分かったこと |
+
+`.max-cache/`（コンパイル結果）もGitに含めません。
 
 ## 使い方
 
@@ -107,7 +123,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 文章の生成:
 
 ```bash
-./run.sh stage3/generate.py models/olmoe 8 "Explain why leaves change color in autumn."
+./run.sh engine/generate.py data/models/olmoe 8 "Explain why leaves change color in autumn."
 ```
 
 `8` は重みのビット数です。`16` にすると、元の重みと置き場を使います。
@@ -118,46 +134,46 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 uv sync
 ```
 ```bash
-stage0/download.sh
+engine/models/download_olmoe.sh
 ```
 ```bash
-systemd-run --user --scope -p MemoryMax=20G -p MemorySwapMax=0 .venv/bin/python stage0/record.py models/olmoe stage0/traces 200 6
+systemd-run --user --scope -p MemoryMax=20G -p MemorySwapMax=0 .venv/bin/python tests/make_traces.py data/models/olmoe data/traces 200 6
 ```
 ```bash
-systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python stage2/reference.py models/olmoe stage0/traces stage2/ref
+systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python tests/make_reference.py data/models/olmoe data/traces data/reference
 ```
 
 検証と測定:
 
 | コマンド | 確かめること | 目安 |
 |---|---|---|
-| `.venv/bin/python stage0/simulate.py stage0/traces` | 置き場の数ごとのヒット率 | 12秒 |
-| `./run.sh stage1/verify.py traces`（`edge`、`full` も） | 探す・運ぶ処理が全バイト正しいか | 各1分以内 |
-| `./run.sh stage1/bench.py` | 転送の速度 | 1分 |
-| `./run.sh stage2/verify.py models/olmoe stage2/ref` | 置き場なしのモデルが元と一致するか | 1〜3分 |
-| `./run.sh stage3/verify.py models/olmoe stage2/ref stage0/traces 8`（`16`、`8/16` も） | 全体が元と一致するか、速度 | 3〜6分 |
-| `./run.sh stage3/small_cache.py models/olmoe stage2/ref` | 8bitの重みを置き場で運んでも、答えが1ビットも変わらないか（最初の3層） | 1〜2分 |
-| `./run.sh stage4/parts.py models/olmoe grouped gemv route attention` | 計算の部分ごとの時間 | 3分 |
-| `./run.sh stage4/transfer.py` | 同時に読む組の数ごとの転送の速さ | 1〜2分 |
-| `CPUS=9 ./run.sh stage5/round_trip.py 6` | CPUとGPUのやり取りの待ちと、同時に進むか | 1分 |
-| `.venv/bin/python stage5/what_if.py models/olmoe stage2/ref stage0/traces` | 単語とエキスパートの予想がどれだけ当たるか | 1〜2分 |
-| `.venv/bin/python stage6/accuracy.py models/olmoe stage2/ref` | 圧縮した重みで答えがどれだけ変わるか | 約8分（HDD） |
-| `./run.sh stage6/speed.py` | 圧縮した重みの計算の速さ | 1〜3分 |
-| `./run.sh stage7/breakdown.py models/olmoe` | 8bit版の時間の内訳 | 初回6分（ほとんどコンパイル） |
-| `./run.sh stage7/attention.py models/olmoe` | 注意機構と8bitの計算が正しいか、注意機構だけの速さ | 2〜3分 |
-| `./run.sh stage7/rest_bits.py models/olmoe stage2/ref` | 注意機構なども8bitにした効果 | 2〜4分 |
-| `MODELS=フォルダ ./run.sh stage8/experts.py /models/Gemma4のGGUF check`（`time` も） | 4bitのエキスパートの計算と運搬が正しいか、30層分の速さ | 各1〜2分 |
-| `.venv/bin/python compare/run.py GGUFファイル` | llama.cpp との速度の比較（16bit） | 約30分 |
-| `.venv/bin/python compare/run.py Q8のGGUF エキスパートだけQ8のGGUF --only ours-8,llama-gpu,ours-8e,llama-gpu@1 --rounds 3` | 同じく8bit | 約15分 |
+| `.venv/bin/python research/hit_rate/simulate.py data/traces` | 置き場の数ごとのヒット率 | 12秒 |
+| `./run.sh tests/cache.py traces`（`edge`、`full` も） | 探す・運ぶ処理が全バイト正しいか | 各1分以内 |
+| `./run.sh benchmarks/cache.py` | 転送の速度 | 1分 |
+| `./run.sh tests/olmoe_standard.py data/models/olmoe data/reference` | 置き場なしのモデルが元と一致するか | 1〜3分 |
+| `./run.sh tests/olmoe.py data/models/olmoe data/reference data/traces 8`（`16`、`8/16` も） | 全体が元と一致するか、速度 | 3〜6分 |
+| `./run.sh tests/small_cache.py data/models/olmoe data/reference` | 8bitの重みを置き場で運んでも、答えが1ビットも変わらないか（最初の3層） | 1〜2分 |
+| `./run.sh research/compute/parts.py data/models/olmoe grouped gemv route attention` | 計算の部分ごとの時間 | 3分 |
+| `./run.sh research/transfer/transfer.py` | 同時に読む組の数ごとの転送の速さ | 1〜2分 |
+| `CPUS=9 ./run.sh research/cpu_and_gpu/round_trip.py 6` | CPUとGPUのやり取りの待ちと、同時に進むか | 1分 |
+| `.venv/bin/python research/guessing_ahead/what_if.py data/models/olmoe data/reference data/traces` | 単語とエキスパートの予想がどれだけ当たるか | 1〜2分 |
+| `.venv/bin/python research/fewer_bits/accuracy.py data/models/olmoe data/reference` | 圧縮した重みで答えがどれだけ変わるか | 約8分（HDD） |
+| `./run.sh research/fewer_bits/speed.py` | 圧縮した重みの計算の速さ | 1〜3分 |
+| `./run.sh benchmarks/breakdown.py data/models/olmoe` | 8bit版の時間の内訳 | 初回6分（ほとんどコンパイル） |
+| `./run.sh tests/attention.py data/models/olmoe` | 注意機構と8bitの計算が正しいか、注意機構だけの速さ | 2〜3分 |
+| `./run.sh benchmarks/rest_bits.py data/models/olmoe data/reference` | 注意機構なども8bitにした効果 | 2〜4分 |
+| `MODELS=フォルダ ./run.sh tests/gemma4_experts.py /models/Gemma4のGGUF check`（`time` も） | 4bitのエキスパートの計算と運搬が正しいか、30層分の速さ | 各1〜2分 |
+| `.venv/bin/python benchmarks/llama_cpp.py GGUFファイル` | llama.cpp との速度の比較（16bit） | 約30分 |
+| `.venv/bin/python benchmarks/llama_cpp.py Q8のGGUF エキスパートだけQ8のGGUF --only ours-8,llama-gpu,ours-8e,llama-gpu@1 --rounds 3` | 同じく8bit | 約15分 |
 
 比較には、公式の [allenai/OLMoE-1B-7B-0924-Instruct-GGUF](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF) のf16版（約14GB）と、
 `ghcr.io/mostlygeek/llama-swap:cuda` イメージが必要です（版はスクリプトに固定してあります。Docker以外で動かすときは、環境変数 `LLAMA_CONTAINER` にコマンドを書きます）。
 
-段階3と比較はVRAMを約7.5〜8.5GB使うので、他のGPUの検証と同時に動かさないでください。
+エンジンと比較はVRAMを約7.5〜8.5GB使うので、他のGPUの検証と同時に動かさないでください。
 
 ## ライセンスと参考にしたもの
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
 
-- `stage1/kernels/expert_cache.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
+- `engine/gpu/expert_cache.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
 - MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
 - 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。
