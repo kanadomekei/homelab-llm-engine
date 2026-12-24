@@ -127,6 +127,9 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | [experiments.md](docs/experiments.md) | 圧縮、CPUとの分担、予想を試した結果 |
 | [llama-cpp.md](docs/llama-cpp.md) | llama.cpp との比較と設定 |
 | [chat-models.md](docs/chat-models.md) | チャット用モデルの比較 |
+| [mojo-max.md](docs/mojo-max.md) | MojoとMAXの調査と、この実装の方針 |
+| [mojo-max-features.md](docs/mojo-max-features.md) | 使えそうなMojoとMAXの機能の一覧と優先順位 |
+| [max-model.md](docs/max-model.md) | MAXのモデルの定義に自作の部品を入れる試験（途中） |
 | [max.md](docs/max.md) | 測定の注意と、MAXについて分かったこと |
 
 `.max-cache/`（コンパイル結果）もGitに含めません。
