@@ -75,7 +75,7 @@
 - [Build and serve an LLM with MAX](https://llm.modular.com/): 小さなモデルを一から作る公式の本。KVキャッシュ、Mojoの部品、サーバーまで扱う。
 - [Mojo GPU Puzzles](https://puzzles.modular.com/): GPUの考え方を学ぶ34問。
 - [独自の部品の作り方](https://max.modular.com/develop/build-custom-ops/)
-- この実装で読む順番: `engine/layers.py`（部品をつなぐ）→ `engine/gpu/attention.mojo`（GPUの処理の基本）→ `engine/gpu/expert_cache.mojo`（置き場）
+- この実装で読む順番: `engine/layers.py`（部品をつなぐ）→ `engine/gpu/attention.mojo`（GPUの処理の基本）→ `engine/gpu/lookup.mojo`（置き場）→ `engine/gpu/product.mojo`（掛け算）→ `engine/gpu/experts.mojo`（2つを重ねる）
 
 ## 出典
 [Mojo 1.0](https://www.modular.com/blog/modular-26-5-mojo-1-0-is-here)、[Mojo 1.3](https://mojolang.org/releases/v1.3.0/)、[Mojoのロードマップ](https://mojolang.org/docs/roadmap)、[Mojoの公開](https://www.modular.com/blog/mojo-open-source)、

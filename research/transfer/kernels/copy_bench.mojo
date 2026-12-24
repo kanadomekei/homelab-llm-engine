@@ -1,4 +1,4 @@
-"""The copy kernel of expert_cache.mojo with a free number of blocks, for timing only."""
+"""The copy kernel of engine/gpu/lookup.mojo with a free number of blocks, for timing only."""
 
 import extensibility
 from extensibility import Input, MutableInput, Tensor, TileTensorable
@@ -6,7 +6,7 @@ from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, grid_dim, thread_
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
-# Must match the state row in engine/gpu/expert_cache.mojo and engine/cache.py.
+# Must match the state row in engine/gpu/state.mojo and engine/cache.py.
 comptime MISSES = 257
 comptime MISS_SLOT = 264
 comptime MISS_EXPERT = 392

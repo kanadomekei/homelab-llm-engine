@@ -1,6 +1,6 @@
 # Gemma 4 26B-A4Bを動かす
 
-**作業1: 4bitの計算と、1層128個の置き場**（`engine/gpu/expert_cache.mojo`、`engine/gguf.py`、`tests/gemma4_experts.py`）
+**作業1: 4bitの計算と、1層128個の置き場**（`engine/gpu/product.mojo` と `experts.mojo`、`engine/gguf.py`、`tests/gemma4_experts.py`）
 - 置き場の上限を64個から128個にした。状態の並びも変わったので、`engine/cache.py` と合わせて変える。
 - GGUFのQ4_0は、18バイトごとに倍率（16bit）と32個の重みが交互に並ぶ。そのままではGPUで16バイトずつ読めないので、読み込むときに、重みを全部並べた後ろに倍率を並べ直す。大きさは変わらない。
 - 手元のGGUFの本物の重み（最初と最後の層）で、1〜8トークンの24回をNumPyと比べて、誤差は最大0.37%（bf16の丸めの範囲）。入れ替えながら655個を運び、置き場の中身は全部一致。
@@ -110,7 +110,7 @@ OLMoEでも、答えの検証は全部合格（8bitは誤差2.91%、16bitは2.45
 
 - 今の版には、再生のほかに、エキスパートの計算の改善も入っている。
 
-**長い入力をまとめて読む**（`engine/gpu/expert_cache.mojo`、`engine/gpu/attention.mojo`）
+**長い入力をまとめて読む**（`engine/gpu/product.mojo`、`engine/gpu/attention.mojo`）
 
 8トークンずつ読んでいたのを、512トークンずつにした（OLMoEは64トークンずつ）。変えたことは4つ。
 

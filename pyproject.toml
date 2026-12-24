@@ -12,3 +12,12 @@ torch = { index = "pytorch-cpu" }
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
 explicit = true
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+# E402: scripts set sys.path before they import the engine. E731, E741: short lambdas, and `l` for a layer, are fine here.
+ignore = ["E402", "E731", "E741"]

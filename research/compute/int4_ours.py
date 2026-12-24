@@ -1,26 +1,47 @@
 """The same test as int4_tensor_cores.mojo for the product of this engine (expert_cache.linear). Run: ./run.sh research/compute/int4_ours.py"""
-import sys; sys.path[:0] = ["/repo"]
-import numpy as np
+
+import sys
 from pathlib import Path
-from max import driver
-from max.driver import Accelerator, CPU, Buffer
-from max.dtype import DType
-from max.engine import InferenceSession
-from max.graph import DeviceRef, Graph, TensorType, ops
-from engine import gguf
-from engine.layers import linear_4
-G=DeviceRef.GPU(); dev=Accelerator(); s=InferenceSession(devices=[dev]); K,N=2816,8192
-rng=np.random.default_rng(0); sc=rng.uniform(.005,.02,(N,K//32)).astype(np.float16); q=rng.integers(0,256,(N,K//32,16),dtype=np.uint8)
-raw=np.concatenate([sc[...,None].view(np.uint8).reshape(N,K//32,2),q],-1)
-W=((np.concatenate([q&15,q>>4],-1).astype(np.float32)-8)*sc.astype(np.float32)[...,None]).reshape(N,K)
-p=gguf.pack(raw.reshape(N,-1))
-p=np.ascontiguousarray(p).reshape(N,-1)
-for T in (512,1):
-    with Graph(f"o{T}",input_types=[TensorType(DType.bfloat16,(T,K),G),TensorType(DType.uint8,p.shape,G)],custom_extensions=[Path("/repo/engine/gpu")]) as g:
-        a,w=[i.tensor for i in g.inputs]; o=linear_4(a,w); g.output(o)
-    m=s.load(g); x=rng.standard_normal((T,K),dtype=np.float32); x=(x.view(np.uint32)&0xFFFF0000).view(np.float32)
-    A=Buffer.from_numpy((x.view(np.uint32)>>16).astype(np.uint16)).view(DType.bfloat16,(T,K)).to(dev); B=Buffer.from_numpy(p).to(dev); Q=dev.default_queue; t=[]
-    for i in range(43):
-        e=[driver.DeviceEvent(dev,enable_timing=True) for _ in "ab"]; Q.record_event(e[0]); r=m.execute(A,B); Q.record_event(e[1]); e[1].synchronize(); t.append(e[0].elapsed_time(e[1]))
-    y=(r[0].to(CPU()).view(DType.uint16,(T,N)).to_numpy().astype(np.uint32)<<16).view(np.float32)[:,:64]; ref=x@W[:64].T
-    print("rows",T,"ms",round(float(np.median(t[3:])),3),"min",round(min(t),3),"relative error",np.linalg.norm(y-ref)/np.linalg.norm(ref),flush=True)
+
+sys.path[0] = str(Path(__file__).resolve().parents[2])
+import numpy as np
+from max.driver import DeviceEvent
+from max.graph import Graph, TensorType
+
+from engine.bf16 import from_bf16, to_bf16
+from engine.engine import Runtime, to_host
+from engine.gguf import pack, split, unpack
+from engine.layers import BF, GPU, KERNELS, U8, linear_4
+from support.checks import relative_error
+
+K, N = 2816, 8192
+r = Runtime()
+rng = np.random.default_rng(0)
+scales = rng.uniform(0.005, 0.02, (N, K // 32, 1)).astype(np.float16).view(np.uint8)
+raw = np.concatenate([scales, rng.integers(0, 256, (N, K // 32, 16), np.uint8)], -1).reshape(
+    N, -1
+)  # as in GGUF
+weights = unpack(*split(raw))
+
+
+def gpu_milliseconds(model, *inputs):
+    """How long the GPU works, by its own clock."""
+    events = [DeviceEvent(r.dev, enable_timing=True) for _ in range(2)]
+    r.dev.default_queue.record_event(events[0])
+    out = model.execute(*inputs)
+    r.dev.default_queue.record_event(events[1])
+    events[1].synchronize()
+    return events[0].elapsed_time(events[1]), out
+
+
+for rows in (512, 1):
+    types = [TensorType(BF, (rows, K), GPU), TensorType(U8, raw.shape, GPU)]
+    with Graph(f"ours_{rows}", input_types=types, custom_extensions=KERNELS) as g:
+        g.output(linear_4(*(i.tensor for i in g.inputs)))
+    model = r.load(g)
+    x = to_bf16(rng.standard_normal((rows, K)))
+    inputs = r.put_bf16(x), r.put(pack(raw))
+    runs = [gpu_milliseconds(model, *inputs) for _ in range(43)]
+    ms = [t for t, _ in runs[3:]]
+    error = relative_error(to_host(runs[-1][1][0])[:, :64], from_bf16(x) @ weights[:64].T)
+    print(f"rows {rows}: {np.median(ms):.3f} ms, least {min(ms):.3f}, relative error {error:.2%}", flush=True)

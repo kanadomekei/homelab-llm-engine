@@ -101,13 +101,14 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | `run.sh` | MAXのコンテナで実行する（ネットワークなし、メモリ上限18GB、チャットは止めない） |
 | **`engine/`** | **エンジン本体** |
 | 　`generate.py` | 文章を作る（ここから動かす） |
-| 　`engine.py` | 起動時に重みを置き、1回分の計算を実行する |
-| 　`models/olmoe.py` | OLMoEの大きさと計算の順番。重みの取得は `download_olmoe.sh` |
-| 　`models/gemma4.py`、`tokenizer.py` | Gemma 4の計算の順番と重みの読み込み、文字とトークンの変換（どちらもGGUFファイル1つから） |
+| 　`engine.py` | どのモデルにも共通の部分。1回分の計算を実行し、文章を書き、置き場の成績を数える |
+| 　`models/olmoe.py` | OLMoEの大きさ、計算の順番、重みの読み込み。重みの取得は `download_olmoe.sh` |
+| 　`models/gemma4.py`、`tokenizer.py` | 同じくGemma 4と、文字とトークンの変換（どちらもGGUFファイル1つから） |
 | 　`layers.py` | モデルによらない計算の部品 |
-| 　`cache.py` | 置き場の、Python側の準備 |
-| 　`weights.py`、`gguf.py` | 重みを読む、8bitに丸める |
-| 　`gpu/` | GPUで動く処理（Mojo）。**置き場の本体** `expert_cache.mojo` と、注意機構 `attention.mojo` |
+| 　`cache.py` | 置き場の状態の並び方と、GPUから読めるRAMの確保 |
+| 　`weights.py`、`gguf.py`、`bf16.py` | 重みを読む、8bitに丸める、16bitの形式を変換する |
+| 　`gpu/` | GPUで動く処理（Mojo）。**置き場の本体** `lookup.mojo`（探す・運ぶ）と `experts.mojo`（運びながら計算する）、掛け算 `product.mojo`、エキスパート以外の行列 `linear.mojo`、注意機構 `attention.mojo` |
+| `support/` | 検証と測定で共通に使う部品（答えの比べ方、llama.cpp の起動、置き場だけを動かす版） |
 | `tests/` | 答えが正しいかの検証。`make_traces.py` と `make_reference.py` は正解データを作る |
 | `benchmarks/` | 速さの測定と、llama.cpp との比較。`chat/` は実用のチャット用モデルどうしの比較 |
 | `research/` | 作る前の調べもの。エンジンからは使っていない |
@@ -204,6 +205,6 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 ## ライセンスと参考にしたもの
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
 
-- `engine/gpu/expert_cache.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
+- `engine/gpu/lookup.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分（`engine/gpu/product.mojo`）は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
 - MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
 - 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。

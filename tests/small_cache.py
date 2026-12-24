@@ -2,17 +2,39 @@
 
 Uses the first layers only, so it is quick. The prompt goes in pieces that need more experts at once than the small cache holds. Usage: small_cache.py MODEL REF [layers] [slots]
 """
+
 import sys
 from pathlib import Path
 
 sys.path[0] = str(Path(__file__).resolve().parents[1])
-from engine.engine import *
+import numpy as np
 
-model, refs = map(Path, sys.argv[1:3]); layers, slots = [int(a) for a in sys.argv[3:5]] or (3, 20); out = []
+from engine.engine import to_host
+from engine.models.olmoe import Olmoe
+
+PROMPT = 60
+
+
+def answers(slots):
+    """The logits for the whole text, and the cache's counters."""
+    e = Olmoe(model, slots, layers=layers, log=lambda *a: print(*a, flush=True))
+    e.chunk = 25  # more experts at once than fit
+    rows = [e.prefill(ids[:PROMPT])[1]]
+    rows += [to_host(e.step(ids[i : i + 1], i)[0]) for i in range(PROMPT, len(ids))]
+    done = e.counters()
+    print(
+        f"{slots} slots: {done.needed} experts used, {done.copied} copied, {done.refused} refused", flush=True
+    )
+    assert not done.refused
+    return np.concatenate(rows), done
+
+
+model, refs = map(Path, sys.argv[1:3])
+layers, small = [int(a) for a in sys.argv[3:5]] or (3, 20)
 ids = np.load(refs / "ids.npy")[:150]
-for n in (64, slots):
-    e = Engine(model, n, layers=layers, log=lambda *a: print(*a, flush=True)); e.chunk = 25    # more experts at once than fit
-    rows = [e.prefill(ids[:60])[1]] + [e.step(ids[i:i + 1], i)[0].to(CPU()).to_numpy() for i in range(60, len(ids))]
-    need, miss, refused = e.counters(); out.append(np.concatenate(rows)); print(f"{n} slots: {need} experts used, {miss} copied, {refused} refused", flush=True); assert not refused; del e
-assert miss > 100, "too few copies to test anything"
-same = np.array_equal(*out); print("same logits, bit for bit" if same else f"DIFFERENT: largest gap {np.abs(out[0] - out[1]).max()}"); sys.exit(not same)
+want, _ = answers(64)
+got, done = answers(small)
+assert done.copied > 100, "too few copies to test anything"
+same = np.array_equal(got, want)
+print("same logits, bit for bit" if same else f"DIFFERENT: largest gap {np.abs(got - want).max()}")
+sys.exit(not same)

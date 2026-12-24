@@ -1,78 +1,85 @@
-"""OLMoE on one GPU with an expert cache: all experts stay in pinned RAM, `slots` per layer live in VRAM.
+"""What every model shares: the GPU, single steps with a memory of the conversation, and writing text."""
 
-With 8-bit weights (the default) all 64 of a layer fit, so they are loaded at the start and nothing is copied later.
-"""
 import time
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from typing import NamedTuple
 
 import numpy as np
 from max.driver import CPU, Accelerator, Buffer
+from max.dtype import DType
 from max.engine import InferenceSession
 
-from engine.cache import *  # noqa: F403
-from engine.layers import *  # noqa: F403
-from engine.models.olmoe import *  # noqa: F403
-from engine.weights import *  # noqa: F403
+from engine.bf16 import from_bf16
+from engine.cache import OVERFLOW, TOTAL_MISS, TOTAL_NEED
+
+BF = DType.bfloat16
+
+
+def to_host(buffer):
+    """A buffer as a NumPy array; bfloat16 becomes float32. Waits for the GPU."""
+    if buffer.dtype == BF:
+        return from_bf16(buffer.view(DType.uint16).to(CPU()).to_numpy())
+    return buffer.to(CPU()).to_numpy()
+
+
+@contextmanager
+def timed(log, what):
+    t = time.time()
+    yield
+    log(f"{what} in {time.time() - t:.0f}s")
 
 
 class Runtime:
-    def __init__(self, model):
-        self.c, self.w, self.dev = Config(model), Weights(model), Accelerator()
+    """The GPU, and what puts data and work on it."""
+
+    def __init__(self):
+        self.dev = Accelerator()
         self.session = InferenceSession(devices=[self.dev])
 
-    def load(self, graph): return self.session.init(self.session.compile(graph))
-    def bf16(self, a): return Buffer.from_numpy(np.ascontiguousarray(a)).view(BF).to(self.dev)
-    def small_weights(self, i): return [self.bf16(self.w[f"model.layers.{i}.{n}.weight"]) for n in layer_shapes(self.c)]
+    def load(self, graph):
+        return self.session.init(self.session.compile(graph))
 
-    def new_kv(self, max_len):
-        """Must start at zero: attention gives unused rows weight 0, but 0 * NaN from stale memory is still NaN."""
-        return self.bf16(np.zeros((2, max_len, self.c.heads, self.c.head_dim), np.uint16))
+    def put(self, a):
+        return Buffer.from_numpy(np.ascontiguousarray(a)).to(self.dev)
+
+    def put_bf16(self, a):
+        """`a` holds bfloat16 numbers as uint16."""
+        return Buffer.from_numpy(np.ascontiguousarray(a)).view(BF).to(self.dev)
+
+
+class Counters(NamedTuple):
+    """What the expert cache has done so far, added up over the layers."""
+
+    needed: int  # experts asked for
+    copied: int  # of these, copied from RAM
+    refused: int  # calls that needed more experts than there are slots
+
+    def hit_rate(self, before):
+        """The share that needed no copy since the counters read `before`."""
+        return 1 - (self.copied - before.copied) / (self.needed - before.needed)
+
+
+class Written(NamedTuple):
+    tokens: list
+    read_ms: float  # milliseconds to read one token of the prompt
+    write_ms: float  # milliseconds to write one token, the first excepted
+    hit_rate: float  # while writing
 
 
 class Engine(Runtime):
-    def __init__(self, model, slots=None, max_len=512, log=print, layers=None, bits=8, rest=None):
-        """`bits` is for the experts, `rest` for the attention and the last product (the same unless given)."""
-        super().__init__(model); c, t = self.c, time.time(); c.layers = layers or c.layers
-        rest = rest or bits; self.slots, self.max_len, self.bits = slots or (c.experts if bits == 8 else 37), max_len, bits
-        self.chunk = 64                                        # tokens read at once; the graph returns every one's logits
-        self.model = self.load(model_graph(c, self.slots, max_len, bits, rest)); log(f"compiled in {time.time() - t:.0f}s"); t = time.time()
-        state = np.zeros((c.layers, WIDTH), np.int32); full = self.slots == c.experts
-        if full: state[:, OWNER:OWNER + c.experts] = np.arange(c.experts) + 1       # slot e holds expert e from the start
-        self.state = Buffer.from_numpy(state).to(self.dev)
-        self.inputs = [self.state, self.bf16(self.w["model.embed_tokens.weight"]), self.bf16(self.w["model.norm.weight"]), *self.product(["lm_head.weight"], rest)]; self.pools = []
-        for l in range(c.layers):
-            hosts, scales = self.experts(l)
-            pool = [b.to(self.dev) if full else Buffer(b.dtype, [self.slots, *b.shape[1:]], device=self.dev) for b in hosts]
-            self.inputs += [self.new_kv(max_len), *pool, *hosts, *(Buffer.from_numpy(s).to(self.dev) for s in scales), *self.others(l, rest)]; self.pools.append((pool, hosts))
-        self.dev.synchronize(); log(f"weights loaded in {time.time() - t:.0f}s")
+    """One conversation with one model. All experts stay in pinned RAM; `slots` per layer live in VRAM.
 
-    def product(self, names, rest):
-        """The named matrices, one above the other, and their scales (in 16 bits nothing reads them)."""
-        w = np.concatenate([self.w[n] for n in names])
-        if rest == 16: return self.bf16(w), Buffer.from_numpy(np.ones((len(w), w.shape[1] // 32), np.float16)).to(self.dev)
-        return [Buffer.from_numpy(a).to(self.dev) for a in to_8_bits_fine(w)]
+    A model's class builds `model` (tokens, position, *inputs -> logits, likeliest token), `state` (the cache's, see cache.py),
+    `inputs` (every other input of the graph) and `pools` (for each layer its slots in VRAM and its experts in RAM).
+    """
 
-    def others(self, l, rest):
-        if rest == 16: return self.small_weights(l)
-        name = lambda n: f"model.layers.{l}.{n}.weight"
-        return [*(self.bf16(self.w[name(n)]) for n in rest_types(self.c, 8) if n in layer_shapes(self.c)), *self.product([name(f"self_attn.{m}_proj") for m in "qkv"], 8), *self.product([name("self_attn.o_proj")], 8)]
+    replays = True  # False: always hand the GPU its work anew
+    recorded = None  # the buffers of the recorded step, once there is one
 
-    def experts(self, l):
-        """Layer l's two expert matrices in pinned RAM, and their scales."""
-        c = self.c; shapes = [c.experts, 2 * c.ffn, c.dim], [c.experts, c.dim, c.ffn]; scales = [np.ones(s, np.float32) for s in scale_shapes(c, self.bits)]
-        if self.bits == 16:
-            hosts = [pinned(self.dev, DType.uint16, s) for s in shapes]; self.w.experts(l, c, [h.to_numpy() for h in hosts])
-            return [h.view(BF) for h in hosts], scales
-        hosts = [pinned(self.dev, DType.int8, s) for s in shapes]; (gu, dn), (gs, ds) = [h.to_numpy() for h in hosts], scales; jobs = []
-        with ThreadPoolExecutor(3) as work:                     # this thread reads the file in order while three others round
-            for e in sorted(range(c.experts), key=str):
-                for name, whole, scale in (("down", dn[e], ds[e]), ("gate", gu[e, :c.ffn], gs[e, :c.ffn]), ("up", gu[e, c.ffn:], gs[e, c.ffn:])):
-                    jobs.append(work.submit(to_8_bits, np.array(self.w[f"model.layers.{l}.mlp.experts.{e}.{name}_proj.weight"]), whole, scale))
-        for j in jobs: j.result()                              # raises if one failed
-        return hosts, scales
-
-    recorded = None                                            # the buffers of the recorded step, once there is one
-    replays = True                                             # False: always hand the GPU its work anew
+    def __init__(self, config, slots, max_len, chunk):
+        super().__init__()
+        self.c, self.slots, self.max_len = config, slots, max_len
+        self.chunk = chunk  # the most tokens read at once
 
     def feed(self, ids):
         """The new tokens as the graph's first input, in RAM."""
@@ -86,17 +93,39 @@ class Engine(Runtime):
         """
         assert 0 < len(ids) <= self.chunk and start + len(ids) <= self.max_len
         new = self.feed(ids), Buffer.from_numpy(np.array([start], np.int64))
-        if len(ids) > 1 or not self.replays: return self.model.execute(*(b.to(self.dev) for b in new), *self.inputs)
-        if self.recorded: [old.inplace_copy_from(b) for old, b in zip(self.recorded[0], new)]
-        else: mine = [b.to(self.dev) for b in new]; self.recorded = mine, self.model.capture(1, *mine, *self.inputs)
-        self.model.replay(1, *self.recorded[0], *self.inputs); return self.recorded[1]
+        if len(ids) > 1 or not self.replays:
+            return self.model.execute(*(b.to(self.dev) for b in new), *self.inputs)
+        if self.recorded:
+            for old, b in zip(self.recorded[0], new):
+                old.inplace_copy_from(b)
+        else:
+            mine = [b.to(self.dev) for b in new]
+            self.recorded = mine, self.model.capture(1, *mine, *self.inputs)
+        mine, out = self.recorded
+        self.model.replay(1, *mine, *self.inputs)
+        return out
 
     def prefill(self, ids, start=0):
-        """Feeds the prompt in chunks; returns the last call's outputs and every row's logits."""
+        """Feeds the prompt in chunks; returns the likeliest next token and the logits of every chunk, joined."""
         rows = []
         for a in range(0, len(ids), self.chunk):
-            logits, token = self.step(ids[a:a + self.chunk], start + a); rows.append(logits.to(CPU()).to_numpy())
+            logits, token = self.step(ids[a : a + self.chunk], start + a)
+            rows.append(to_host(logits))
         return token, np.concatenate(rows)
 
+    def write(self, prompt, new, ends=()):
+        """Answers a prompt with up to `new` tokens, always the likeliest one, until one of `ends`."""
+        t = time.perf_counter()
+        out = [to_host(self.prefill(prompt)[0]).item()]
+        read = time.perf_counter() - t
+        before, t = self.counters(), time.perf_counter()
+        while len(out) < new and out[-1] not in ends and len(prompt) + len(out) < self.max_len:
+            out.append(to_host(self.step(out[-1:], len(prompt) + len(out) - 1)[1]).item())
+        ms = (time.perf_counter() - t) * 1e3 / max(len(out) - 1, 1)
+        after = self.counters()
+        hit = float(after.hit_rate(before)) if len(out) > 1 else float("nan")
+        return Written(out, read * 1e3 / len(prompt), ms, hit)
+
     def counters(self):
-        s = self.state.to(CPU()).to_numpy(); return s[:, TOTAL_NEED].sum(), s[:, TOTAL_MISS].sum(), s[:, OVERFLOW].sum()
+        s = to_host(self.state)
+        return Counters(*(s[:, k].sum() for k in (TOTAL_NEED, TOTAL_MISS, OVERFLOW)))
