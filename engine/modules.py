@@ -1,0 +1,110 @@
+"""Our parts in the form of MAX modules, to put into a model from MAX's own library in place of its parts.
+
+What stays from the library is how a model is put together: its layers, norms and routers. `out` is the type of the values a part hands on.
+"""
+
+from max import functional as F
+from max.dtype import DType
+from max.graph import BufferValue, TensorValue
+from max.nn import Module
+from max.tensor import Tensor
+
+from engine.layers import BF, F32, U8, linear_4, moe_while_copying
+
+
+def packed(rows, columns):
+    """The shape of a 4-bit matrix with its scales, in bytes."""
+    return [rows, columns * 9 // 16]
+
+
+def expert_shapes(c):
+    """An expert's two matrices: gate above up, and down."""
+    return packed(2 * c.ffn, c.dim), packed(c.dim, c.ffn)
+
+
+# Our operations, as modules call them
+
+
+@F.functional
+def product(x: TensorValue, matrix: TensorValue, out):
+    return linear_4(x.cast(BF), matrix).cast(out)
+
+
+@F.functional
+def cached_experts(
+    x: TensorValue,
+    weight: TensorValue,
+    index: TensorValue,
+    state: BufferValue,
+    pool_a: BufferValue,
+    pool_b: BufferValue,
+    host_a: TensorValue,
+    host_b: TensorValue,
+    one: TensorValue,
+    l,
+    c,
+    out,
+):
+    pools, hosts, index = [pool_a, pool_b], [host_a, host_b], index.cast(DType.int32)
+    y = moe_while_copying(
+        x.cast(BF), weight.cast(F32), index, l, state, pools, hosts, [one] * 2, c, gelu=True
+    )
+    return y.cast(out)
+
+
+# The parts
+
+
+class Rows(Module):
+    """For a word table: the CPU has looked the words up already (`Engine.new_inputs`)."""
+
+    def forward(self, x):
+        return x
+
+
+class Linear4(Module):
+    """For a Linear: the weight stays in 4 bits."""
+
+    def __init__(self, rows, columns, out):
+        super().__init__()
+        self.weight = Tensor.zeros(packed(rows, columns), dtype=U8)
+        self.out = out
+
+    def forward(self, x):
+        return product(x, self.weight, self.out)
+
+
+class Dense4(Module):
+    """For an MLP with a gate."""
+
+    def __init__(self, old, dim, width, out):
+        super().__init__()
+        self.gate_up = Linear4(2 * width, dim, out)
+        self.down = Linear4(dim, width, out)
+        self.act, self.half = old.activation_function, width
+
+    def forward(self, x):
+        gate, up = self.gate_up(x).split([self.half] * 2, axis=-1)
+        return self.down(self.act(gate) * up)
+
+
+class CachedExperts(Module):
+    """For a mixture of experts: its router and norm, our cache. The experts' activation is GELU."""
+
+    def __init__(self, old, l, c, places, out):
+        """`places[l]` is layer l's part of the cache; the model fills it in before its layers run."""
+        super().__init__()
+        self.gate, self.pre_expert_norm = old.gate, old.pre_expert_norm
+        self.place = lambda: places[l]
+        self.l, self.c, self.out = l, c, out
+
+    def forward(self, x):
+        index, weight = self.gate(x)
+        return cached_experts(self.pre_expert_norm(x), weight, index, *self.place(), self.l, self.c, self.out)
+
+
+class Conversation:
+    """What the attention gets as its memory: every layer's keys and values, and where the new tokens start."""
+
+    def __init__(self, layers, start):
+        self.layers, self.start = layers, start

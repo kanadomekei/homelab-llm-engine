@@ -1,9 +1,9 @@
-"""Compares the ways to build Gemma 4 in one process, so the 12 GB of experts are read from the disk only once.
+"""Compares Gemma 4 built from MAX's definition (the engine) with the one written by hand, in one process, so the 12 GB of experts are read from the disk only once.
 
-Every variant answers the same prompts with llama.cpp's own tokens fed back, which gives the correctness and the speed in one pass.
+Both answer the same prompts with llama.cpp's own tokens fed back, which gives the correctness and the speed in one pass.
 They run in turn, forwards and then backwards.
-Usage: MODELS=DIR ./run.sh research/max_model/compare.py /models/FILE.gguf [rounds] [variants, as ours,own32]
-Give it MEM=20g and one variant at a time: with 17 GB, building a second one ran out of memory.
+Usage: MODELS=DIR ./run.sh research/max_model/compare.py /models/FILE.gguf [rounds] [variants, as by_hand,engine]
+Give it MEM=20g: 17 GB is not enough. Several variants in one process fit too, but waits for memory rise.
 """
 
 import gc
@@ -15,24 +15,17 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:1] = [str(ROOT), str(ROOT / "research/max_model")]
+sys.path[0] = str(ROOT)
 import numpy as np
-from gemma4_max import Gemma4Max
 
 from engine.engine import to_host
-from engine.layers import BF, F32
 from engine.models.gemma4 import Gemma4
 from support.checks import agreement, good_enough
+from support.gemma4_by_hand import ByHand
 from support.llama_server import in_turn
 
 SIZES = {"slots": 72, "max_len": 3200}
-VARIANTS = {
-    "ours": (Gemma4, {}),
-    "own16": (Gemma4Max, {"own_attention": True, "between": BF}),
-    "own32": (Gemma4Max, {"own_attention": True, "between": F32}),
-    "max16": (Gemma4Max, {"own_attention": False, "between": BF}),
-    "max32": (Gemma4Max, {"own_attention": False, "between": F32}),
-}
+VARIANTS = {"engine": Gemma4, "by_hand": ByHand}
 
 
 class ReadOnce:
@@ -82,19 +75,17 @@ def main():
     files = {"short": "reference", "long": "reference_long"}
     texts = {k: json.loads((ROOT / f"data/gemma4/{f}.json").read_text()) for k, f in files.items()}
     rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 2
-    names = sys.argv[3].split(",") if len(sys.argv) > 3 else ["ours", "own32"]
+    names = sys.argv[3].split(",") if len(sys.argv) > 3 else ["by_hand", "engine"]
     hosts = None
     for n, name in in_turn(names, rounds):
-        kind, settings = VARIANTS[name]
+        kind = VARIANTS[name]
         t = time.time()
-        e = type(kind.__name__, (ReadOnce, kind), {})(
-            sys.argv[1], **SIZES, **settings, hosts=hosts, log=lambda *a: None
-        )
+        e = type(kind.__name__, (ReadOnce, kind), {})(sys.argv[1], **SIZES, hosts=hosts, log=lambda *a: None)
         hosts = [host for _, host in e.pools]  # the next one uses them too
         print(f"round {n + 1} {name}: built in {time.time() - t:.0f}s", flush=True)
         answer(e, texts["short"][0])  # fills the cache
         for kind, rows in texts.items():
-            report(f"  {name:6s}", kind, e, rows)
+            report(f"  {name:7s}", kind, e, rows)
         del e
         gc.collect()  # frees the VRAM for the next one
 

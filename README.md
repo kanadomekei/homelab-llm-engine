@@ -103,12 +103,13 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | 　`generate.py` | 文章を作る（ここから動かす） |
 | 　`engine.py` | どのモデルにも共通の部分。1回分の計算を実行し、文章を書き、置き場の成績を数える |
 | 　`models/olmoe.py` | OLMoEの大きさ、計算の順番、重みの読み込み。重みの取得は `download_olmoe.sh` |
-| 　`models/gemma4.py`、`tokenizer.py` | 同じくGemma 4と、文字とトークンの変換（どちらもGGUFファイル1つから） |
+| 　`models/gemma4.py`、`tokenizer.py` | 同じくGemma 4と、文字とトークンの変換（どちらもGGUFファイル1つから）。層の組み立てはMAXのモデル集から借りる |
+| 　`modules.py` | MAXのモデル集のモデルに差し込む、自作の部品（エキスパートの置き場、4bitの掛け算など） |
 | 　`layers.py` | モデルによらない計算の部品 |
 | 　`cache.py` | 置き場の状態の並び方と、GPUから読めるRAMの確保 |
 | 　`weights.py`、`gguf.py`、`bf16.py` | 重みを読む、8bitに丸める、16bitの形式を変換する |
 | 　`gpu/` | GPUで動く処理（Mojo）。**置き場の本体** `lookup.mojo`（探す・運ぶ）と `experts.mojo`（運びながら計算する）、掛け算 `product.mojo`、エキスパート以外の行列 `linear.mojo`、注意機構 `attention.mojo` |
-| `support/` | 検証と測定で共通に使う部品（答えの比べ方、llama.cpp の起動、置き場だけを動かす版） |
+| `support/` | 検証と測定で共通に使う部品（答えの比べ方、llama.cpp の起動、置き場だけを動かす版、手書きで組み立てたGemma 4） |
 | `tests/` | 答えが正しいかの検証。`make_traces.py` と `make_reference.py` は正解データを作る |
 | `benchmarks/` | 速さの測定と、llama.cpp との比較。`chat/` は実用のチャット用モデルどうしの比較 |
 | `research/` | 作る前の調べもの。エンジンからは使っていない |
@@ -130,7 +131,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | [chat-models.md](docs/chat-models.md) | チャット用モデルの比較 |
 | [mojo-max.md](docs/mojo-max.md) | MojoとMAXの調査と、この実装の方針 |
 | [mojo-max-features.md](docs/mojo-max-features.md) | 使えそうなMojoとMAXの機能の一覧と優先順位 |
-| [max-model.md](docs/max-model.md) | MAXのモデルの定義に自作の部品を入れる試験（途中） |
+| [max-model.md](docs/max-model.md) | MAXのモデルの定義に自作の部品を入れる試験と、エンジンを移した記録 |
 | [max.md](docs/max.md) | 測定の注意と、MAXについて分かったこと |
 
 `.max-cache/`（コンパイル結果）もGitに含めません。

@@ -69,8 +69,8 @@ class Written(NamedTuple):
 class Engine(Runtime):
     """One conversation with one model. All experts stay in pinned RAM; `slots` per layer live in VRAM.
 
-    A model's class builds `model` (tokens, position, *inputs -> logits, likeliest token), `state` (the cache's, see cache.py),
-    `inputs` (every other input of the graph) and `pools` (for each layer its slots in VRAM and its experts in RAM).
+    A model's class builds `model` (*new_inputs, *inputs -> logits, likeliest token), `state` (the cache's, see cache.py),
+    `inputs` (the inputs that stay the same) and `pools` (for each layer its slots in VRAM and its experts in RAM).
     """
 
     replays = True  # False: always hand the GPU its work anew
@@ -81,9 +81,9 @@ class Engine(Runtime):
         self.c, self.slots, self.max_len = config, slots, max_len
         self.chunk = chunk  # the most tokens read at once
 
-    def feed(self, ids):
-        """The new tokens as the graph's first input, in RAM."""
-        return Buffer.from_numpy(np.array(ids, np.int64))
+    def new_inputs(self, ids, start):
+        """The graph's inputs that change with every step: here the tokens, and the position of the first."""
+        return np.array(ids, np.int64), np.array([start], np.int64)
 
     def step(self, ids, start):
         """Returns the logits and the likeliest next token. Read them before the next call: single tokens always use the same buffers.
@@ -92,7 +92,7 @@ class Engine(Runtime):
         A replay repeats whatever the CPU decided, so all that changes (the token, the position, the cache's state) must be in GPU memory.
         """
         assert 0 < len(ids) <= self.chunk and start + len(ids) <= self.max_len
-        new = self.feed(ids), Buffer.from_numpy(np.array([start], np.int64))
+        new = [Buffer.from_numpy(a) for a in self.new_inputs(ids, start)]
         if len(ids) > 1 or not self.replays:
             return self.model.execute(*(b.to(self.dev) for b in new), *self.inputs)
         if self.recorded:

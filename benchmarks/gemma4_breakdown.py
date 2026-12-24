@@ -1,5 +1,6 @@
 """Splits the time of one Gemma 4 step (one token, or many of a prompt) into parts, by adding them one at a time. All experts used are in VRAM, so nothing is copied.
 
+The layers are the hand-written ones of support/gemma4_by_hand.py, because parts of MAX's cannot be taken out.
 Random weights, shared between the layers: about 2 GB of VRAM and 1 GB of RAM. The variants run in turn, so a busy PC slows all of them alike.
 "sent" is how long the CPU needs to hand the work to the GPU; the GPU computes meanwhile.
 Usage: MODELS=DIR ./run.sh benchmarks/gemma4_breakdown.py /models/FILE.gguf [rounds] [position] [tokens at once]    (only the sizes are read from the file)
@@ -17,18 +18,10 @@ from engine.cache import new_state, pinned
 from engine.engine import Runtime, to_host
 from engine.gguf import GGUF
 from engine.layers import BF, F32, U8, moe_while_copying, rms_norm
-from engine.models import gemma4
-from engine.models.gemma4 import (
-    Config,
-    attention,
-    dense,
-    expert_shapes,
-    kv_shape,
-    layer_types,
-    model_graph,
-    packed,
-    route,
-)
+from engine.models.gemma4 import Config, kv_shape
+from engine.modules import expert_shapes, packed
+from support import gemma4_by_hand as by_hand
+from support.gemma4_by_hand import attention, dense, layer_types, model_graph, route
 
 LEN = 2048
 PARTS = ["head", "attention", "dense", "choosing", "experts"]
@@ -84,7 +77,7 @@ def random_inputs():
 
 
 def variant(parts):
-    """The model with only the first `parts` of PARTS. Follows engine.models.gemma4.layer."""
+    """The model with only the first `parts` of PARTS. Follows support.gemma4_by_hand.layer."""
 
     def layer(x, w, kv, start, pos, l, state, pools, hosts, one, c):
         norm = lambda t, name: rms_norm(t.cast(F32), w[name], c.eps)
@@ -103,11 +96,11 @@ def variant(parts):
             y = y + norm(a, "moe_post")
         return (x + norm(y, "both_post")) * w["out_scale"]
 
-    whole, gemma4.layer = gemma4.layer, layer
+    whole, by_hand.layer = by_hand.layer, layer
     try:
         return r.load(model_graph(c, c.experts, LEN))
     finally:
-        gemma4.layer = whole
+        by_hand.layer = whole
 
 
 def turn(model):

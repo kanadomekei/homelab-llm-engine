@@ -21,7 +21,7 @@ from engine.cache import OVERFLOW, TOTAL_MISS, TOTAL_NEED, WIDTH, new_state, pin
 from engine.engine import Runtime, to_host
 from engine.gguf import GGUF, pack, split, unpack
 from engine.layers import BF, F32, GPU, KERNELS, U8, moe_while_copying
-from engine.models.gemma4 import expert_shapes
+from engine.modules import expert_shapes
 from support.checks import cache_contents, relative_error
 
 c = SimpleNamespace(dim=2816, ffn=704, experts=128, k=8)
