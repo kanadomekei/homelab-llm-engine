@@ -31,8 +31,8 @@ VARIANTS = {"engine": Gemma4, "by_hand": ByHand}
 class ReadOnce:
     """Lets go of the file's pages after each read: the experts are in pinned RAM by then, and the two together fill the container."""
 
-    def read_experts(self, name):
-        host = super().read_experts(name)
+    def read_experts(self, *matrix):
+        host = super().read_experts(*matrix)
         self.file.data._mmap.madvise(mmap.MADV_DONTNEED)  # only pages that are not in use can be dropped
         fd = os.open(sys.argv[1], os.O_RDONLY)
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)

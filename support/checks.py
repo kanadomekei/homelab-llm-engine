@@ -39,4 +39,9 @@ def cache_contents(state, pools):
 
 
 def relative_error(got, want):
-    return np.linalg.norm(got - want) / np.linalg.norm(want)
+    """Stops the test at NaN or infinity: max(0, nan) is 0, so a test that keeps the largest error would pass."""
+    error = np.linalg.norm(got - want) / np.linalg.norm(want)
+    assert np.isfinite(error), (
+        f"not a number: ours {np.isfinite(got).all()}, expected {np.isfinite(want).all()}"
+    )
+    return error

@@ -1,6 +1,6 @@
 """Generates text with the expert cache and shows where the time goes. Usage: generate.py MODEL BITS PROMPT...
 
-MODEL is OLMoE's folder with BITS 8 or 16, or Gemma 4's GGUF file with BITS 4. Always takes the likeliest token.
+MODEL is OLMoE's folder with BITS 8 or 16, or the GGUF file of Gemma 4 or gpt-oss with BITS 4. Always takes the likeliest token.
 """
 
 import sys
@@ -17,14 +17,14 @@ def say(*a):
     print(*a, flush=True)
 
 
-def open_gemma(path, bits):
+def open_gguf(path, bits):
     """The engine, a prompt's text to tokens, tokens to text, and the tokens that end an answer."""
-    from engine.models.gemma4 import Gemma4
-    from engine.tokenizer import GemmaTokenizer
+    from engine.models import model_class
+    from engine.tokenizer import tokenizer
 
     assert bits == 4, "this file has 4-bit weights"
-    e = Gemma4(path, log=say)
-    tok = GemmaTokenizer(e.file.meta)
+    e = model_class(path)(path, log=say)
+    tok = tokenizer(e.file.meta)
     return e, tok.chat, tok.decode, tok.ends
 
 
@@ -54,7 +54,7 @@ def all_hits(e):
 
 
 def main(model, bits, prompts):
-    e, encode, decode, ends = (open_gemma if model.endswith(".gguf") else open_olmoe)(model, bits)
+    e, encode, decode, ends = (open_gguf if model.endswith(".gguf") else open_olmoe)(model, bits)
     say(f"computing alone (all hits): {all_hits(e):.1f} ms per token")
     for text in prompts:
         ids = encode(text)

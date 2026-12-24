@@ -8,9 +8,10 @@ import numpy as np
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 
+from engine.borrowed import kv_shape
 from engine.cache import WIDTH
-from engine.layers import BF, F32, GPU, KERNELS, U8, linear_4, moe_while_copying, positions, rms_norm
-from engine.models.gemma4 import Gemma4, attention_core, kv_shape, layer_matrices
+from engine.layers import BF, F32, GELU, GPU, KERNELS, U8, linear_4, moe_while_copying, positions, rms_norm
+from engine.models.gemma4 import Gemma4, attention_core, layer_matrices
 from engine.modules import expert_shapes, packed
 
 # A layer's small weights: our name -> the file's
@@ -77,7 +78,7 @@ def layer(x, w, kv, start, pos, l, state, pools, hosts, one, c):
     a = dense(norm(x, "ffn_norm").cast(BF), w, c)
     weight, index = route(x, w, c)
     b = norm(x, "moe_norm").cast(BF)
-    b = moe_while_copying(b, weight, index, l, state, pools, hosts, [one] * 2, c, gelu=True)
+    b = moe_while_copying(b, weight, index, l, state, pools, hosts, [one] * 2, c, act=GELU)
     return (x + norm(norm(a, "ffn_post") + norm(b, "moe_post"), "both_post")) * w["out_scale"]
 
 
@@ -120,6 +121,7 @@ def model_graph(c, slots, max_len, trace=False):
 
 class ByHand(Gemma4):
     def compile(self):
+        self.words_scale = self.c.dim**0.5
         self.model = self.load(model_graph(self.c, self.slots, self.max_len))
 
     def load_weights(self, hosts):

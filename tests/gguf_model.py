@@ -1,6 +1,6 @@
-"""Feeds llama.cpp's own answers to our Gemma 4 and compares the likeliest next tokens at every step, then shows the speed.
+"""Feeds llama.cpp's own answers to our engine and compares the likeliest next tokens at every step, then shows the speed.
 
-The prompt goes in chunks, the answer one token at a time, as in a chat. Usage: MODELS=DIR ./run.sh tests/gemma4.py /models/FILE.gguf data/gemma4/reference.json [slots] [prompts]
+The prompt goes in chunks, the answer one token at a time, as in a chat. Usage: MODELS=DIR ./run.sh tests/gguf_model.py /models/FILE.gguf data/gemma4/reference.json [slots] [prompts]
 """
 
 import json
@@ -12,7 +12,7 @@ sys.path[0] = str(Path(__file__).resolve().parents[1])
 import numpy as np
 
 from engine.engine import to_host
-from engine.models.gemma4 import Gemma4
+from engine.models import model_class
 from support.checks import agreement, cache_contents, good_enough
 
 
@@ -22,8 +22,10 @@ def say(*a):
 
 rows = json.loads(Path(sys.argv[2]).read_text())[: int(sys.argv[4]) if len(sys.argv) > 4 else None]
 longest = max(len(r["prompt"]) + len(r["ids"]) for r in rows)
-slots = int(sys.argv[3]) if len(sys.argv) > 3 else 76
-e = Gemma4(sys.argv[1], slots=slots, max_len=max(2048, longest), log=say)
+slots = int(sys.argv[3]) if len(sys.argv) > 3 else None
+Engine = model_class(sys.argv[1])
+Engine.Config.like_llama_cpp = True  # where it differs from the original model on purpose
+e = Engine(sys.argv[1], slots=slots, max_len=max(2048, longest), log=say)
 same, off, leads, ms = [], [], [], []
 for r in rows:
     n = len(r["prompt"])

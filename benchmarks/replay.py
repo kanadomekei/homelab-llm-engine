@@ -1,4 +1,4 @@
-"""Times recorded and replayed steps against ordinary ones with Gemma 4's real weights, and checks that the answers are the same.
+"""Times recorded and replayed steps against ordinary ones with a model's real weights, and checks that the answers are the same.
 
 Both write the same text (llama.cpp's answers) and take turns every 8 tokens; a second pass swaps the turns.
 Usage: MODELS=DIR ./run.sh benchmarks/replay.py /models/FILE.gguf data/gemma4/reference.json [prompts]
@@ -13,7 +13,7 @@ sys.path[0] = str(Path(__file__).resolve().parents[1])
 import numpy as np
 
 from engine.engine import to_host
-from engine.models.gemma4 import Gemma4
+from engine.models import model_class
 
 TURN = 8
 
@@ -23,7 +23,7 @@ def say(*a):
 
 
 rows = json.loads(Path(sys.argv[2]).read_text())[: int(sys.argv[3]) if len(sys.argv) > 3 else None]
-e = Gemma4(sys.argv[1], log=say)
+e = model_class(sys.argv[1])(sys.argv[1], log=say)
 before = e.counters()
 e.step([100], 0)
 once = e.c.layers * e.c.k

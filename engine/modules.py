@@ -9,7 +9,7 @@ from max.graph import BufferValue, TensorValue
 from max.nn import Module
 from max.tensor import Tensor
 
-from engine.layers import BF, F32, U8, linear_4, moe_while_copying
+from engine.layers import BF, F16, F32, I8, U8, linear_4, linear_8, moe_while_copying
 
 
 def packed(rows, columns):
@@ -31,6 +31,11 @@ def product(x: TensorValue, matrix: TensorValue, out):
 
 
 @F.functional
+def product_8(x: TensorValue, matrix: TensorValue, scale: TensorValue, out):
+    return linear_8(x.cast(BF), matrix, scale).cast(out)
+
+
+@F.functional
 def cached_experts(
     x: TensorValue,
     weight: TensorValue,
@@ -40,14 +45,18 @@ def cached_experts(
     pool_b: BufferValue,
     host_a: TensorValue,
     host_b: TensorValue,
-    one: TensorValue,
+    extra_a: TensorValue,
+    extra_b: TensorValue,
     l,
     c,
     out,
+    act,
+    mx,
 ):
     pools, hosts, index = [pool_a, pool_b], [host_a, host_b], index.cast(DType.int32)
+    extra = [extra_a, extra_b]
     y = moe_while_copying(
-        x.cast(BF), weight.cast(F32), index, l, state, pools, hosts, [one] * 2, c, gelu=True
+        x.cast(BF), weight.cast(F32), index, l, state, pools, hosts, extra, c, act=act, mx=mx
     )
     return y.cast(out)
 
@@ -74,6 +83,21 @@ class Linear4(Module):
         return product(x, self.weight, self.out)
 
 
+class Linear8(Module):
+    """For a Linear with 8-bit weights and one scale for every 32 of them, and perhaps a bias."""
+
+    def __init__(self, rows, columns, out, bias=False):
+        super().__init__()
+        self.weight = Tensor.zeros([rows, columns], dtype=I8)
+        self.scale = Tensor.zeros([rows, columns // 32], dtype=F16)
+        self.bias = Tensor.zeros([rows], dtype=F32) if bias else None
+        self.out = out
+
+    def forward(self, x):
+        y = product_8(x, self.weight, self.scale, self.out)
+        return y if self.bias is None else y + self.bias
+
+
 class Dense4(Module):
     """For an MLP with a gate."""
 
@@ -89,18 +113,30 @@ class Dense4(Module):
 
 
 class CachedExperts(Module):
-    """For a mixture of experts: its router and norm, our cache. The experts' activation is GELU."""
+    """For a mixture of experts: its router and norm (if it has one), our cache."""
 
-    def __init__(self, old, l, c, places, out):
-        """`places[l]` is layer l's part of the cache; the model fills it in before its layers run."""
+    def __init__(self, old, l, c, places, out, act, mx=False):
+        """`places[l]` is layer l's part of the cache; the model fills it in before its layers run.
+
+        `act` is the experts' activation. `mx`: their weights are MXFP4, and both matrices have biases.
+        """
         super().__init__()
-        self.gate, self.pre_expert_norm = old.gate, old.pre_expert_norm
+        self.gate = old.gate
+        if hasattr(old, "pre_expert_norm"):
+            self.pre_expert_norm = old.pre_expert_norm
         self.place = lambda: places[l]
-        self.l, self.c, self.out = l, c, out
+        self.l, self.c, self.out, self.act, self.mx = l, c, out, act, mx
+        if mx:
+            self.gate_up_bias = Tensor.zeros([c.experts, 2 * c.ffn], dtype=F32)
+            self.down_bias = Tensor.zeros([c.experts, c.dim], dtype=F32)
 
     def forward(self, x):
         index, weight = self.gate(x)
-        return cached_experts(self.pre_expert_norm(x), weight, index, *self.place(), self.l, self.c, self.out)
+        *place, one = self.place()
+        extra = (self.gate_up_bias, self.down_bias) if self.mx else (one, one)
+        if hasattr(self, "pre_expert_norm"):
+            x = self.pre_expert_norm(x)
+        return cached_experts(x, weight, index, *place, *extra, self.l, self.c, self.out, self.act, self.mx)
 
 
 class Conversation:

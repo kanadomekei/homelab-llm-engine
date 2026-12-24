@@ -4,15 +4,11 @@ How the model is put together comes from MAX's library (Apache 2.0, max.pipeline
 and router. Ours are the experts, the attention with its memory, and every large matrix, which all stay in 4 bits.
 """
 
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
 from max import functional as F
-from max.driver import Buffer
-from max.dtype import DType
-from max.graph import BufferType, BufferValue, DeviceRef, TensorType, TensorValue, ops
-from max.nn import Module
+from max.graph import BufferValue, TensorValue, ops
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.kv_cache.cache_params import MHAKVCacheParams
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
@@ -22,27 +18,13 @@ from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import 
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
-from engine.cache import WIDTH, new_state, pinned
-from engine.engine import Engine, timed
-from engine.gguf import GGUF, pack, split, unpack
-from engine.layers import (
-    BF,
-    F32,
-    GPU,
-    KERNELS,
-    U8,
-    attend,
-    positions,
-    rms_norm,
-    rope,
-    rope_frequencies,
-    store,
-)
-from engine.modules import CachedExperts, Conversation, Dense4, Linear4, Rows, expert_shapes
+from engine.borrowed import Borrowed, Whole
+from engine.gguf import pack
+from engine.layers import BF, F32, GELU, GPU, attend, positions, rms_norm, rope, rope_frequencies, store
+from engine.modules import CachedExperts, Dense4, Linear4, Rows
 
-BETWEEN = (
-    F32  # the values from layer to layer; bfloat16 is a little too coarse on long texts (docs/max-model.md)
-)
+# The values from layer to layer; bfloat16 is a little too coarse on long texts (docs/max-model.md)
+BETWEEN = F32
 
 # A layer's small weights: MAX's name -> the file's
 SMALL = {
@@ -95,10 +77,6 @@ class Config:
             True: rope_frequencies(self.theta[True], near),
             False: rope_frequencies(self.theta[False], far) / f.floats("rope_freqs.weight"),
         }  # far: only the first quarter turns
-
-
-def kv_shape(c, l, max_len):
-    return [2, max_len, c.kv_heads[l], c.head_dim[l]]
 
 
 def layer_matrices(c, l):
@@ -205,21 +183,9 @@ def max_config(c, max_len):
     )
 
 
-class Whole(Module):
-    """MAX's model with every memory it needs as an input. Returns the logits and the likeliest token."""
-
-    def __init__(self, model, places):
-        super().__init__()
-        self.model = model
-        self.places = lambda: places  # hidden from Module, which looks for weights in its attributes
-
-    def forward(self, rows, offsets, start, *rest):
-        n = len(self.model.layers)
-        conversation, (state, one, *experts) = Conversation(rest[:n], start), rest[n:]
-        for l in range(n):
-            self.places()[l] = state, *experts[4 * l : 4 * l + 4], one
-        (logits,) = self.model(rows, conversation, conversation, None, offsets, None, None)
-        return logits, F.argmax(logits, axis=-1).reshape([1])
+def run(model, rows, conversation, offsets):
+    (logits,) = model(rows, conversation, conversation, None, offsets, None, None)
+    return logits
 
 
 def model(c, max_len, dev):
@@ -232,56 +198,19 @@ def model(c, max_len, dev):
             layer.self_attn.__class__ = OwnAttention
             layer.self_attn.replace(l, c)
             layer.mlp = Dense4(layer.mlp, c.dim, c.dense, BETWEEN)
-            layer.moe_block = CachedExperts(layer.moe_block, l, c, places, BETWEEN)
-        return Whole(m, places)
+            layer.moe_block = CachedExperts(layer.moe_block, l, c, places, BETWEEN, GELU)
+        return Whole(m, places, run)
 
 
-class Gemma4(Engine):
-    def __init__(self, path, slots=76, max_len=2048, log=print, layers=None, chunk=512, hosts=None):
-        """`hosts`: the experts another engine has put in RAM, to use them too instead of reading the file again."""
-        self.file = GGUF(path)
-        c = Config(self.file)
-        c.layers = layers or c.layers
-        super().__init__(c, slots, max_len, chunk)
-        with timed(log, "compiled"):
-            self.compile()
-        # in RAM, not read from the disk word by word
-        self.words = np.array(self.file.raw("token_embd.weight")[0])
-        with timed(log, "experts loaded"):
-            self.state = self.put(new_state(c.layers))
-            self.load_weights(hosts)
-            self.dev.synchronize()
+class Gemma4(Borrowed):
+    Config = Config
+    slots = 76
 
-    def compile(self):
-        """Builds the model with all its weights in it, except the experts and the word table."""
-        whole, weights = model(self.c, self.max_len, self.dev), self.weights()
-        wanted = {name for name, _ in whole.parameters}
-        assert wanted == weights.keys(), sorted(wanted ^ weights.keys())[:20]
-        weights = {k: Buffer.from_numpy(np.ascontiguousarray(v)) for k, v in weights.items()}
-        compiled = whole.compile(
-            *self.types(), weights=weights, session=self.session, custom_extensions=KERNELS
-        )
-        self.model = compiled.engine_model
-
-    def types(self):
-        """The graph's inputs, in the order `Whole` takes them."""
-        c = self.c
-        experts = [
-            *(BufferType(U8, [self.slots, *s], GPU) for s in expert_shapes(c)),
-            *(TensorType(U8, [c.experts, *s], DeviceRef.CPU()) for s in expert_shapes(c)),
-        ]
-        return [
-            TensorType(F32, ["tokens", c.dim], GPU),
-            TensorType(DType.uint32, [2], GPU),
-            TensorType(DType.int64, [1], GPU),
-            *(BufferType(BF, kv_shape(c, l, self.max_len), GPU) for l in range(c.layers)),
-            BufferType(DType.int32, [c.layers, WIDTH], GPU),
-            TensorType(F32, [1, 1], GPU),
-            *experts * c.layers,
-        ]
+    def build(self):
+        self.words_scale = self.c.dim**0.5
+        return model(self.c, self.max_len, self.dev)
 
     def weights(self):
-        """Under MAX's names."""
         f = self.file
         out = {
             "model.norm.weight": f.floats("output_norm.weight"),
@@ -293,43 +222,9 @@ class Gemma4(Engine):
             out |= {name + k: self.matrix(*matrices[n]) for k, n in LARGE.items()}
         return out
 
-    def load_weights(self, hosts):
-        """Makes the graph's inputs that stay the same from step to step: the experts and the memories."""
-        self.pools = []
-        experts = [b for l in range(self.c.layers) for part in self.experts(l, hosts) for b in part]
-        memory = [self.new_kv(l) for l in range(self.c.layers)]
-        self.inputs = [*memory, self.state, self.put(np.ones((1, 1), np.float32)), *experts]
-
     def matrix(self, *names):
         """The named 4-bit matrices, one above the other, as the kernels read them."""
         return pack(np.concatenate([np.array(self.file.raw(n)[0]) for n in names]))
 
-    def new_kv(self, l):
-        return self.put_bf16(np.zeros(kv_shape(self.c, l, self.max_len), np.uint16))
-
-    def experts(self, l, hosts=None):
-        """Layer l's empty slots in VRAM and all its experts in pinned RAM, both also added to `pools`."""
-        host = (
-            hosts[l]
-            if hosts
-            else [self.read_experts(f"blk.{l}.ffn_{m}_exps.weight") for m in ("gate_up", "down")]
-        )
-        pool = [Buffer(U8, [self.slots, *h.shape[1:]], device=self.dev) for h in host]
-        self.pools.append((pool, host))
-        return pool, host
-
-    def read_experts(self, name):
-        raw = self.file.raw(name)[0]
-        host = pinned(self.dev, U8, list(raw.shape))
-        into = host.to_numpy()
-        with ThreadPoolExecutor(3) as work:
-            list(work.map(lambda e: pack(np.array(raw[e]), into[e]), range(self.c.experts)))
-        return host
-
-    def new_inputs(self, ids, start):
-        """The words' rows of the table, where these tokens begin and end, and their position in the conversation.
-
-        The rows are unpacked on the CPU: a few kilobytes, so the table need not be in VRAM twice.
-        """
-        rows = unpack(*split(self.words[np.array(ids)])) * np.float32(self.c.dim**0.5)
-        return rows, np.array([0, len(ids)], np.uint32), np.array([start], np.int64)
+    def expert_files(self, l):
+        return [f"blk.{l}.ffn_gate_up_exps.weight"], [f"blk.{l}.ffn_down_exps.weight"]

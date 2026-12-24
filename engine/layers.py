@@ -12,6 +12,7 @@ KERNELS = [ROOT / "engine/gpu"]  # the custom GPU operations a graph must list
 BF, F16, F32, I8, U8 = DType.bfloat16, DType.float16, DType.float32, DType.int8, DType.uint8
 GPU = DeviceRef.GPU()
 WEIGHT = {8: I8, 16: BF}
+SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in gpu/product.mojo
 
 
 def number(value, dtype=DType.uint32):
@@ -59,14 +60,15 @@ def rope_frequencies(theta, head_dim):
     return 1.0 / theta ** (np.arange(0, head_dim, 2) / head_dim)
 
 
-def rope(x, pos, freq):
-    """Turns the pairs (i, i + half) of x [tokens, heads, head_dim] by an angle that grows with the position."""
+def rope(x, pos, freq, size=1):
+    """Turns the pairs (i, i + half) of x [tokens, heads, head_dim] by an angle that grows with the position. `size` stretches them too."""
     half = len(freq)
     freq = ops.constant(freq.astype(np.float32), F32, device=GPU)
     angle = ops.unsqueeze(ops.outer(pos.cast(F32), freq), 1)
     cos, sin, x = ops.cos(angle), ops.sin(angle), x.cast(F32)
     a, b = x[:, :, :half], x[:, :, half:]
-    return ops.concat([a * cos - b * sin, b * cos + a * sin], axis=-1).cast(BF)
+    turned = ops.concat([a * cos - b * sin, b * cos + a * sin], axis=-1)
+    return (turned if size == 1 else turned * size).cast(BF)
 
 
 def positions(start, n):
@@ -81,12 +83,15 @@ def store(kv, k, v, start):
     ops.inplace_custom("attention.store", device=GPU, values=[kv, k, v, ops.reshape(start.to(GPU), [1])])
 
 
-def attend(q, kv, start, window=0, scaled=True):
-    """Attention over the positions in use only (the last `window` of them, if given), read straight from the memory."""
+def attend(q, kv, start, window=0, scaled=True, sinks=None):
+    """Attention over the positions in use only (the last `window` of them, if given), read straight from the memory.
+
+    `sinks` [heads]: each head's score for looking at nothing.
+    """
     return ops.inplace_custom(
-        "attention.step",
+        "attention.step" if sinks is None else "attention.step_with_sinks",
         device=GPU,
-        values=[q, kv, ops.reshape(start.to(GPU), [1]), number(window)],
+        values=[q, kv, ops.reshape(start.to(GPU), [1]), *([] if sinks is None else [sinks]), number(window)],
         parameters={"HEAD": int(q.shape[2]), "SCALED": scaled},
         out_types=[TensorType(BF, q.shape, GPU)],
     )[0].tensor
@@ -100,11 +105,12 @@ def scale_shapes(c, bits):
     return [[c.experts, 2 * c.ffn], [c.experts, c.dim]] if bits == 8 else [[1, 1]] * 2
 
 
-def moe_while_copying(x, weight, index, l, state, pools, hosts, scales, c, gelu=False):
+def moe_while_copying(x, weight, index, l, state, pools, hosts, scales, c, act=SILU, mx=False):
     """The experts of layer `l`: computes with those already in VRAM while the missing ones arrive.
 
     `index` and `weight` [tokens, k] say which experts each token uses, and how much. `pools` are the two matrices' slots in
-    VRAM, `hosts` all their experts in RAM.
+    VRAM, `hosts` all their experts in RAM. `act` is what goes between an expert's matrices. With `mx` the 4-bit weights are MXFP4
+    (gguf.pack_mx), and `scales` are the two matrices' biases.
     """
     order, starts, restore, *_ = moe_create_indices(ops.reshape(index, [-1]), c.experts)
     x = ops.gather(x, (order // c.k).cast(DType.int32), axis=0)
@@ -114,7 +120,7 @@ def moe_while_copying(x, weight, index, l, state, pools, hosts, scales, c, gelu=
         "expert_cache.moe",
         device=GPU,
         values=[x, starts, state, *pools, *hosts, *scales, number(l)],
-        parameters={"GELU": gelu},
+        parameters={"ACT": act, "MX": mx},
         out_types=[
             TensorType(BF, x.shape, GPU),
             TensorType(BF, [rows, 2 * c.ffn], GPU),

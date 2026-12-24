@@ -7,7 +7,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすための実�
 エキスパート（MoEの計算部品）は全部RAMに置き、最近使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。
 [Modular MAX](https://docs.modular.com/max) に外付けの追加部品として作っていて、MAX本体は改造していません。学習・研究用です。
 
-## 結果（2026-12-24）
+## 結果（2026-12-25）
 
 **Gemma 4 26B-A4B（4bit、14GBのGGUF）が、12GBのGPUで動く。** エキスパート12.8GBはRAMに置き、VRAMには1層128個中76個（7.3GB）だけを置く。
 
@@ -18,6 +18,8 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすための実�
 
 短い文章は、同じ8つを交互に2回ずつ。長い文章は3つを交互に3回。どちらも、起動して最初の文章は極端に遅いことがあるので除いた。長い入力を読むのは llama.cpp が約1.5倍速い。
 答えは llama.cpp と、短い文章で99.1%、長い文章で98.4%一致（第1候補）。詳しくは [docs/gemma4.md](docs/gemma4.md)。
+
+**gpt-oss-20b（4bit、12GBのGGUF）も動く。** 書く速さは8.2msで、llama.cpp の10.0msより速い。長い入力を読むのは約2.3倍遅い。詳しくは [docs/gpt-oss.md](docs/gpt-oss.md)。
 
 ### OLMoE（最初に作った、小さいモデル）
 **下の表は、2つの改善（休むスレッドを減らす、仕事の出し方を記録して再生する）より前の測定。** 今の版は8bitで3.4〜3.6ms、16bitで13.3〜18.4ms（変更前と交互に2回ずつ。[docs/gemma4.md](docs/gemma4.md)）。llama.cpp とは測り直していない。
@@ -89,10 +91,10 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 **メモリ**: GPU全体で、16bitは最大10.2GB、8bitは9.3GB（どちらもチャットの1.9GBを含む）。RAMの固定分は、16bitが約13GB、8bitが約6.4GB。
 
 ### 今の制限
-- 入力と出力を合わせて、OLMoEは512トークン、Gemma 4は2,048トークンまで。同時に扱える会話は1つ。
-- 入力は、Gemma 4は512トークンずつ、OLMoEは64トークンずつ処理する。置き場に入りきらないエキスパートは、入れ替えながら分けて計算する。
+- 入力と出力を合わせて、OLMoEは512トークン、Gemma 4とgpt-ossは2,048トークンまで。同時に扱える会話は1つ。
+- 入力は、Gemma 4とgpt-ossは512トークンずつ、OLMoEは64トークンずつ処理する。置き場に入りきらないエキスパートは、入れ替えながら分けて計算する。
 - 起動時の重みの読み込みに70〜170秒（HDD）。起動後の最初の入力は4〜10秒かかった（原因は未調査）。
-- 動くのはOLMoEとGemma 4 26B-A4Bだけ。Gemma 4は文章だけで、画像は扱えない。
+- 動くのはOLMoE、Gemma 4 26B-A4B、gpt-oss-20bだけ。Gemma 4は文章だけで、画像は扱えない。
 
 ## 構成
 
@@ -103,7 +105,8 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | 　`generate.py` | 文章を作る（ここから動かす） |
 | 　`engine.py` | どのモデルにも共通の部分。1回分の計算を実行し、文章を書き、置き場の成績を数える |
 | 　`models/olmoe.py` | OLMoEの大きさ、計算の順番、重みの読み込み。重みの取得は `download_olmoe.sh` |
-| 　`models/gemma4.py`、`tokenizer.py` | 同じくGemma 4と、文字とトークンの変換（どちらもGGUFファイル1つから）。層の組み立てはMAXのモデル集から借りる |
+| 　`models/gemma4.py`、`models/gpt_oss.py` | 同じくGemma 4とgpt-oss。層の組み立てはMAXのモデル集から借りる |
+| 　`borrowed.py`、`tokenizer.py` | その2つに共通の部分（GGUFファイル1つから組み立てる）と、文字とトークンの変換 |
 | 　`modules.py` | MAXのモデル集のモデルに差し込む、自作の部品（エキスパートの置き場、4bitの掛け算など） |
 | 　`layers.py` | モデルによらない計算の部品 |
 | 　`cache.py` | 置き場の状態の並び方と、GPUから読めるRAMの確保 |
@@ -125,6 +128,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 |---|---|
 | [next.md](docs/next.md) | 次の候補 |
 | [gemma4.md](docs/gemma4.md) | Gemma 4を動かした記録と、llama.cpp との比較 |
+| [gpt-oss.md](docs/gpt-oss.md) | 2つ目のモデル、gpt-oss-20bを動かした記録 |
 | [speed.md](docs/speed.md) | エンジンを速くした記録 |
 | [experiments.md](docs/experiments.md) | 圧縮、CPUとの分担、予想を試した結果 |
 | [llama-cpp.md](docs/llama-cpp.md) | llama.cpp との比較と設定 |
@@ -153,6 +157,8 @@ Gemma 4の場合は、GGUFのあるフォルダを `MODELS` で渡します（RA
 ```bash
 MODELS=フォルダ ./run.sh engine/generate.py /models/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf 4 "日本の四季を紹介してください。"
 ```
+
+gpt-oss-20bも同じで、ファイル名を `gpt-oss-20b-MXFP4.gguf` に変えます（VRAMの空きが約11GB必要）。
 
 OLMoEを最初から準備する場合:
 
@@ -189,14 +195,17 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `./run.sh tests/attention.py data/models/olmoe` | 注意機構と8bitの計算が正しいか、注意機構だけの速さ | 2〜3分 |
 | `./run.sh benchmarks/rest_bits.py data/models/olmoe data/reference` | 注意機構なども8bitにした効果 | 2〜4分 |
 | `MODELS=フォルダ ./run.sh tests/gemma4_experts.py /models/Gemma4のGGUF check`（`time` も） | 4bitのエキスパートの計算と運搬が正しいか、30層分の速さ | 各1〜2分 |
-| `.venv/bin/python tests/make_gemma4_reference.py Gemma4のGGUF data/gemma4/reference.json` | （準備）llama.cpp の答えを記録する | 2〜3分 |
-| `MODELS=フォルダ ./run.sh tests/gemma4.py /models/Gemma4のGGUF data/gemma4/reference.json` | Gemma 4の答えが llama.cpp と一致するか | 4分 |
-| `.venv/bin/python tests/make_gemma4_reference.py Gemma4のGGUF data/gemma4/reference_long.json 64 long` | （準備）同じく、789〜2,981トークンの5つの文章。上の試験で使うときは、最後に置き場の数72を付ける | 2〜3分 |
+| `.venv/bin/python tests/make_gguf_reference.py Gemma4のGGUF data/gemma4/reference.json` | （準備）llama.cpp の答えを記録する | 2〜3分 |
+| `MODELS=フォルダ ./run.sh tests/gguf_model.py /models/Gemma4のGGUF data/gemma4/reference.json` | Gemma 4の答えが llama.cpp と一致するか | 4分 |
+| `.venv/bin/python tests/make_gguf_reference.py Gemma4のGGUF data/gemma4/reference_long.json 64 long` | （準備）同じく、789〜2,981トークンの5つの文章。上の試験で使うときは、最後に置き場の数72を付ける | 2〜3分 |
+| `MODELS=フォルダ ./run.sh tests/gpt_oss_parts.py /models/gpt-ossのGGUF` | gpt-ossだけの計算（エキスパートと注意機構）が正しいか | 1分 |
 | `MODELS=フォルダ ./run.sh benchmarks/gemma4_breakdown.py /models/Gemma4のGGUF` | Gemma 4の時間の内訳 | 4分（ほとんどコンパイル） |
 | `MODELS=フォルダ ./run.sh benchmarks/replay.py /models/Gemma4のGGUF data/gemma4/reference.json` | 仕事を記録して再生する効果と、答えが同じか | 4分 |
-| `.venv/bin/python benchmarks/gemma4.py Gemma4のGGUF 3` | Gemma 4の速さを llama.cpp と比べる（長い入力は、後ろに `64 data/gemma4/reference_long.json`） | 15〜30分 |
+| `.venv/bin/python benchmarks/against_llama.py Gemma4のGGUF 3` | Gemma 4の速さを llama.cpp と比べる（長い入力は、後ろに `64 data/gemma4/reference_long.json`） | 15〜30分 |
 | `.venv/bin/python benchmarks/llama_cpp.py GGUFファイル` | llama.cpp との速度の比較（16bit） | 約30分 |
 | `.venv/bin/python benchmarks/llama_cpp.py Q8のGGUF エキスパートだけQ8のGGUF --only ours-8,llama-gpu,ours-8e,llama-gpu@1 --rounds 3` | 同じく8bit | 約15分 |
+
+`make_gguf_reference.py`、`gguf_model.py`、`replay.py`、`against_llama.py` は、gpt-ossのGGUFと `data/gpt_oss/` を渡せば、gpt-ossでも同じように使えます（長い文章の置き場は23個）。
 
 比較には、公式の [allenai/OLMoE-1B-7B-0924-Instruct-GGUF](https://huggingface.co/allenai/OLMoE-1B-7B-0924-Instruct-GGUF) のf16版（約14GB）と、
 `ghcr.io/mostlygeek/llama-swap:cuda` イメージが必要です（版はスクリプトに固定してあります。Docker以外で動かすときは、環境変数 `LLAMA_CONTAINER` にコマンドを書きます）。
@@ -207,5 +216,6 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
 
 - `engine/gpu/lookup.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分（`engine/gpu/product.mojo`）は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
+- `engine/tokenizer.py` のGPT-4oの単語の分け方（正規表現）は、OpenAIの [tiktoken](https://github.com/openai/tiktoken)（MIT License、Copyright (c) 2022 OpenAI, Shantanu Jain）のものです。
 - MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
 - 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。

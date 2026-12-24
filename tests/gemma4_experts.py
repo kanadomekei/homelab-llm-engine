@@ -20,7 +20,7 @@ from engine.bf16 import from_bf16, to_bf16
 from engine.cache import OVERFLOW, TOTAL_MISS, TOTAL_NEED, WIDTH, new_state, pinned
 from engine.engine import Runtime, to_host
 from engine.gguf import GGUF, pack, split, unpack
-from engine.layers import BF, F32, GPU, KERNELS, U8, moe_while_copying
+from engine.layers import BF, F32, GELU, GPU, KERNELS, U8, moe_while_copying
 from engine.modules import expert_shapes
 from support.checks import cache_contents, relative_error
 
@@ -57,7 +57,7 @@ def expert_graph(layers):
             layer_index, scales = index.tensor[l], [scale.tensor] * 2
             out.append(
                 moe_while_copying(
-                    x.tensor, weight.tensor, layer_index, l, state.buffer, pools, hosts, scales, c, gelu=True
+                    x.tensor, weight.tensor, layer_index, l, state.buffer, pools, hosts, scales, c, act=GELU
                 )
             )
         g.output(ops.stack(out) if layers < 10 else sum(out[1:], out[0]))

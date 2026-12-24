@@ -7,7 +7,7 @@ from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from .product import MOE_THREADS, MOE_TILE, SHARED_ROWS, _gemv_block, _gemv_whole, _round, _rounded
+from .product import MOE_THREADS, MOE_TILE, SHARED_ROWS, SILU, _gemv_block, _gemv_whole, _round, _rounded
 
 comptime LINEAR_ROWS = 8  # tokens per block
 
@@ -33,7 +33,7 @@ def _linear_kernel[
     var start = Int(block_idx.x) // tiles * LINEAR_ROWS
     var mine = min(Int(rows) - start, LINEAR_ROWS)
     comptime if W == DType.uint8 and ROWS > 1:
-        _gemv_whole(y, whole, _rounded(Int(k)), weights.unsafe_bitcast[UInt8](), start, mine, tile, Int(n), Int(k))
+        _gemv_whole(y, whole, _rounded(Int(k)), weights.unsafe_bitcast[UInt8](), start, mine, tile, Int(n), Int(k), scales.unsafe_bitcast[Float32]())
     elif W == DType.uint8:
         _gemv_block[ROWS, False](y, x, weights, weights.unsafe_offset(Int(n) * Int(k) // 2).unsafe_bitcast[Float16](), start, mine, tile, Int(n), Int(k), ready)
     else:
@@ -96,5 +96,5 @@ struct ExpertCacheLinear:
             send[1]()
         else:
             comptime if W == DType.uint8:
-                _round[False, False](whole_t.unsafe_ptr(), x_t.unsafe_ptr().as_imm(), whole_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), rows, k, _rounded(k), 0, ctx)
+                _round[False, SILU](whole_t.unsafe_ptr(), x_t.unsafe_ptr().as_imm(), whole_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), rows, k, _rounded(k), 0, ctx)
             send[SHARED_ROWS]()

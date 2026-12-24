@@ -14,11 +14,12 @@ sys.path[0] = str(Path(__file__).resolve().parents[1])
 import numpy as np
 from max.graph import ops
 
+from engine.borrowed import kv_shape
 from engine.cache import new_state, pinned
 from engine.engine import Runtime, to_host
 from engine.gguf import GGUF
-from engine.layers import BF, F32, U8, moe_while_copying, rms_norm
-from engine.models.gemma4 import Config, kv_shape
+from engine.layers import BF, F32, GELU, U8, moe_while_copying, rms_norm
+from engine.models.gemma4 import Config
 from engine.modules import expert_shapes, packed
 from support import gemma4_by_hand as by_hand
 from support.gemma4_by_hand import attention, dense, layer_types, model_graph, route
@@ -92,7 +93,7 @@ def variant(parts):
             y = y + ops.sum(weight * index.cast(F32), axis=-1)
         if parts == 5:
             a = norm(x, "moe_norm").cast(BF)
-            a = moe_while_copying(a, weight, index, l, state, pools, hosts, [one] * 2, c, gelu=True)
+            a = moe_while_copying(a, weight, index, l, state, pools, hosts, [one] * 2, c, act=GELU)
             y = y + norm(a, "moe_post")
         return (x + norm(y, "both_post")) * w["out_scale"]
 

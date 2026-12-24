@@ -24,7 +24,7 @@ comptime HIDDEN = Float32(-1e30)  # the score of a position that a token must no
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(THREADS)))
 @__name(t"attention_step_{HEAD}_{ROWS}")
 def _kernel[
-    HEAD: Int, SCALED: Bool, ROWS: Int
+    HEAD: Int, SCALED: Bool, ROWS: Int, SINKS: Bool
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     q: ImmPointer[BFloat16, ImmUntrackedOrigin],
@@ -35,10 +35,12 @@ def _kernel[
     max_len_arg: Int32,
     start_at: ImmPointer[Int64, ImmUntrackedOrigin],
     window_arg: Int32,
+    sinks: ImmPointer[Float32, ImmUntrackedOrigin],
 ):
     """One block computes one head of ROWS new tokens in a row, which share every key and value it reads.
 
     It goes through the positions SPAN at a time and corrects the weights so far whenever a higher score turns up.
+    With SINKS, each head has one more score to share its weights with, that of a position whose value is 0.
     """
     comptime SPAN = SCORES // ROWS
     var tid = Int(thread_idx.x)
@@ -73,6 +75,10 @@ def _kernel[
     var acc = SIMD[DType.float32, ROWS * PART](0)
     var total = SIMD[DType.float32, ROWS](0)
     var best = SIMD[DType.float32, ROWS](HIDDEN)
+    comptime if SINKS:
+        best = SIMD[DType.float32, ROWS](sinks[unsafe_offset=head])
+        if group == 0:
+            total = SIMD[DType.float32, ROWS](1)
     for p0 in range(begin, end, SPAN):
         var here = min(SPAN, end - p0)
 
@@ -117,7 +123,7 @@ def _kernel[
         for p1 in range(group, here, WARPS * AHEAD):
             comptime for j in range(AHEAD):
                 var p = min(p1 + j * WARPS, here - 1)
-                var v = values.unsafe_offset((p0 + p) * stride + PART * lane).unsafe_load[width=PART, alignment=16]().cast[DType.float32]()
+                var v = values.unsafe_offset((p0 + p) * stride + PART * lane).unsafe_load[width=PART, alignment=2 * PART]().cast[DType.float32]()
                 comptime for r in range(ROWS):
                     var weight = score[unsafe_offset=r * SPAN + p] if p1 + j * WARPS < here else Float32(0)
                     comptime for i in range(PART):
@@ -143,6 +149,49 @@ def _kernel[
         barrier()
 
 
+def _attend[
+    HEAD: Int, SCALED: Bool, SINKS: Bool
+](
+    y: Some[Output & Tensor],
+    q: Some[Input & Tensor],
+    kv: Some[MutableInput & Tensor],
+    start: Some[Input & Tensor],
+    window: UInt32,
+    sinks: ImmPointer[Float32, ImmUntrackedOrigin],
+    ctx: DeviceContext,
+) raises:
+    comptime assert conforms_to(type_of(y), TileTensorable)
+    comptime assert conforms_to(type_of(q), TileTensorable)
+    comptime assert conforms_to(type_of(kv), TileTensorable)
+    comptime assert conforms_to(type_of(start), TileTensorable)
+    var q_t = q.to_tile_tensor[.bfloat16]()
+    var kv_t = kv.to_tile_tensor[.bfloat16]()
+    var tokens = Int(q_t.dim[0]())
+    var heads = Int(q_t.dim[1]())
+    var max_len = Int(kv_t.dim[1]())
+    var kv_heads = Int(kv_t.dim[2]())
+    comptime assert HEAD % 32 == 0, "the head size must be a multiple of 32"
+    if Int(q_t.dim[2]()) != HEAD or Int(kv_t.dim[3]()) != HEAD or heads % kv_heads != 0:
+        raise Error("attention: the shapes must be [tokens, heads, HEAD] and [2, positions, kv_heads, HEAD]")
+    if tokens > max_len:
+        raise Error("attention: too many positions")
+
+    def send[ROWS: Int]() raises {imm}:
+        ctx.enqueue_function[_kernel[HEAD, SCALED, ROWS, SINKS]](
+            y.to_tile_tensor[.bfloat16]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            q_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+            kv_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+            Int32(tokens), Int32(heads), Int32(kv_heads), Int32(max_len),
+            start.to_tile_tensor[.int64]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+            Int32(Int(window)), sinks,
+            grid_dim=(tokens + ROWS - 1) // ROWS * heads, block_dim=THREADS)
+
+    if tokens == 1:
+        send[1]()
+    else:
+        send[8]()
+
+
 @extensibility.register("attention.step")
 struct AttentionStep:
     """`q` is [tokens, heads, HEAD], `kv` is [2, positions, kv_heads, HEAD] with the new tokens' keys and values already stored from `start`.
@@ -161,36 +210,31 @@ struct AttentionStep:
         window: UInt32,
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(y), TileTensorable)
         comptime assert conforms_to(type_of(q), TileTensorable)
-        comptime assert conforms_to(type_of(kv), TileTensorable)
-        comptime assert conforms_to(type_of(start), TileTensorable)
-        var q_t = q.to_tile_tensor[.bfloat16]()
-        var kv_t = kv.to_tile_tensor[.bfloat16]()
-        var tokens = Int(q_t.dim[0]())
-        var heads = Int(q_t.dim[1]())
-        var max_len = Int(kv_t.dim[1]())
-        var kv_heads = Int(kv_t.dim[2]())
-        comptime assert HEAD % 32 == 0, "the head size must be a multiple of 32"
-        if Int(q_t.dim[2]()) != HEAD or Int(kv_t.dim[3]()) != HEAD or heads % kv_heads != 0:
-            raise Error("attention: the shapes must be [tokens, heads, HEAD] and [2, positions, kv_heads, HEAD]")
-        if tokens > max_len:
-            raise Error("attention: too many positions")
+        var unused = q.to_tile_tensor[.bfloat16]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]().unsafe_bitcast[Float32]()
+        _attend[HEAD, SCALED, False](y, q, kv, start, window, unused, ctx)
 
-        def send[ROWS: Int]() raises {imm}:
-            ctx.enqueue_function[_kernel[HEAD, SCALED, ROWS]](
-                y.to_tile_tensor[.bfloat16]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-                q_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                kv_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                Int32(tokens), Int32(heads), Int32(kv_heads), Int32(max_len),
-                start.to_tile_tensor[.int64]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                Int32(Int(window)),
-                grid_dim=(tokens + ROWS - 1) // ROWS * heads, block_dim=THREADS)
 
-        if tokens == 1:
-            send[1]()
-        else:
-            send[8]()
+@extensibility.register("attention.step_with_sinks")
+struct AttentionStepWithSinks:
+    """`attention.step` where each head also has a score for looking at nothing: `sinks` is [heads]."""
+
+    @staticmethod
+    def execute[HEAD: Int, SCALED: Bool](
+        y: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        kv: Some[MutableInput & Tensor],
+        start: Some[Input & Tensor],
+        sinks: Some[Input & Tensor],
+        window: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(sinks), TileTensorable)
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        var s = sinks.to_tile_tensor[.float32]()
+        if Int(s.dim[0]()) != Int(q.to_tile_tensor[.bfloat16]().dim[1]()):
+            raise Error("attention: one sink for each head")
+        _attend[HEAD, SCALED, True](y, q, kv, start, window, s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), ctx)
 
 
 comptime STORE_THREADS = 256
