@@ -10,7 +10,7 @@ from std.utils import StaticTuple
 comptime MISSES = 257
 comptime MISS_SLOT = 264
 comptime MISS_EXPERT = 392
-comptime STATE_WIDTH = 520
+comptime STATE_WIDTH = 776
 
 
 comptime THREADS = 256

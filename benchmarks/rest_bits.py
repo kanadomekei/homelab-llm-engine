@@ -18,7 +18,7 @@ for r in range(int(sys.argv[3]) if len(sys.argv) > 3 else 100):
         model, inputs = forms[k]; a = []
         for i in range(40):                                    # the same positions and words for both
             at = (r * 40 + i) % 400; t = time.perf_counter()
-            model.execute(Buffer.from_numpy(ids[at:at + 1].astype(np.int64)).to(e.dev), Buffer.from_numpy(np.array(at, np.int64)), *inputs)[1].to(CPU()).to_numpy(); a.append(time.perf_counter() - t)
+            model.execute(Buffer.from_numpy(ids[at:at + 1].astype(np.int64)).to(e.dev), Buffer.from_numpy(np.array([at], np.int64)).to(e.dev), *inputs)[1].to(CPU()).to_numpy(); a.append(time.perf_counter() - t)
         ms[k].append(np.mean(a[2:]) * 1e3)
 a, b = (np.array(ms[k]) for k in forms); rng = np.random.default_rng(0); boot = [np.median(rng.choice(b - a, len(a))) for _ in range(2000)]
 for k, v in ms.items(): say(f"{k:13s} median {np.median(v):.2f} ms a token, quietest tenth {np.percentile(v, 10):.2f}")

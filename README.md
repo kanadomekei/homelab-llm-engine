@@ -7,7 +7,21 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすための実�
 エキスパート（MoEの計算部品）は全部RAMに置き、最近使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。
 [Modular MAX](https://docs.modular.com/max) に外付けの追加部品として作っていて、MAX本体は改造していません。学習・研究用です。
 
-## 結果（2026-12-23）
+## 結果（2026-12-24）
+
+**Gemma 4 26B-A4B（4bit、14GBのGGUF）が、12GBのGPUで動く。** エキスパート12.8GBはRAMに置き、VRAMには1層128個中76個（7.3GB）だけを置く。
+
+| 1トークン | 書く | 短い入力を読む（30〜207トークン） | 長い入力を読む（1,411〜2,981トークン） |
+|---|---|---|---|
+| この実装 | **8.2ms**（8.2 / 8.2） | **2.5ms**（2.5 / 2.5） | 約0.7ms |
+| llama.cpp（同じ大きさの置き場） | 8.7ms（8.7 / 8.7） | 4.4ms（4.7 / 4.1） | **約0.5ms** |
+
+短い文章は、同じ8つを交互に2回ずつ。長い文章は3つを交互に3回。どちらも、起動して最初の文章は極端に遅いことがあるので除いた。長い入力を読むのは llama.cpp が約1.5倍速い。
+答えは llama.cpp と、短い文章で99.1%、長い文章で98.4%一致（第1候補）。詳しくは [docs/gemma4.md](docs/gemma4.md)。
+
+### OLMoE（最初に作った、小さいモデル）
+**下の表は、2つの改善（休むスレッドを減らす、仕事の出し方を記録して再生する）より前の測定。** 今の版は8bitで3.4〜3.6ms、16bitで13.3〜18.4ms（変更前と交互に2回ずつ。[docs/gemma4.md](docs/gemma4.md)）。llama.cpp とは測り直していない。
+
 
 RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（16bit、約14GB）。
 他の計算とチャット用の埋め込みモデルを動かしたまま測っています。PCの混み具合で、同じものでも2割ほど変わります。
@@ -75,10 +89,10 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 **メモリ**: GPU全体で、16bitは最大10.2GB、8bitは9.3GB（どちらもチャットの1.9GBを含む）。RAMの固定分は、16bitが約13GB、8bitが約6.4GB。
 
 ### 今の制限
-- 入力と出力を合わせて512トークンまで。同時に扱える会話は1つ。
-- 入力は、16bitでは4トークンずつ、8bitでは8トークンずつ処理する（一度に必要なエキスパートが置き場の数を超えないように）。
+- 入力と出力を合わせて、OLMoEは512トークン、Gemma 4は2,048トークンまで。同時に扱える会話は1つ。
+- 入力は、Gemma 4は512トークンずつ、OLMoEは64トークンずつ処理する。置き場に入りきらないエキスパートは、入れ替えながら分けて計算する。
 - 起動時の重みの読み込みに70〜170秒（HDD）。起動後の最初の入力は4〜10秒かかった（原因は未調査）。
-- OLMoE専用。8問・OLMoEだけの結果なので、他のモデルに当てはまるとは限らない。
+- 動くのはOLMoEとGemma 4 26B-A4Bだけ。Gemma 4は文章だけで、画像は扱えない。
 
 ## 構成
 
@@ -89,6 +103,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | 　`generate.py` | 文章を作る（ここから動かす） |
 | 　`engine.py` | 起動時に重みを置き、1回分の計算を実行する |
 | 　`models/olmoe.py` | OLMoEの大きさと計算の順番。重みの取得は `download_olmoe.sh` |
+| 　`models/gemma4.py`、`tokenizer.py` | Gemma 4の計算の順番と重みの読み込み、文字とトークンの変換（どちらもGGUFファイル1つから） |
 | 　`layers.py` | モデルによらない計算の部品 |
 | 　`cache.py` | 置き場の、Python側の準備 |
 | 　`weights.py`、`gguf.py` | 重みを読む、8bitに丸める |
@@ -107,7 +122,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 | 文書 | 内容 |
 |---|---|
 | [next.md](docs/next.md) | 次の候補 |
-| [gemma4.md](docs/gemma4.md) | Gemma 4を動かす作業（途中） |
+| [gemma4.md](docs/gemma4.md) | Gemma 4を動かした記録と、llama.cpp との比較 |
 | [speed.md](docs/speed.md) | エンジンを速くした記録 |
 | [experiments.md](docs/experiments.md) | 圧縮、CPUとの分担、予想を試した結果 |
 | [llama-cpp.md](docs/llama-cpp.md) | llama.cpp との比較と設定 |
@@ -128,7 +143,13 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 
 `8` は重みのビット数です。`16` にすると、元の重みと置き場を使います。
 
-最初から準備する場合:
+Gemma 4の場合は、GGUFのあるフォルダを `MODELS` で渡します（RAMの空きが約15GB、VRAMの空きが約10GB必要）:
+
+```bash
+MODELS=フォルダ ./run.sh engine/generate.py /models/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf 4 "日本の四季を紹介してください。"
+```
+
+OLMoEを最初から準備する場合:
 
 ```bash
 uv sync
@@ -163,6 +184,12 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `./run.sh tests/attention.py data/models/olmoe` | 注意機構と8bitの計算が正しいか、注意機構だけの速さ | 2〜3分 |
 | `./run.sh benchmarks/rest_bits.py data/models/olmoe data/reference` | 注意機構なども8bitにした効果 | 2〜4分 |
 | `MODELS=フォルダ ./run.sh tests/gemma4_experts.py /models/Gemma4のGGUF check`（`time` も） | 4bitのエキスパートの計算と運搬が正しいか、30層分の速さ | 各1〜2分 |
+| `.venv/bin/python tests/make_gemma4_reference.py Gemma4のGGUF data/gemma4/reference.json` | （準備）llama.cpp の答えを記録する | 2〜3分 |
+| `MODELS=フォルダ ./run.sh tests/gemma4.py /models/Gemma4のGGUF data/gemma4/reference.json` | Gemma 4の答えが llama.cpp と一致するか | 4分 |
+| `.venv/bin/python tests/make_gemma4_reference.py Gemma4のGGUF data/gemma4/reference_long.json 64 long` | （準備）同じく、789〜2,981トークンの5つの文章。上の試験で使うときは、最後に置き場の数72を付ける | 2〜3分 |
+| `MODELS=フォルダ ./run.sh benchmarks/gemma4_breakdown.py /models/Gemma4のGGUF` | Gemma 4の時間の内訳 | 4分（ほとんどコンパイル） |
+| `MODELS=フォルダ ./run.sh benchmarks/replay.py /models/Gemma4のGGUF data/gemma4/reference.json` | 仕事を記録して再生する効果と、答えが同じか | 4分 |
+| `.venv/bin/python benchmarks/gemma4.py Gemma4のGGUF 3` | Gemma 4の速さを llama.cpp と比べる（長い入力は、後ろに `64 data/gemma4/reference_long.json`） | 15〜30分 |
 | `.venv/bin/python benchmarks/llama_cpp.py GGUFファイル` | llama.cpp との速度の比較（16bit） | 約30分 |
 | `.venv/bin/python benchmarks/llama_cpp.py Q8のGGUF エキスパートだけQ8のGGUF --only ours-8,llama-gpu,ours-8e,llama-gpu@1 --rounds 3` | 同じく8bit | 約15分 |
 

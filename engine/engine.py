@@ -34,7 +34,7 @@ class Engine(Runtime):
         """`bits` is for the experts, `rest` for the attention and the last product (the same unless given)."""
         super().__init__(model); c, t = self.c, time.time(); c.layers = layers or c.layers
         rest = rest or bits; self.slots, self.max_len, self.bits = slots or (c.experts if bits == 8 else 37), max_len, bits
-        self.chunk = min(self.slots // c.k, 8)                 # never more experts than slots, nor more rows per expert than expert_cache.moe takes
+        self.chunk = 64                                        # tokens read at once; the graph returns every one's logits
         self.model = self.load(model_graph(c, self.slots, max_len, bits, rest)); log(f"compiled in {time.time() - t:.0f}s"); t = time.time()
         state = np.zeros((c.layers, WIDTH), np.int32); full = self.slots == c.experts
         if full: state[:, OWNER:OWNER + c.experts] = np.arange(c.experts) + 1       # slot e holds expert e from the start
@@ -71,9 +71,25 @@ class Engine(Runtime):
         for j in jobs: j.result()                              # raises if one failed
         return hosts, scales
 
+    recorded = None                                            # the buffers of the recorded step, once there is one
+    replays = True                                             # False: always hand the GPU its work anew
+
+    def feed(self, ids):
+        """The new tokens as the graph's first input, in RAM."""
+        return Buffer.from_numpy(np.array(ids, np.int64))
+
     def step(self, ids, start):
+        """Returns the logits and the likeliest next token. Read them before the next call: single tokens always use the same buffers.
+
+        MAX hands the GPU over a thousand pieces of work a token. For single tokens that is recorded once and then replayed in one go.
+        A replay repeats whatever the CPU decided, so all that changes (the token, the position, the cache's state) must be in GPU memory.
+        """
         assert 0 < len(ids) <= self.chunk and start + len(ids) <= self.max_len
-        return self.model.execute(Buffer.from_numpy(np.array(ids, np.int64)).to(self.dev), Buffer.from_numpy(np.array(start, np.int64)), *self.inputs)
+        new = self.feed(ids), Buffer.from_numpy(np.array([start], np.int64))
+        if len(ids) > 1 or not self.replays: return self.model.execute(*(b.to(self.dev) for b in new), *self.inputs)
+        if self.recorded: [old.inplace_copy_from(b) for old, b in zip(self.recorded[0], new)]
+        else: mine = [b.to(self.dev) for b in new]; self.recorded = mine, self.model.capture(1, *mine, *self.inputs)
+        self.model.replay(1, *self.recorded[0], *self.inputs); return self.recorded[1]
 
     def prefill(self, ids, start=0):
         """Feeds the prompt in chunks; returns the last call's outputs and every row's logits."""

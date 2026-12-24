@@ -34,11 +34,11 @@ def check():
     for l in layers:
         raw = [np.array(f.raw(f"blk.{l}.ffn_{n}_exps.weight")[0]) for n in ("gate_up", "down")]; host = [pinned(dev, U8, [c.experts, *s]) for s in shapes]
         for r, h in zip(raw, host):
-            for e in range(c.experts): pack_expert(r[e], h.to_numpy()[e])
+            for e in range(c.experts): pack(r[e], h.to_numpy()[e])
         real.append(raw); hosts.append(host)
     say("weights read"); model = graph(len(layers)); st = state(len(layers)); pools = [[Buffer(U8, [slots, *s], device=dev) for s in shapes] for _ in layers]; worst = 0; plain = {}; put16 = lambda a: put(a).view(BF)
     for call in range(24):
-        n = int(rng.integers(1, 9)); x = bf(rng.standard_normal((n, c.dim)) * 0.5); w = rng.random((n, c.k), np.float32); index = np.array([[rng.choice(c.experts, c.k, replace=False) for _ in range(n)] for _ in layers], np.int32)
+        n = int(rng.integers(1, 9)) if call % 3 else int(rng.integers(30, 60)); x = bf(rng.standard_normal((n, c.dim)) * 0.5); w = rng.random((n, c.k), np.float32); index = np.array([[rng.choice(c.experts, c.k, replace=False) for _ in range(n)] for _ in layers], np.int32)
         got = f32(model.execute(put16(x), put(w), put(index), st, one, *(b for p, h in zip(pools, hosts) for b in (*p, *h)))[0].view(DType.uint16).to(CPU()).to_numpy())
         for l in range(len(layers)):
             want = np.zeros((n, c.dim))
@@ -47,14 +47,14 @@ def check():
                     if (l, e) not in plain: plain[l, e] = [unpack(*split(r[e])) for r in real[l]]
                     gu, dn = plain[l, e]; h = (gu @ f32(x[t])).astype(np.float64); a, b = h[:c.ffn], h[c.ffn:]
                     want[t] += w[t, j] * (dn @ (0.5 * a * (1 + np.tanh(np.sqrt(2 / np.pi) * (a + 0.044715 * a ** 3))) * b).astype(np.float32))
-            err = np.linalg.norm(got[l] - want) / np.linalg.norm(want); worst = max(worst, err); assert err < 1e-2, (call, l, n, err)
+            err = np.linalg.norm(got[l] - want) / np.linalg.norm(want); worst = max(worst, err); assert err < (1e-2 if n == 1 else 2e-2), (call, l, n, err)
     s = st.to(CPU()).to_numpy(); held = wrong = 0
     for l in range(len(layers)):
         for p, h in zip(pools[l], hosts[l]):
             p, h = p.to(CPU()).to_numpy(), h.to_numpy()
             for slot, o in enumerate(s[l, OWNER:OWNER + slots]):
                 if o: held += 1; wrong += not np.array_equal(p[slot], h[o - 1])
-    say(f"24 calls of 1 to 8 tokens, {len(layers)} layers: largest error {worst:.2%} (bf16 rounds x, the middle and the result)"); say(f"{s[:, TOTAL_MISS].sum()} of {s[:, TOTAL_NEED].sum()} experts copied, {s[:, OVERFLOW].sum()} calls refused; {held} matrices in VRAM, {wrong} differ from RAM"); assert not wrong and s[:, TOTAL_MISS].sum() > 300
+    say(f"24 calls of 1 to 60 tokens, {len(layers)} layers: largest error {worst:.2%} (many tokens at once: x and the middle are rounded to 8 bits)"); say(f"{s[:, TOTAL_MISS].sum()} of {s[:, TOTAL_NEED].sum()} experts copied, {s[:, OVERFLOW].sum()} calls refused; {held} matrices in VRAM, {wrong} differ from RAM"); assert not wrong and s[:, TOTAL_MISS].sum() > 300
 
 
 def timing():

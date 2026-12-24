@@ -10,7 +10,7 @@ from max._core.driver import Usage
 
 # The layout of one layer's state row, as in gpu/expert_cache.mojo.
 MAX_EXPERTS = 128
-OWNER, STAMP, CLOCK = 0, MAX_EXPERTS, 2 * MAX_EXPERTS; MISSES, OVERFLOW, TOTAL_NEED, TOTAL_MISS = (CLOCK + i for i in (1, 2, 3, 4)); WIDTH = CLOCK + 8 + 2 * MAX_EXPERTS
+OWNER, STAMP, CLOCK = 0, MAX_EXPERTS, 2 * MAX_EXPERTS; MISSES, OVERFLOW, TOTAL_NEED, TOTAL_MISS = (CLOCK + i for i in (1, 2, 3, 4)); WIDTH = CLOCK + 8 + 4 * MAX_EXPERTS
 
 
 def pinned(dev, dtype, shape):

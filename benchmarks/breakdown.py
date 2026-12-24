@@ -11,7 +11,7 @@ from engine.engine import *  # noqa: E402,F403
 
 r = object.__new__(Runtime); r.c, r.dev = Config(sys.argv[1]), Accelerator(); r.session = InferenceSession(devices=[r.dev]); c = r.c; N = c.experts = int(sys.argv[4]) if len(sys.argv) > 4 else c.experts
 ORDER = {"head": "the last step: choosing the word", "projections": "attention: its four products", "attention": "attention: the rest",
-         "route": "choosing the experts", "resolve": "looking up the slots", "sort": "sorting tokens by expert and back", "full": "the experts themselves"}
+         "route": "choosing the experts", "sort": "sorting tokens by expert and back", "full": "looking up the slots, and the experts themselves"}
 rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 25; names = sys.argv[3].split(",") if len(sys.argv) > 3 else list(ORDER)
 
 
@@ -31,12 +31,8 @@ def graph(v):
             if level < 3: continue
             y = rms_norm(x, w["post_attention_layernorm"], c.eps); weight, index = route(y, w["mlp.gate"], c)
             if v == "full": x = x + moe_while_copying(y, weight, index, l, state.buffer, [b[0].buffer, b[1].buffer], [b[2].tensor, b[3].tensor], [sa.tensor, sb.tensor], c); continue
-            slot = index
             if level >= 4:
-                u32 = lambda a: ops.constant(a, DType.uint32, device=cpu)
-                slot = ops.inplace_custom("expert_cache.resolve", device=GPU, values=[index, state.buffer, u32(l), u32(N), u32(N)], out_types=[TensorType(DType.int32, index.shape, GPU)])[0].tensor
-            if level >= 5:
-                order, _, restore, *_ = moe_create_indices(ops.reshape(slot, [-1]), N)
+                order, _, restore, *_ = moe_create_indices(ops.reshape(index, [-1]), N)
                 x = x + moe_finalize(ops.gather(y, (order // c.k).cast(DType.int32), axis=0), restore, weight, BF)
             else: x = x + ops.sum(weight, axis=-1).cast(BF) * y
         g.output(ops.argmax(linear(rms_norm(x, norm.tensor, c.eps), lm.tensor).cast(F32)[-1, :], axis=-1))

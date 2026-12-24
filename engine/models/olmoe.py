@@ -7,7 +7,7 @@ from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 from max.nn._graph_ops import grouped_matmul_ragged, moe_create_indices, moe_finalize
 
 from engine.cache import WIDTH
-from engine.layers import BF, F16, F32, GPU, KERNELS, WEIGHT, attend, linear, linear_8, moe_while_copying, rms_norm, rope, scale_shapes
+from engine.layers import BF, F16, F32, GPU, KERNELS, WEIGHT, attend, linear, linear_8, moe_while_copying, positions, rms_norm, rope, rope_frequencies, scale_shapes, store
 
 
 class Config:
@@ -16,7 +16,7 @@ class Config:
         self.dim, self.heads, self.layers = c["hidden_size"], c["num_attention_heads"], c["num_hidden_layers"]
         self.experts, self.k, self.ffn = c["num_experts"], c["num_experts_per_tok"], c["intermediate_size"]
         self.vocab, self.eps, self.theta = c["vocab_size"], c.get("rms_norm_eps", 1e-5), c["rope_theta"]  # 1e-5: the transformers default; this config leaves it out
-        self.head_dim = self.dim // self.heads
+        self.head_dim = self.dim // self.heads; self.freq = rope_frequencies(self.theta, self.head_dim)
         assert c["num_key_value_heads"] == self.heads and not c["norm_topk_prob"] and c["clip_qkv"] is None
         assert not c["attention_bias"] and not c["tie_word_embeddings"] and c["rope_scaling"] is None
 
@@ -39,12 +39,11 @@ def rest_types(c, rest):
 def attention(x, w, kv, start, pos, max_len, c, attend=None):
     """`attend(q, kv, start)`, if given, replaces the standard ops between the cache and the last product."""
     n = x.shape[0]; split = lambda t: ops.reshape(t, [n, c.heads, c.head_dim])
-    q = rope(split(rms_norm(linear(x, w["self_attn.q_proj"]), w["self_attn.q_norm"], c.eps)), pos, c)
-    k = rope(split(rms_norm(linear(x, w["self_attn.k_proj"]), w["self_attn.k_norm"], c.eps)), pos, c)
+    q = rope(split(rms_norm(linear(x, w["self_attn.q_proj"]), w["self_attn.q_norm"], c.eps)), pos, c.freq)
+    k = rope(split(rms_norm(linear(x, w["self_attn.k_proj"]), w["self_attn.k_norm"], c.eps)), pos, c.freq)
     v = split(linear(x, w["self_attn.v_proj"]))
-    ops.buffer_store_slice(kv, ops.stack([k, v]), [slice(None), (slice(start, start + ops.shape_to_tensor([n])[0]), n)])
-    if attend: return linear(ops.reshape(attend(q, kv, start), [n, c.dim]), w["self_attn.o_proj"])
-    all_kv = ops.buffer_load(kv)
+    if attend: store(kv, k, v, start); return linear(ops.reshape(attend(q, kv, start), [n, c.dim]), w["self_attn.o_proj"])
+    ops.buffer_store_slice(kv, ops.stack([k, v]), [slice(None), (slice(start, start + ops.shape_to_tensor([n])[0]), n)]); all_kv = ops.buffer_load(kv)
     q, k, v = (ops.transpose(t, 0, 1) for t in (q, all_kv[0], all_kv[1]))              # [heads, tokens, head_dim]
     score = (q @ ops.transpose(k, 1, 2)).cast(F32) * (c.head_dim ** -0.5)
     seen = ops.range(0, max_len, 1, out_dim=max_len, dtype=DType.int64, device=GPU)
@@ -57,8 +56,8 @@ def attention(x, w, kv, start, pos, max_len, c, attend=None):
 def attention_8(x, w, kv, start, pos, c):
     """olmoe.attention with 8-bit weights. One product makes q, k and v."""
     n, d = x.shape[0], c.dim; split = lambda t: ops.reshape(t, [n, c.heads, c.head_dim]); qkv = linear_8(x, w["qkv"], w["qkv scale"])
-    q, k = (rope(split(rms_norm(t, w[f"self_attn.{m}_norm"], c.eps)), pos, c) for t, m in ((qkv[:, :d], "q"), (qkv[:, d:2 * d], "k")))
-    ops.buffer_store_slice(kv, ops.stack([k, split(qkv[:, 2 * d:])]), [slice(None), (slice(start, start + ops.shape_to_tensor([n])[0]), n)])
+    q, k = (rope(split(rms_norm(t, w[f"self_attn.{m}_norm"], c.eps)), pos, c.freq) for t, m in ((qkv[:, :d], "q"), (qkv[:, d:2 * d], "k")))
+    store(kv, k, split(qkv[:, 2 * d:]), start)
     return linear_8(ops.reshape(attend(q, kv, start), [n, d]), w["o"], w["o scale"])
 
 
@@ -83,12 +82,11 @@ def model_graph(c, slots, max_len, bits, rest):
     per_layer = [BufferType(BF, [2, max_len, c.heads, c.head_dim], GPU), BufferType(W, [slots, *gu], GPU), BufferType(W, [slots, *dn], GPU),
                  TensorType(W, [c.experts, *gu], cpu), TensorType(W, [c.experts, *dn], cpu),
                  *(TensorType(F32, s, GPU) for s in scale_shapes(c, bits)), *(TensorType(t, s, GPU) for t, s in small.values())]
-    head = [TensorType(DType.int64, ["tokens"], GPU), TensorType(DType.int64, [], cpu), BufferType(DType.int32, [c.layers, WIDTH], GPU),
+    head = [TensorType(DType.int64, ["tokens"], GPU), TensorType(DType.int64, [1], GPU), BufferType(DType.int32, [c.layers, WIDTH], GPU),
             TensorType(BF, [c.vocab, c.dim], GPU), TensorType(BF, [c.dim], GPU), TensorType(WEIGHT[rest], [c.vocab, c.dim], GPU), TensorType(F16, [c.vocab, c.dim // 32], GPU)]
     with Graph("olmoe_cached", input_types=head + per_layer * c.layers, custom_extensions=KERNELS) as g:
         ids, start, state, embed, norm, lm, lm_scale = g.inputs[:7]
-        start, n = start.tensor, ids.tensor.shape[0]
-        pos = ops.range(0, ops.shape_to_tensor([n])[0], 1, out_dim=n, dtype=DType.int64, device=GPU) + start.to(GPU)
+        pos, start = positions(start.tensor, ids.tensor.shape[0])
         x = ops.gather(embed.tensor, ids.tensor, axis=0)
         for l in range(c.layers):
             kv, pool_gu, pool_dn, host_gu, host_dn, scale_gu, scale_dn, *others = g.inputs[7 + l * len(per_layer):7 + (l + 1) * len(per_layer)]

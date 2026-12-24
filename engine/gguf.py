@@ -47,6 +47,8 @@ def unpack(weights, scales):
     return (w * scales[..., None].astype(np.float32)).reshape(*scales.shape[:-1], -1)
 
 
-def pack_expert(raw, into):
-    """One expert's matrix as `expert_cache.moe` reads it: all weights, then all scales. `into` is [rows, bytes per row]."""
+def pack(raw, into=None):
+    """One matrix as `expert_cache.moe` and `expert_cache.linear` read it: all weights, then all scales. [rows, bytes per row] like `raw`."""
+    into = np.empty_like(raw) if into is None else into
     w, s = split(raw); flat = into.reshape(-1); flat[:w.size] = w.reshape(-1); flat[w.size:] = np.ascontiguousarray(s).reshape(-1).view(np.uint8)
+    return into
