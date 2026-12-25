@@ -22,34 +22,35 @@ BUILT_FOR = 32768  # MAX's models want a length to be built; ours can be longer
 
 
 def kv_shape(c, l, max_len, spare=None):
-    """Layer l's keys and values. A layer that sees only a window needs no more than that and `spare` positions, used in a circle."""
+    """Memory l's keys and values. A layer that sees only a window needs no more than that and `spare` positions, used in a circle."""
     if spare is not None and c.near[l]:
         max_len = min(max_len, c.window + spare)
     return [2, max_len, c.kv_heads[l], c.head_dim[l]]
 
 
 def memory_of(c, l, max_len, spare=None):
-    """What layer l remembers of the conversation, as (type, shape)."""
+    """What memory l keeps of the conversation, as (type, shape). Layer l has memory l; there can be more after the layers'."""
     if c.fixed[l]:
-        return F32, [c.fixed_size]
+        return F32, [c.fixed_size[l]]
     return BF, kv_shape(c, l, max_len, spare)
 
 
 class Whole(Module):
     """MAX's model with every memory it needs as an input. Returns the logits and the likeliest token."""
 
-    def __init__(self, model, places, run, without=0):
+    def __init__(self, model, places, run, without=0, memories=None):
         """`run(model, rows, conversation, offsets)` calls MAX's model and gives the last token's logits. The first `without` layers have
-        no experts."""
+        no experts. `memories`: how many there are, if not one for each layer."""
         super().__init__()
+        self.memories = memories
         self.without = without
         self.model, self.run = model, run
         self.places = lambda: places  # hidden from Module, which looks for weights in its attributes
 
     def forward(self, rows, offsets, start, *rest):
-        n = len(self.model.layers)
+        n = self.memories or len(self.model.layers)
         conversation, (state, one, *experts) = Conversation(rest[:n], start), rest[n:]
-        for l in range(n):
+        for l in range(len(self.model.layers)):
             at = 4 * (l - self.without)
             self.places()[l] = state, *experts[max(at, 0) : max(at + 4, 0)], one
         logits = self.run(self.model, rows, conversation, offsets)
@@ -79,9 +80,17 @@ class Borrowed:
         self.file = GGUF(path)
         self.c = self.Config(self.file)
         self.c.layers = layers or self.c.layers
-        # which layers have a memory of `fixed_size` numbers that does not grow, and how many at the beginning are without experts
-        self.c.fixed = getattr(self.c, "fixed", [False] * self.c.layers)
-        self.c.without = getattr(self.c, "without", 0)
+        c, n = self.c, self.c.layers
+        c.without = getattr(c, "without", 0)  # how many layers at the beginning have no experts
+        c.beside = getattr(
+            c, "beside", 0
+        )  # numbers that come with every token, after its row of the word table
+        # The memories, first one for each layer. Is it one of `fixed_size` numbers that does not grow?
+        c.fixed = list(getattr(c, "fixed", [False] * n)[:n])
+        c.fixed_size = [getattr(c, "fixed_size", 0)] * n
+        c.near, c.kv_heads, c.head_dim = list(c.near[:n]), list(c.kv_heads[:n]), list(c.head_dim[:n])
+        if hasattr(c, "add_memories"):
+            c.add_memories()
 
     def build(self):
         """MAX's model with our parts put in, as a `Whole`."""
@@ -94,6 +103,10 @@ class Borrowed:
     def expert_files(self, l):
         """The file's names of layer l's two expert matrices; the tensors of one matrix go one above the other. None in a layer without."""
         raise NotImplementedError
+
+    def pairs(self, tensor):
+        """How the engine finds the numbers that come with every token (`beside`), if there are any. `tensor` says where one is."""
+        return None
 
     def compile(self, weights):
         """Builds the model with all its weights in it, except the experts and the word table. Empties `weights`.
@@ -132,10 +145,10 @@ class Borrowed:
             *(TensorType(U8, [c.experts, *s], DeviceRef.CPU()) for s in expert_shapes(c)),
         ]
         return [
-            TensorType(F32, ["tokens", c.dim], GPU),
+            TensorType(F32, ["tokens", c.dim + c.beside], GPU),
             TensorType(DType.uint32, [2], GPU),
             TensorType(DType.int64, [1], GPU),
-            *map(memory, range(c.layers)),
+            *map(memory, range(len(c.fixed))),
             BufferType(DType.int32, [c.layers, self.state], GPU),
             TensorType(F32, [1, 1], GPU),
             *experts * (c.layers - c.without),

@@ -18,6 +18,10 @@ def model_class(path):
         from models.qwen36 import Qwen36
 
         return Qwen36
+    if kind == "qwen4exp":
+        from models.qwen4 import Qwen4
+
+        return Qwen4
     if kind == "lfm2moe":
         from models.lfm25 import Lfm25
 

@@ -79,9 +79,9 @@ def standing_inputs(e, length):
     """Memories, the cache's state and the experts, as the engine makes them."""
     c, put = e.c, lambda a: Buffer.from_numpy(a).to(e.dev)
     out = []
-    for l in range(c.layers):
+    for l in range(len(c.fixed)):
         if c.fixed[l]:
-            out.append(put(np.zeros(c.fixed_size, np.float32)))
+            out.append(put(np.zeros(c.fixed_size[l], np.float32)))
         else:
             shape = [2, e.max_len if c.near[l] else length, c.kv_heads[l], c.head_dim[l]]
             out.append(put(np.zeros(shape, np.uint16)).view(BF))
@@ -115,12 +115,13 @@ def main(name, layers=8):
     e = model_class(path)()
     plain = plain_model(type(e).__module__.split(".")[-1])
     e.open(path, int(layers))
+    p = plain.Plain(e.file, e.c)
     assert all(e.file.at[n][1] in TYPES for n in e.file.at if not n.startswith("blk."))
     e.few = min(SLOTS, e.c.experts)
     compile_watching(e)
     ids = np.random.default_rng(0).integers(1000, e.c.vocab // 2, sum(PIECES))
     first, rest = standing_inputs(e, 512)
-    x = words(e.file, ids, type(e).words_scale)
+    x = p.inputs(ids) if hasattr(p, "inputs") else words(e.file, ids, type(e).words_scale)
     parts, start = [], 0
     for n in PIECES:
         new = x[start : start + n], np.array([0, n], np.uint32), np.array([start], np.int64)
@@ -128,7 +129,7 @@ def main(name, layers=8):
         parts.append([np.array(o.to(CPU()).to_numpy()) for o in out[2:]])
         start += n
     ours = [np.concatenate(p) for p in zip(*parts)]
-    p, wrong = plain.Plain(e.file, e.c), 0
+    x, wrong = p.first(x) if hasattr(p, "first") else x, 0
     ends = np.cumsum(PIECES)
     print("layer   off, by tokens read at once:", *PIECES)
     for l, y in enumerate(ours):

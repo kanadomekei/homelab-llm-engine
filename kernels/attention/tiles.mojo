@@ -67,7 +67,7 @@ def _add_product[
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_threads(MANY))))
 @__name(t"attention_step_{HEAD}_{MANY}")
 def _kernel[
-    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, MANY: Bool
+    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool, MANY: Bool
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     pieces: MutPointer[Float32, MutUntrackedOrigin],
@@ -80,10 +80,13 @@ def _kernel[
     start_at: ImmPointer[Int64, ImmUntrackedOrigin],
     window_arg: Int32,
     sinks: ImmPointer[Float32, ImmUntrackedOrigin],
+    seen: ImmPointer[UInt16, ImmUntrackedOrigin],
+    words: Int32,
 ):
     """With MANY it writes `y`, otherwise `pieces` for `_join`.
 
     With SINKS, each head has one more score to share its weights with, that of a position whose value is 0.
+    With CHOSEN, `seen` has `words` numbers for each token, with a bit for every 4 positions: whether the token sees them. That needs `window` 0.
     `held` positions fit in `kv`; position p is at p modulo `held`.
     """
     comptime ROWS = MANY_ROWS if MANY else 16
@@ -202,9 +205,16 @@ def _kernel[
         comptime for r in range(EIGHTS):
             var high = HIDDEN
             var mine = at + min(Int(row[r]), rows - 1) // SHARE
+            var bits = Int32(-1)
+            comptime if CHOSEN:
+                comptime assert SPAN == 64, "a number of `seen` is for 64 positions"
+                bits = seen[unsafe_offset=(first + min(Int(row[r]), rows - 1) // SHARE) * Int(words) + p0 // 64].cast[DType.int32]()
             comptime for i in range(WIDE):
                 var p = p0 + part * (SPAN // PARTS) + 8 * (i // 2) + lane % 4 * 2 + i % 2
-                if p > mine or (MANY and p <= mine - window) or (not MANY and p >= end):
+                var hidden = False
+                comptime if CHOSEN:
+                    hidden = bits >> Int32(p % 64 // 4) & 1 == 0
+                if hidden or p > mine or (MANY and p <= mine - window) or (not MANY and p >= end):
                     score[r * WIDE + i] = HIDDEN
                 high = max(high, score[r * WIDE + i])
             high = _most(high)

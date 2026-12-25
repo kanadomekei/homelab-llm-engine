@@ -70,6 +70,11 @@ class Qwen(InBytes):
         return {"enable_thinking": effort != "none"} if effort else {}
 
 
+class Qwen4(Qwen):
+    def settings(self, effort):
+        return {"reasoning_effort": {"none": "off", "medium": "high"}.get(effort, effort)} if effort else {}
+
+
 class Lfm(InBytes):
     """LFM2.5. It always thinks."""
 
@@ -83,6 +88,7 @@ class Lfm(InBytes):
 FAMILIES = {
     ("gpt2", "gpt-4o"): GptOss,
     ("gpt2", "qwen35"): Qwen,
+    ("gpt2", "qwen4"): Qwen4,
     ("gpt2", "lfm2"): Lfm,
     ("gemma4", None): Gemma,
 }
@@ -206,7 +212,7 @@ def save_tokens(meta, pieces):
         "arrays": pieces.at,
         "style": kind.style,
         "nfc": nfc,
-        "bos": words[meta["tokenizer.ggml.bos_token_id"]],
+        "bos": words[meta.get("tokenizer.ggml.bos_token_id", end)],
         "ends": sorted(ends | more),
         "answer_ends": sorted(ends - more),
         "efforts": {"": kind.settings(None)} | {e: kind.settings(e) for e in efforts},

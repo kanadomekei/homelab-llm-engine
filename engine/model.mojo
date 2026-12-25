@@ -4,19 +4,21 @@ from json import *
 from system import *
 from weights import block, packed_size
 
-comptime VERSION = 1  # of the prepared files; the same as in models/__main__.py
+comptime VERSION = 2  # of the prepared files; the same as in models/__main__.py
 comptime NUMBER = 4  # bytes of a float32, and of an Int32
 
 
 struct Tensor(Copyable, Movable):
     """A matrix in the model's own file."""
 
+    var file: Int  # which part of a split model has it
     var place: Int  # its first byte
     var rows: Int
     var columns: Int
     var kind: Int  # GGUF's number of the form of its weights
 
     def __init__(out self, v: Value) raises:
+        self.file = v["file"].number
         self.place = v["at"].number
         self.rows = v["rows"].number
         self.columns = v["columns"].number
@@ -59,20 +61,64 @@ def numbers_of(v: Value) -> List[Int]:
     return out^
 
 
+struct Pairs(Copyable, Movable):
+    """A large table on disk that gives extra numbers for every token's last two and last three tokens (Qwen4)."""
+
+    var table: Tensor
+    var multipliers: List[Int]
+    var firsts: List[Int]
+    var sizes: List[Int]
+    var end: Int
+
+    def __init__(out self, v: Value) raises:
+        self.table = Tensor(v["table"])
+        self.multipliers = numbers_of(v["multipliers"])
+        self.firsts = numbers_of(v["firsts"])
+        self.sizes = numbers_of(v["sizes"])
+        self.end = v["end"].number
+
+    def beside(self) -> Int:
+        return len(self.firsts) * self.table.columns
+
+
+def digits5(n: Int) -> String:
+    var s = String(n)
+    var pad = String()
+    for _ in range(5 - s.byte_length()):
+        pad += "0"
+    return pad + s
+
+
+def parts_of(path: String, count: Int) raises -> List[String]:
+    """All files of a model, of which `path` is the first: NAME-00001-of-00003.gguf and so on."""
+    if count <= 1:
+        return [path]
+    var suffix = "-00001-of-" + digits5(count) + ".gguf"
+    if not path.endswith(suffix):
+        raise Error(path, " does not end with ", suffix)
+    var prefix = String(path.removesuffix(suffix))
+    var out = List[String]()
+    for i in range(1, count + 1):
+        out.append(prefix + "-" + digits5(i) + "-of-" + digits5(count) + ".gguf")
+    return out^
+
+
 struct Model(Movable):
     var folder: String
-    var path: String  # the model's own file
+    var paths: List[String]  # the model's own file, or its parts
     var chunk: Int  # the most tokens read at once
     var layers: Int
     var dim: Int
+    var beside: Int  # extra numbers handed in beside a token's row of the word table
     var vocab: Int
     var experts: Int
     var window: Int
-    var near: List[Bool]  # which layers see only the last `window` tokens, or have a memory of fixed size
+    var near: List[Bool]  # which memories see only the last `window` tokens, or have a fixed size
     var memories: List[Memory]
     var working: Int  # bytes of VRAM for each token that is read at once
     var words: Tensor
     var words_scale: Float32
+    var pairs: Optional[Pairs]
     var expert_shapes: List[List[Int]]  # an expert's two matrices, in bytes
     var expert_files: List[List[List[Tensor]]]  # for each layer that has experts, and matrix: what lies one above the other
     var weight_names: List[String]
@@ -88,8 +134,11 @@ struct Model(Movable):
             raise Error("this model is not prepared yet: there is no ", folder, "/model.json")
         if v["version"].number != VERSION:
             raise Error("the model was prepared by another version of the engine: prepare it again")
-        if File(path).size() != v["file_size"].number:
-            raise Error(path, " is not the file that was prepared: prepare it again")
+        var file_sizes = numbers_of(v["file_sizes"])
+        var paths = parts_of(path, len(file_sizes))
+        for i in range(len(file_sizes)):
+            if File(paths[i]).size() != file_sizes[i]:
+                raise Error(paths[i], " is not the file that was prepared: prepare it again")
         self.chunk = v["chunk"].number
         self.layers = v["layers"].number
         self.dim = v["dim"].number
@@ -98,11 +147,12 @@ struct Model(Movable):
         self.window = v["window"].number
         self.near = List[Bool]()
         self.memories = List[Memory]()
+        for m in range(len(v["memories"])):
+            self.near.append(v["near"][m].true())
+            self.memories.append(Memory(numbers_of(v["memories"][m])))
         self.expert_shapes = List[List[Int]]()
         self.expert_files = List[List[List[Tensor]]]()
         for l in range(self.layers):
-            self.near.append(v["near"][l].true())
-            self.memories.append(Memory(numbers_of(v["memories"][l])))
             var both = List[List[Tensor]]()
             for part in range(2):
                 var files = List[Tensor]()
@@ -117,12 +167,22 @@ struct Model(Movable):
         self.working = v["working"].number
         self.words = Tensor(v["words"])
         self.words_scale = Float32(v["words_scale"].as_float())
+        if v["pairs"].kind == OBJECT:
+            var p = Pairs(v["pairs"])
+            self.beside = p.beside()
+            self.pairs = p^
+        else:
+            self.beside = 0
+            self.pairs = None
         self.weight_names = v["weights"].keys[].copy()
         self.weight_places = numbers_of(v["weights"])
         self.weight_bytes = v["weight_bytes"].number
         self.tokens = v["tokens"]
         self.folder = folder^
-        self.path = path^
+        self.paths = paths^
+
+    def row_width(self) -> Int:
+        return self.dim + self.beside
 
     def expert_bytes(self, part: Int) -> Int:
         """Bytes of one of an expert's two matrices."""
@@ -130,9 +190,9 @@ struct Model(Movable):
 
     def set_length(mut self, length: Int):
         """How many tokens a conversation can have."""
-        for l in range(self.layers):
-            if not self.memories[l].fixed() and self.memories[l].positions() == 0:
-                self.memories[l].shape[1] = length
+        for m in range(len(self.memories)):
+            if not self.memories[m].fixed() and self.memories[m].positions() == 0:
+                self.memories[m].shape[1] = length
 
     def memory_bytes(self) -> Int:
         var out = 0

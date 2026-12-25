@@ -18,11 +18,11 @@ from max.engine import InferenceSession
 
 from models import model_class
 from models.shared.borrowed import BUILT_FOR, CHUNK, memory_of
-from models.shared.gguf import pack_k, pack_mx
+from models.shared.gguf import TYPES, pack_k, pack_mx
 from models.shared.modules import expert_shapes
 from models.shared.tokens import save_tokens
 
-VERSION = 1  # of these files; the same as in engine/model.mojo
+VERSION = 2  # of these files; the same as in engine/model.mojo
 FORMS = {pack_mx: "mxfp4", pack_k: "q4_k"}  # how the experts lie in the file; else Q4_0
 
 
@@ -80,20 +80,28 @@ def main(path, out):
     save_graph(e, weights, out / "graph.mef")
 
     def tensor(name):
-        shape, kind, at = f.at[name]
-        return {"at": f.base + at, "rows": int(np.prod(shape[:-1])), "columns": shape[-1], "kind": kind}
+        shape, kind, *_ = f.at[name]
+        part, at = f.place(name)
+        return {"file": part, "at": at, "rows": int(np.prod(shape[:-1])), "columns": shape[-1], "kind": kind}
 
-    memories = [memory_of(c, l, BUILT_FOR, CHUNK) for l in range(c.layers)]
+    sizes = [Path(p.path).stat().st_size for p in f.parts]
+    pairs = e.pairs(tensor)  # its table stays on the disk
+    on_disk = 0
+    if pairs:
+        _, block, size = TYPES[pairs["table"]["kind"]]
+        on_disk = pairs["table"]["rows"] * pairs["table"]["columns"] // block * size
+    memories = [memory_of(c, l, BUILT_FOR, CHUNK) for l in range(len(c.fixed))]
     about |= {
         "version": VERSION,
-        "file_size": Path(path).stat().st_size,
+        "file_sizes": sizes,
+        "ram": round((sum(sizes) - on_disk) / 1e9),  # GB that can come to lie there
         "chunk": CHUNK,
         "layers": c.layers,
         "dim": c.dim,
         "vocab": c.vocab,
         "experts": c.experts,
         "window": c.window,
-        "near": [bool(n) for n in c.near[: c.layers]],
+        "near": [bool(n) for n in c.near],
         # [keys and values, positions, heads, numbers of a head], with 0 positions where they grow with the conversation
         "memories": [
             shape if len(shape) == 1 else [2, shape[1] if c.near[l] else 0, *shape[2:]]
@@ -102,6 +110,7 @@ def main(path, out):
         "working": e.working,
         "words": tensor("token_embd.weight"),
         "words_scale": float(e.words_scale),
+        "pairs": pairs,
         "form": FORMS.get(e.pack, "q4_0"),
         "expert_shapes": [list(s) for s in expert_shapes(c)],
         "expert_files": [

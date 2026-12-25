@@ -9,7 +9,8 @@ from max.nn._graph_ops import moe_create_indices
 
 ROOT = Path(__file__).resolve().parents[2]
 KERNELS = [ROOT / "kernels"]  # the custom GPU operations a graph must list
-BF, F16, F32, I8, U8 = DType.bfloat16, DType.float16, DType.float32, DType.int8, DType.uint8
+BF, F16, F32 = DType.bfloat16, DType.float16, DType.float32
+I8, U8, U16 = DType.int8, DType.uint8, DType.uint16
 GPU = DeviceRef.GPU()
 SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in kernels/products/numbers.mojo
 Q4_0, MXFP4, Q4_K = 0, 1, 2  # the forms of 4-bit weights, as in kernels/products/weights.mojo
@@ -94,18 +95,38 @@ def turn(qkv, kv, start, heads, freq, window=0, size=1, bias=None, norms=None, n
     )[0].tensor
 
 
-def attend(q, kv, start, window=0, scaled=True, sinks=None):
+def choose(x, memory, extra, freq, start, budget):
+    """Which blocks of earlier positions each new token looks at, for `attend`. See kernels/attention/chosen.mojo."""
+    n, positions = x.shape[0], memory.shape[1]
+    speed = ops.constant(np.asarray(freq, np.float32), F32, device=GPU)
+    return ops.inplace_custom(
+        "attention.choose",
+        device=GPU,
+        values=[x, memory, extra, speed, ops.reshape(start.to(GPU), [1]), number(budget)],
+        out_types=[
+            TensorType(U16, [n, (positions + 63) // 64], GPU),
+            TensorType(F32, [n, int(x.shape[1]) // 5 * 4], GPU),
+        ],
+    )[0].tensor
+
+
+def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None):
     """Attention over the positions in use only (the last `window` of them, if given), read straight from the memory.
 
     With a window, the memory may be shorter than the conversation (see `store`).
-    `sinks` [heads]: each head's score for looking at nothing.
+    `sinks` [heads]: each head's score for looking at nothing. `seen`: from `choose`, if a token does not see everything.
     """
     (_, heads, d), kv_heads = q.shape, int(kv.shape[2])
     pieces = [128 // kv_heads * int(heads), int(d) + 2]  # for one token: the blocks' parts of the result
+    name, more = "attention.step", [number(window)]
+    if sinks is not None:
+        name, more = "attention.step_with_sinks", [sinks, *more]
+    if seen is not None:
+        name, more = "attention.step_over_chosen", [seen]
     return ops.inplace_custom(
-        "attention.step" if sinks is None else "attention.step_with_sinks",
+        name,
         device=GPU,
-        values=[q, kv, ops.reshape(start.to(GPU), [1]), *([] if sinks is None else [sinks]), number(window)],
+        values=[q, kv, ops.reshape(start.to(GPU), [1]), *more],
         parameters={"HEAD": int(d), "SHARE": int(heads) // kv_heads, "SCALED": scaled},
         out_types=[TensorType(BF, q.shape, GPU), TensorType(F32, pieces, GPU)],
     )[0].tensor
@@ -121,13 +142,14 @@ DELTA_MEMORY = (
 )  # one matrix a head, and the last three tokens' numbers
 
 
-def delta(x, memory, mix, extra, start):
+def delta(x, memory, mix, extra, start, sigmoid=False):
     """Linear attention, from the product with the layer's first matrix to the input of its last one. See kernels/delta.mojo."""
     n = x.shape[0]
     return ops.inplace_custom(
         "delta.step",
         device=GPU,
         values=[x, memory, mix, extra, ops.reshape(start.to(GPU), [1])],
+        parameters={"SIGMOID": sigmoid},
         out_types=[
             TensorType(BF, [n, DELTA_HEADS * DELTA_HEAD], GPU),
             TensorType(F32, [n, DELTA_MIXED + 2 * DELTA_HEADS], GPU),

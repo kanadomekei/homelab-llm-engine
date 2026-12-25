@@ -12,7 +12,8 @@
 set -euo pipefail
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; FILE="$("$R/scripts/model.sh" find "${1:?which model?}")"; NAME="$(basename "$FILE" .gguf)"
 OUT="$R/data/tests"; CASES="$R/data/cases/$NAME"; READY="$R/data/prepared/$NAME"; mkdir -p "$OUT" "$CASES"
-MEM="$(($(stat -c %s "$FILE") / 1000000000 + 9))"; export MEM WATCH=1
+RAM="$(grep -oE '"ram": ?[0-9]+' "$READY/model.json" 2>/dev/null | grep -oE '[0-9]+' || echo $(($(stat -c %s "$FILE") / 1000000000)))"
+MEM="${MEM:-$((RAM + 9))}"; export MEM WATCH=1
 TEXTS="$R/tests/cases/$NAME.json"  # the same for every form of a model: the file's name may begin with the cases' name
 for F in "$R"/tests/cases/*.json; do if [ ! -e "$TEXTS" ] && [[ "$NAME" == "$(basename "$F" .json)"* ]]; then TEXTS="$F"; fi; done
 if [ $# -lt 2 ]; then set -- "$1" kernels picking forms text answers reuse numbers; fi

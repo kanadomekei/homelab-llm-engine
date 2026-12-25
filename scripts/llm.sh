@@ -34,6 +34,7 @@ if [ "$DO" = prepare ] || [ ! -e "$READY/model.json" ]; then
 elif [ -n "$(find "$R/models" "$R/kernels" -type f -newer "$READY/model.json" -print -quit)" ]; then
   echo "(the model's definition has changed since it was prepared: pixi run prepare $2)" >&2
 fi
-export MEM="${MEM:-$(($(stat -c %s "$FILE") / 1000000000 + 7))}"  # all experts of the model, and what the engine needs besides
+RAM="$(grep -oE '"ram": ?[0-9]+' "$READY/model.json" 2>/dev/null | grep -oE '[0-9]+' || echo $(($(stat -c %s "$FILE") / 1000000000)))"
+export MEM="${MEM:-$((RAM + 7))}"  # all experts of the model, and what the engine needs besides
 if [ "$DO" = serve ]; then export NET=1; fi
 exec "$LIMITED" "$BIN" "$DO" "$FILE" --prepared "$R/data/prepared" "${@:3}"

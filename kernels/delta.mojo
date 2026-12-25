@@ -1,4 +1,4 @@
-"""`delta.step`: linear attention with a memory of fixed size (Gated DeltaNet), as in Qwen3.6.
+"""`delta.step`: linear attention with a memory of fixed size (Gated DeltaNet), as in Qwen3.6 and Qwen4.
 
 Ordinary attention keeps every token's key and value and compares a new query with all of them. Here each head keeps one matrix S,
 which answers a query q with S q, however long the text is. For every new token, with key k and value v:
@@ -137,8 +137,10 @@ def _walk_kernel(
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(THREADS)))
-@__name("delta_end")
-def _end_kernel(
+@__name(t"delta_end_{SIGMOID}")
+def _end_kernel[
+    SIGMOID: Bool
+](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     ready: ImmPointer[Float32, ImmUntrackedOrigin],
     x: ImmPointer[BFloat16, ImmUntrackedOrigin],
@@ -174,7 +176,8 @@ def _end_kernel(
     var by = 1 / sqrt(warp.sum((a * a).reduce_add()) / D + extra[unsafe_offset=EXTRA - 1])
     var gate = x.unsafe_offset(token * IN + MIXED + at).unsafe_load[width=4, alignment=8]().cast[DType.float32]()
     var weights = extra.unsafe_offset(2 * HEADS + 4 * lane).unsafe_load[width=4, alignment=16]()
-    y.unsafe_offset(token * HEADS * D + at).unsafe_store[width=4, alignment=8](0, (a * by * weights * _silu(gate)).cast[DType.bfloat16]())
+    var open = 1 / (1 + exp(-gate)) if SIGMOID else _silu(gate)
+    y.unsafe_offset(token * HEADS * D + at).unsafe_store[width=4, alignment=8](0, (a * by * weights * open).cast[DType.bfloat16]())
 
 
 @extensibility.register("delta.step")
@@ -184,10 +187,11 @@ struct DeltaStep:
     `memory` [STATE + PAST * MIXED] is that of the conversation: the heads' matrices, then the last tokens' numbers. At `start` 0 it
     counts as empty. It cannot go back: to read on from an earlier position, it must be as it was there.
     `mix` [PAST + 1, MIXED]: how each number is mixed with the last tokens', the oldest first. `ready` is working space.
+    What a gate lets through: its sigmoid with SIGMOID, else its SiLU.
     """
 
     @staticmethod
-    def execute(
+    def execute[SIGMOID: Bool](
         y: Some[Output & Tensor],
         ready: Some[Output & Tensor],
         x: Some[Input & Tensor],
@@ -227,6 +231,6 @@ struct DeltaStep:
             grid_dim=(tokens * (MIXED // D + 1) + WARPS - 1) // WARPS, block_dim=THREADS)
         ctx.enqueue_function[_walk_kernel](
             ready_p, state_p, start_p, Int32(tokens), grid_dim=HEADS, block_dim=D * SHARE)
-        ctx.enqueue_function[_end_kernel](
+        ctx.enqueue_function[_end_kernel[SIGMOID]](
             y_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), ready_p.as_imm(), x_p, window_p, extra_p, start_p, Int32(tokens),
             grid_dim=(MIXED // D + tokens * HEADS + WARPS - 1) // WARPS, block_dim=THREADS)

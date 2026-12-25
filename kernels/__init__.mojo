@@ -1,5 +1,6 @@
 """Custom MAX operations for running MoE models larger than VRAM. MAX finds here all that is registered in the folders."""
 
+from .attention.chosen import *
 from .attention.step import *
 from .attention.turn import *
 from .delta import DeltaStep

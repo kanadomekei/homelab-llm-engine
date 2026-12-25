@@ -12,6 +12,7 @@ from system import *
 from weights import block, pack, packed_size, unpack
 
 comptime READERS = 4  # threads that read experts from the file
+comptime PAIRS_READERS = 8  # threads that read n-gram rows from disk in parallel
 
 
 struct Lent(Copyable, Movable):
@@ -52,7 +53,7 @@ struct Recorded(Movable):
     var token: Int
 
     def __init__(out self, e: Engine) raises:
-        self.row = e.gpu.enqueue_create_buffer[DType.float32](e.about.dim)
+        self.row = e.gpu.enqueue_create_buffer[DType.float32](e.about.row_width())
         self.ends = e.gpu.enqueue_create_buffer[DType.uint32](2)
         self.start = e.gpu.enqueue_create_buffer[DType.int64](1)
         var ends: List[UInt32] = [0, 1]
@@ -60,7 +61,7 @@ struct Recorded(Movable):
         e.gpu.synchronize()
         _ = ends^
         self.inputs = Inputs(e.max)
-        self.inputs.lend(e.max, Int(self.row.unsafe_ptr()), [1, e.about.dim], F32)
+        self.inputs.lend(e.max, Int(self.row.unsafe_ptr()), [1, e.about.row_width()], F32)
         self.inputs.lend(e.max, Int(self.ends.unsafe_ptr()), [2], U32)
         self.inputs.lend(e.max, Int(self.start.unsafe_ptr()), [1], I64)
         for x in e.staying:
@@ -88,6 +89,8 @@ struct Engine(Movable):
     var graph: Int
     var weights: Mapped
     var words: Room
+    var pairs_file: Optional[File]
+    var pairs_room: Room
     var pools: List[Here]
     var experts: List[There]
     var state: DeviceBuffer[DType.int32]
@@ -116,7 +119,7 @@ struct Engine(Movable):
         # MAX sizes its pinned pool from the first request: after a large one it grows far past what is asked for
         self.start = self.gpu.enqueue_create_host_buffer[DType.int64](MIB // 8)
         self.token = self.gpu.enqueue_create_host_buffer[DType.int64](1)
-        self.rows = self.gpu.enqueue_create_host_buffer[DType.float32](about.chunk * about.dim)
+        self.rows = self.gpu.enqueue_create_host_buffer[DType.float32](about.chunk * about.row_width())
         self.logits = self.gpu.enqueue_create_host_buffer[DType.float32](about.vocab)
         self.weights = Mapped(about.folder + "/weights.bin")
         var addresses = List[Int]()
@@ -154,8 +157,15 @@ struct Engine(Movable):
         t = seconds()
         read_experts(about, self.experts)
         self.words = Room(about.words.rows * about.words.row_bytes())
-        if not File(about.path).read(self.words.address, about.words.rows * about.words.row_bytes(), about.words.place):
+        if not File(about.paths[about.words.file]).read(self.words.address, about.words.rows * about.words.row_bytes(), about.words.place):
             raise Error("cannot read the word table")
+        if about.pairs:
+            ref p = about.pairs.value()
+            self.pairs_file = File(about.paths[p.table.file])
+            self.pairs_room = Room(PAIRS_READERS * p.table.row_bytes())
+        else:
+            self.pairs_file = None
+            self.pairs_room = Room(0)
         print(t"experts loaded in {tenths(seconds() - t)} s")
         var room = keep if keep >= 0 else spare_ram()
         self.past = Conversations(self.gpu, memory^, about.memories.copy(), about.near, about.window, room)
@@ -164,14 +174,69 @@ struct Engine(Movable):
 
     # One step
 
-    def look_up(self, ids: Span[Int, _], first: Int):
-        """The words' rows of the table, on their way to VRAM. They are unpacked here, so the table need not be in VRAM."""
+    def look_up(self, ids: Span[Int, _], start: Int) raises:
+        """The words' rows of the table (and any n-gram table rows from disk), on their way to VRAM."""
         ref w = self.about.words
-        try:
-            for i in range(len(ids)):
-                unpack(w.kind, self.words.address + ids[i] * w.row_bytes(), w.row_blocks(), Int(self.rows.unsafe_ptr()) + (first + i) * self.about.dim * NUMBER, self.about.words_scale)
-        except:
-            pass
+        var width = self.about.row_width()
+        var base = Int(self.rows.unsafe_ptr())
+        for i in range(len(ids)):
+            unpack(w.kind, self.words.address + ids[i] * w.row_bytes(), w.row_blocks(), base + i * width * NUMBER, self.about.words_scale)
+        if not self.about.pairs:
+            return
+        ref p = self.about.pairs.value()
+        ref pf = self.pairs_file.value()
+        var row_bytes = p.table.row_bytes()
+        var row_blocks = p.table.row_blocks()
+        var heads = len(p.sizes)
+        var half = heads // 2
+        var m0 = UInt64(p.multipliers[0])
+        var m1 = UInt64(p.multipliers[1])
+        var m2 = UInt64(p.multipliers[2])
+        var n_ids = len(ids)
+        var total = n_ids * heads
+        var row_ids = List[Int](capacity=total)
+        for i in range(n_ids):
+            var now0 = ids[i]
+            var now1 = p.end
+            var now2 = p.end
+            var prev1 = ids[i - 1] if i >= 1 else (self.past.held[start + i - 1] if start + i >= 1 and start + i - 1 < len(self.past.held) else p.end)
+            if prev1 != p.end:
+                now1 = prev1
+                var prev2 = ids[i - 2] if i >= 2 else (self.past.held[start + i - 2] if start + i >= 2 and start + i - 2 < len(self.past.held) else p.end)
+                if prev2 != p.end:
+                    now2 = prev2
+            var two = UInt64(now0) * m0 ^ UInt64(now1) * m1
+            var three = two ^ UInt64(now2) * m2
+            for h in range(heads):
+                row_ids.append(p.firsts[h] + Int((two if h < half else three) % UInt64(p.sizes[h])))
+        var bad = List[Int](length=PAIRS_READERS, fill=0)
+        var bad_at = Int(bad.unsafe_ptr())
+        var row_ids_at = Int(row_ids.unsafe_ptr())
+        var room_base = self.pairs_room.address
+        var table_place = p.table.place
+        var table_kind = p.table.kind
+        var table_cols = p.table.columns
+        var dim = self.about.dim
+        var workers = min(PAIRS_READERS, total)
+
+        def read_pairs(worker: Int) {imm}:
+            var buf = room_base + worker * row_bytes
+            var rptr = Pointer[Int, ImmUntrackedOrigin](unsafe_from_address=row_ids_at)
+            for job in range(worker, total, workers):
+                var i = job // heads
+                var h = job % heads
+                var row = rptr[unsafe_offset=job]
+                if not pf.read(buf, row_bytes, table_place + row * row_bytes):
+                    Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bad_at)[unsafe_offset=worker] = 1
+                    return
+                var dst = base + (i * width + dim + h * table_cols) * NUMBER
+                unpack(table_kind, buf, row_blocks, dst, Float32(1))
+
+        sync_parallelize(read_pairs, workers)
+        _ = row_ids^
+        for b in bad:
+            if b:
+                raise Error("cannot read the n-gram table")
 
     def step(mut self, ids: Span[Int, _], start: Int, logits: Bool = True) raises:
         """Reads these tokens, the first of which is at position `start`. Then `token` and `logits` say what comes next.
@@ -186,7 +251,7 @@ struct Engine(Movable):
                 raise Error("there is no token ", id)
         var follows = start <= len(self.past.held)  # else there is a gap, and what comes after it cannot be reused
         self.past.overwrite(start, start + len(ids))
-        self.look_up(ids, 0)
+        self.look_up(ids, start)
         self.start[0] = Int64(start)
         if len(ids) > 1:
             self.many(len(ids), logits)
@@ -200,7 +265,7 @@ struct Engine(Movable):
         self.gpu.synchronize()
         var ends: List[UInt32] = [0, UInt32(n)]
         var inputs = Inputs(m)
-        inputs.lend(m, Int(self.rows.unsafe_ptr()), [n, self.about.dim], F32)
+        inputs.lend(m, Int(self.rows.unsafe_ptr()), [n, self.about.row_width()], F32)
         inputs.lend(m, Int(ends.unsafe_ptr()), [2], U32)
         inputs.lend(m, Int(self.start.unsafe_ptr()), [1], I64)
         for x in self.staying:
@@ -220,7 +285,7 @@ struct Engine(Movable):
         if not self.recorded:
             self.recorded = ArcPointer(Recorded(self))
         var r = self.recorded.value()
-        r[].row.enqueue_copy_from(self.rows.create_sub_buffer[DType.float32](0, self.about.dim))
+        r[].row.enqueue_copy_from(self.rows.create_sub_buffer[DType.float32](0, self.about.row_width()))
         r[].start.enqueue_copy_from(self.start.create_sub_buffer[DType.int64](0, 1))
         self.gpu.synchronize()
         ref m = self.max
@@ -310,7 +375,9 @@ def tenths(x: Float64) -> Float64:
 
 def read_experts(about: Model, experts: List[There]) raises:
     """All experts from the model's file, in the form that the GPU operations read."""
-    var file = File(about.path, direct=True)
+    var files = List[File]()
+    for p in about.paths:
+        files.append(File(p, direct=True))
     var bad = List[Int](length=READERS, fill=0)
     var bad_at = Int(bad.unsafe_ptr())
     var jobs = len(about.expert_files) * 2 * about.experts
@@ -318,23 +385,23 @@ def read_experts(about: Model, experts: List[There]) raises:
     def read_some(worker: Int) {imm}:
         try:
             var largest = 0
-            for files in about.expert_files[0]:
-                for t in files:
+            for parts in about.expert_files[0]:
+                for t in parts:
                     largest = max(largest, t.rows // about.experts * t.row_bytes())
             var room = Room(largest)
             for job in range(worker, jobs, READERS):  # neighbours are read at the same time
                 var e = job % about.experts
                 var part = job // about.experts % 2
                 var l = job // about.experts // 2
-                ref files = about.expert_files[l][part]
+                ref parts = about.expert_files[l][part]
                 var all = 0
-                for t in files:
+                for t in parts:
                     all += t.rows // about.experts * t.row_blocks()
                 var first = 0
-                for t in files:
+                for t in parts:
                     var blocks = t.rows // about.experts * t.row_blocks()
                     var n = blocks * block(t.kind)[1]
-                    var raw = file.read_near(room.address, n, t.place + e * n)
+                    var raw = files[t.file].read_near(room.address, n, t.place + e * n)
                     if not raw or not pack(t.kind, raw, blocks, Int(experts[2 * l + part].unsafe_ptr()) + e * about.expert_bytes(part), first, all):
                         Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bad_at)[unsafe_offset=worker] = 1
                         return
@@ -346,5 +413,5 @@ def read_experts(about: Model, experts: List[There]) raises:
     sync_parallelize(read_some, READERS)
     for b in bad:
         if b:
-            raise Error("cannot read the experts from ", about.path)
-    _ = file^
+            raise Error("cannot read the experts from ", about.paths[0])
+    _ = files^

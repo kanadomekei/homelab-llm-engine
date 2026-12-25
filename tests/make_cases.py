@@ -14,7 +14,7 @@ import jinja2
 import jinja2.sandbox
 from tokenizers import Tokenizer
 
-from models.shared.gguf import GGUF
+from models.shared.gguf import Part
 from models.shared.tokens import Generation, family
 
 CASES = Path(__file__).parent / "cases"
@@ -63,11 +63,11 @@ READ = {
         ("</think><|tool_call_start|>nonsense<|tool_call_end|>ok", [[ANSWER, "ok"]]),
     ]
 }
-BEGIN = {"lfm": "<|tool_call_start|>[weather("}
+BEGIN = {"lfm": "<|tool_call_start|>[weather(", "qwen": "\n\n<tool_call>\n<function=weather>\n"}
 
 
 def main(gguf, tokenizer, name):
-    meta = GGUF(gguf).meta
+    meta = Part(gguf).meta
     kind = family(meta)()
     tok = Tokenizer.from_file(tokenizer)
     assert [tok.id_to_token(i) for i in range(tok.get_vocab_size())] == meta["tokenizer.ggml.tokens"][
@@ -85,7 +85,8 @@ def main(gguf, tokenizer, name):
 
     environment.globals["raise_exception"] = fail
     template = environment.from_string(meta["tokenizer.chat_template"])
-    bos = meta["tokenizer.ggml.tokens"][meta["tokenizer.ggml.bos_token_id"]]
+    end = meta["tokenizer.ggml.eos_token_id"]
+    bos = meta["tokenizer.ggml.tokens"][meta.get("tokenizer.ggml.bos_token_id", end)]
     source = json.loads(SOURCE.read_text())
 
     def chat(messages, tools, effort):
@@ -98,11 +99,20 @@ def main(gguf, tokenizer, name):
         except jinja2.TemplateError as problem:
             return str(problem)
 
-    prompt = chat([{"role": "user", "content": "x"}], None, None)
+    ask = lambda tools, effort: chat([{"role": "user", "content": "x"}], tools, effort)
+    prompt = ask(None, None)
+    if kind.style == "qwen":  # the source's own cases, whose prompts end inside a thought or after it
+        inside = lambda ids: ids[-2:] == encode("<think>\n")
+        read = [
+            [ids, ask(tools, None if inside(before) else "none"), tools, pieces]
+            for ids, before, tools, pieces in source["read"]
+        ]
+    else:
+        read = [[encode(text), prompt, [], pieces] for text, pieces in READ[kind.style]]
     out = {
         "encode": [[text, encode(text)] for text, _ in source["encode"]],
         "chat": [[*case[:3], chat(*case[:3])] for case in source["chat"]],
-        "read": [[encode(text), prompt, [], pieces] for text, pieces in READ[kind.style]],
+        "read": read,
         "begin": [[prompt, encode("</think>" + BEGIN[kind.style])]],
     }
     path = CASES / f"{name}.json"

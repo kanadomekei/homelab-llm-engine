@@ -38,9 +38,11 @@ from models.shared.modules import CachedExperts, Linear8
 
 
 class Config:
+    kind = "qwen35moe"
+
     def __init__(self, f):
-        m = lambda k: f.meta["qwen35moe." + k]
-        assert f.meta["general.architecture"] == "qwen35moe"
+        m = lambda k: f.meta[f"{self.kind}.{k}"]
+        assert f.meta["general.architecture"] == self.kind
         self.layers = m("block_count")
         self.dim = m("embedding_length")
         self.experts = m("expert_count")
@@ -85,9 +87,9 @@ def attention(mixed: TensorValue, norms: TensorValue, kv: BufferValue, start: Te
 
 @F.functional
 def linear_attention(
-    mixed: TensorValue, mix: TensorValue, extra: TensorValue, memory: BufferValue, start: TensorValue
+    mixed: TensorValue, mix: TensorValue, extra: TensorValue, memory: BufferValue, start: TensorValue, sigmoid
 ):
-    return delta(mixed, memory, mix, extra, start)
+    return delta(mixed, memory, mix, extra, start, sigmoid)
 
 
 # The parts
@@ -108,9 +110,11 @@ class Attention(Module):
 
 
 class LinearAttention(Module):
-    def __init__(self, l, c):
+    """`sigmoid`: what the output's gate goes through; else SiLU."""
+
+    def __init__(self, l, c, sigmoid=False):
         super().__init__()
-        self.l = l
+        self.l, self.sigmoid = l, sigmoid
         self.mixed = Linear8(DELTA_IN, c.dim, BF)
         self.mix = Tensor.zeros([4, DELTA_MIXED], dtype=F32)
         self.extra = Tensor.zeros([2 * DELTA_HEADS + DELTA_HEAD + 1], dtype=F32)
@@ -118,7 +122,8 @@ class LinearAttention(Module):
 
     def forward(self, x, conversation):
         memory = conversation.layers[self.l]
-        return self.out(linear_attention(self.mixed(x), self.mix, self.extra, memory, conversation.start))
+        start = conversation.start
+        return self.out(linear_attention(self.mixed(x), self.mix, self.extra, memory, start, self.sigmoid))
 
 
 class Router(Module):
@@ -180,6 +185,12 @@ def run(model, rows, conversation, offsets):
     return model(rows, conversation)
 
 
+def linear_extra(f, blk, eps):
+    """`extra` of kernels/delta.mojo, from the file."""
+    parts = -f.floats(blk + "ssm_a"), f.floats(blk + "ssm_dt.bias"), f.floats(blk + "ssm_norm.weight")
+    return np.append(np.concatenate(parts), eps).astype(np.float32)
+
+
 # A layer's small weights: ours -> the file's
 SMALL = {
     "attention_norm.weight": "attn_norm.weight",
@@ -228,12 +239,7 @@ class Qwen36(Borrowed):
                 matrix(name + "attention.mixed", *(f"{blk}{n}.weight" for n in files))
                 matrix(name + "attention.out", blk + "ssm_out.weight")
                 out[name + "attention.mix"] = f.floats(blk + "ssm_conv1d.weight").T
-                extra = (
-                    -f.floats(blk + "ssm_a"),
-                    f.floats(blk + "ssm_dt.bias"),
-                    f.floats(blk + "ssm_norm.weight"),
-                )
-                out[name + "attention.extra"] = np.append(np.concatenate(extra), c.eps).astype(np.float32)
+                out[name + "attention.extra"] = linear_extra(f, blk, c.eps)
             else:
                 # the file has each head's query and then its gate
                 both, keys = heads(blk + "attn_q.weight"), heads(blk + "attn_k.weight")

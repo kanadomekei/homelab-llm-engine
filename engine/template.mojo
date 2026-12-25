@@ -673,6 +673,26 @@ def filtered(name: String, v: Value, given: Arguments) raises -> Value:
                 i -= 1
             out.insert(i, x.copy())
         return Value.of(out^)
+    if name == "sort":
+        var reverse = given.get(0, "reverse").true()
+        var sensitive = given.get(1, "case_sensitive").true()
+        var by = given.get(2, "attribute")
+        var all = items_of(v)
+        var out = List[Value]()
+        for x in all:
+            var k = item(x, by) if by.kind == TEXT else x.copy()
+            if not sensitive:
+                k = lowered(k)
+            var i = len(out)
+            while i:
+                var other = item(out[i - 1], by) if by.kind == TEXT else out[i - 1].copy()
+                if not sensitive:
+                    other = lowered(other)
+                if not (below(other, k) if reverse else below(k, other)):
+                    break
+                i -= 1
+            out.insert(i, x.copy())
+        return Value.of(out^)
     if name == "map":
         var out = new_list()
         for x in items_of(v):

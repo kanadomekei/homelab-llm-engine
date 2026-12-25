@@ -14,7 +14,7 @@ from .tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, 
 
 
 def _attend[
-    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool
+    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool = False
 ](
     y: Some[Output & Tensor],
     pieces: Some[Output & Tensor],
@@ -23,6 +23,8 @@ def _attend[
     start: Some[Input & Tensor],
     window: UInt32,
     sinks: ImmPointer[Float32, ImmUntrackedOrigin],
+    seen: ImmPointer[UInt16, ImmUntrackedOrigin],
+    words: Int,
     ctx: DeviceContext,
 ) raises:
     comptime assert conforms_to(type_of(y), TileTensorable)
@@ -48,11 +50,11 @@ def _attend[
     var at = start.to_tile_tensor[.int64]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
 
     def send[MANY: Bool]() raises {imm}:
-        ctx.enqueue_function[_kernel[HEAD, SHARE, SCALED, SINKS, MANY]](
+        ctx.enqueue_function[_kernel[HEAD, SHARE, SCALED, SINKS, CHOSEN, MANY]](
             y_t, pieces_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
             q_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
             kv_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), sinks,
+            Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), sinks, seen, Int32(words),
             grid_dim=(tokens * SHARE + MANY_ROWS - 1) // MANY_ROWS * kv_heads if MANY else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(MANY))
 
     if tokens > 1:
@@ -87,7 +89,7 @@ struct AttentionStep:
     ) raises:
         comptime assert conforms_to(type_of(q), TileTensorable)
         var unused = q.to_tile_tensor[.bfloat16]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]().unsafe_bitcast[Float32]()
-        _attend[HEAD, SHARE, SCALED, False](y, pieces, q, kv, start, window, unused, ctx)
+        _attend[HEAD, SHARE, SCALED, False](y, pieces, q, kv, start, window, unused, unused.unsafe_bitcast[UInt16](), 0, ctx)
 
 
 @extensibility.register("attention.step_with_sinks")
@@ -110,4 +112,28 @@ struct AttentionStepWithSinks:
         var s = sinks.to_tile_tensor[.float32]()
         if Int(s.dim[0]()) != Int(q.to_tile_tensor[.bfloat16]().dim[1]()):
             raise Error("attention: one sink for each head")
-        _attend[HEAD, SHARE, SCALED, True](y, pieces, q, kv, start, window, s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), ctx)
+        _attend[HEAD, SHARE, SCALED, True](y, pieces, q, kv, start, window, s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), q.to_tile_tensor[.bfloat16]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]().unsafe_bitcast[UInt16](), 0, ctx)
+
+
+@extensibility.register("attention.step_over_chosen")
+struct AttentionStepOverChosen:
+    """`attention.step` without a window, where each token sees only the blocks of positions whose bits are set in `seen` (chosen.mojo)."""
+
+    @staticmethod
+    def execute[HEAD: Int, SHARE: Int, SCALED: Bool](
+        y: Some[Output & Tensor],
+        pieces: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        kv: Some[MutableInput & Tensor],
+        start: Some[Input & Tensor],
+        seen: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(seen), TileTensorable)
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        var s = seen.to_tile_tensor[.uint16]()
+        var unused = q.to_tile_tensor[.bfloat16]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]().unsafe_bitcast[Float32]()
+        if Int(s.dim[0]()) != Int(q.to_tile_tensor[.bfloat16]().dim[0]()):
+            raise Error("attention: `seen` must have a row for each token")
+        _attend[HEAD, SHARE, SCALED, False, True](
+            y, pieces, q, kv, start, 0, unused, s.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), Int(s.dim[1]()), ctx)

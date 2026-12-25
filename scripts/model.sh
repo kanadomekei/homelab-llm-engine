@@ -10,11 +10,11 @@ if [ "$1" = list ] && [ -n "$NAME" ]; then
 fi
 if [ "$1" = find ] && [ -f "$NAME" ]; then realpath "$NAME"; exit; fi
 [ -f "$NOTE" ] || { echo "Say once where your GGUF files are:  pixi run models FOLDER" >&2; exit 1; }
-mapfile -t ALL < <(find "$(cat "$NOTE")" -maxdepth 2 -name '*.gguf' -type f | sort)
+mapfile -t ALL < <(find "$(cat "$NOTE")" -maxdepth 2 -name '*.gguf' -type f | grep -vE -- '-(0000[2-9]|000[1-9][0-9]|00[1-9][0-9]{2}|0[1-9][0-9]{3}|[1-9][0-9]{4})-of-[0-9]{5}\.gguf$' | sort)
 if [ "$1" = list ]; then
   for F in "${ALL[@]}"; do if ready "$F"; then echo "ready  $(basename "$F" .gguf)"; fi; done
   for F in "${ALL[@]}"; do if ! ready "$F"; then echo "       $(basename "$F" .gguf)"; fi; done
-  echo "(\"ready\": prepared, starts at once. Of the others only gpt-oss, Gemma 4 26B-A4B, Qwen3.6-35B-A3B and LFM2.5-24B-A2B can be prepared, in the forms that models/ names.)"
+  echo "(\"ready\": prepared, starts at once. Of the others only gpt-oss, Gemma 4 26B-A4B, Qwen3.6-35B-A3B, Qwen4-35B-A3B and LFM2.5-24B-A2B can be prepared, in the forms that models/ names.)"
   exit
 fi
 FOUND=(); READY=()

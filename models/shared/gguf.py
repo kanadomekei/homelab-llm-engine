@@ -2,6 +2,7 @@
 
 import mmap
 import os
+import re
 import struct
 
 import numpy as np
@@ -14,12 +15,15 @@ TYPES = {
     8: ("q8_0", 32, 34),
     12: ("q4_k", 256, 144),
     14: ("q6_k", 256, 210),
+    20: ("iq4_nl", 32, 18),
     30: ("bf16", 1, 2),
     39: ("mxfp4", 32, 17),
 }  # name, values and bytes per block
 
 
-class GGUF:
+class Part:
+    """One file: what it says about the model, and where its tensors are."""
+
     def __init__(self, path):
         self.meta, self.at = {}, {}
         with open(path, "rb") as f:
@@ -48,15 +52,35 @@ class GGUF:
             step = self.meta.get("general.alignment", 32)
             base = -(-f.tell() // step) * step
         self.path, self.base = path, base
-        self.data = np.memmap(path, np.uint8, "r", offset=base)
+        self.data = np.memmap(path, np.uint8, "r", offset=base) if tensors else None
+
+
+def parts_of(path):
+    """All files of a model, of which `path` is the first: large ones come as NAME-00001-of-00003.gguf and so on."""
+    found = re.fullmatch(r"(.*)-00001-of-(\d{5})\.gguf", str(path))
+    if not found:
+        return [str(path)]
+    return [f"{found[1]}-{i + 1:05}-of-{found[2]}.gguf" for i in range(int(found[2]))]
+
+
+class GGUF:
+    def __init__(self, path):
+        self.parts = [Part(p) for p in parts_of(path)]
+        self.meta = self.parts[0].meta
+        self.at = {name: (*at, p) for p in self.parts for name, at in p.at.items()}
+
+    def place(self, name):
+        """The number of the file that has this tensor, and its first byte there."""
+        *_, at, part = self.at[name]
+        return self.parts.index(part), part.base + at
 
     def raw(self, name):
         """The bytes of one tensor, [..., rows, bytes per row], and its type name."""
-        shape, kind, at = self.at[name]
+        shape, kind, at, part = self.at[name]
         kind, block, size = TYPES[kind]
         row = shape[-1] // block * size
         size = int(np.prod(shape[:-1], dtype=np.int64)) * row
-        return self.data[at : at + size].reshape(*shape[:-1], row), kind
+        return part.data[at : at + size].reshape(*shape[:-1], row), kind
 
     def kind(self, name):
         """The name of its form."""
@@ -64,14 +88,14 @@ class GGUF:
 
     def done_with(self, name):
         """Lets go of what the system keeps in RAM of a tensor that has been copied, so that a large file does not take the room twice."""
-        shape, kind, at = self.at[name]
+        shape, kind, at, part = self.at[name]
         _, block, size = TYPES[kind]
-        first = (self.base + at) // mmap.PAGESIZE * mmap.PAGESIZE
-        length = self.base + at + int(np.prod(shape, dtype=np.int64)) // block * size - first
-        whole = self.data._mmap  # it begins at the last multiple of ALLOCATIONGRANULARITY before `base`
-        begin = self.base // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
+        first = (part.base + at) // mmap.PAGESIZE * mmap.PAGESIZE
+        length = part.base + at + int(np.prod(shape, dtype=np.int64)) // block * size - first
+        whole = part.data._mmap  # it begins at the last multiple of ALLOCATIONGRANULARITY before `base`
+        begin = part.base // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
         whole.madvise(mmap.MADV_DONTNEED, max(first - begin, 0), length)
-        with open(self.path, "rb") as f:
+        with open(part.path, "rb") as f:
             os.posix_fadvise(f.fileno(), first, length, os.POSIX_FADV_DONTNEED)
 
     def floats(self, name):
@@ -185,7 +209,24 @@ def unpack_q6(raw):
     return (weights * scales * unit).reshape(*raw.shape[:-1], -1)
 
 
+NL = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], np.float32)
+
+
+def unpack_nl(raw):
+    """IQ4_NL blocks: those of Q4_0, but the 16 codes stand for values that lie closer together near 0."""
+    w, s = split(raw)
+    b = w.reshape(*s.shape, 16)
+    x = NL[np.concatenate([b & 15, b >> 4], -1)] * s[..., None].astype(np.float32)
+    return x.reshape(*raw.shape[:-1], -1)
+
+
+def unpack_bf(raw):
+    return (np.ascontiguousarray(raw).view(np.uint16).astype(np.uint32) << 16).view(np.float32)
+
+
 UNPACK = {
+    "bf16": unpack_bf,
+    "iq4_nl": unpack_nl,
     "q4_0": lambda raw: unpack(*split(raw)),
     "q8_0": unpack_8,
     "q4_k": unpack_k,

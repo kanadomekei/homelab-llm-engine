@@ -9,13 +9,15 @@ comptime Q4_0 = 2  # GGUF's numbers of the forms
 comptime Q8_0 = 8
 comptime Q4_K = 12
 comptime Q6_K = 14
+comptime IQ4_NL = 20
 comptime MXFP4 = 39
 comptime Line = SIMD[DType.uint8, 16]
+comptime NL = SIMD[DType.float32, 16](-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
 
 
 def block(kind: Int) raises -> Tuple[Int, Int]:
     """How many weights a block has, and how many bytes."""
-    if kind == Q4_0:
+    if kind == Q4_0 or kind == IQ4_NL:
         return (32, 18)
     if kind == Q8_0:
         return (32, 34)
@@ -104,6 +106,14 @@ def unpack(kind: Int, source: Int, blocks: Int, to: Int, by: Float32):
             var x = line(b + 2)
             out.unsafe_store(32 * i, ((x & 15).cast[DType.float32]() - 8) * scale * by)
             out.unsafe_store(32 * i + 16, ((x >> 4).cast[DType.float32]() - 8) * scale * by)
+    elif kind == IQ4_NL:
+        for i in range(blocks):
+            var b = source + 18 * i
+            var scale = half(b) * by
+            var x = line(b + 2)
+            for j in range(16):
+                out[unsafe_offset=32 * i + j] = NL[Int(x[j] & 15)] * scale
+                out[unsafe_offset=32 * i + 16 + j] = NL[Int(x[j] >> 4)] * scale
     elif kind == Q8_0:
         for i in range(blocks):
             var b = source + 34 * i
