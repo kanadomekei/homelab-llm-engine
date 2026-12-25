@@ -1,0 +1,21 @@
+"""The models the engine can run. Each file puts one together from MAX's library, our parts in shared/ and a GGUF file; `python -m models` saves it for the engine."""
+
+from models.shared.gguf import GGUF
+
+
+def model_class(path):
+    """What puts a GGUF file's model together."""
+    kind = GGUF(path).meta["general.architecture"]
+    if kind == "gemma4":
+        from models.gemma4 import Gemma4
+
+        return Gemma4
+    if kind == "gpt-oss":
+        from models.gpt_oss import GptOss
+
+        return GptOss
+    if kind == "qwen35moe":
+        from models.qwen36 import Qwen36
+
+        return Qwen36
+    raise SystemExit(f"no engine for {kind!r} yet")

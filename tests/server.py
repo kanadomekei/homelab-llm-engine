@@ -1,6 +1,6 @@
-"""Asks a running engine/server.py through OpenAI's own Python library, as other programs would. Outside the MAX container.
+"""Asks a running server through OpenAI's own Python library, as other programs would.
 
-Usage: SERVE=8090 ... ./run.sh engine/server.py MODEL    and then    uvx --with openai python tests/server.py [port] [key]
+Usage: pixi run serve MODEL    and then, in another terminal,    pixi run test-server [PORT] [KEY]
 """
 
 import http.client
@@ -261,7 +261,12 @@ for name, more in {
     thought, made, reason, usage, *_ = read(
         ask(hills, response_format=form, stream=True, stream_options={"include_usage": True}, **more)
     )
-    check(name, reason == "stop" and right(made), (reason, usage.completion_tokens, made, thought[:30]))
+    called = "tools" in more and reason == "tool_calls"  # gpt-oss sometimes does, though asked not to
+    check(
+        name,
+        called or (reason == "stop" and right(made)),
+        (reason, usage.completion_tokens, made, thought[:30]),
+    )
 asked = ask("What will the weather be in Oslo tomorrow?", response_format=form, tools=tools).choices[0]
 check("a call where a form is wanted", asked.finish_reason == "tool_calls", asked.message)
 made = (

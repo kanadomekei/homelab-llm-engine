@@ -1,5 +1,5 @@
 /data/
-.venv/
+.pixi/
 __pycache__/
 /.max-cache/
 /HANDOFF.md

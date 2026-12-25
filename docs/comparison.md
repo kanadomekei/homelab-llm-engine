@@ -114,7 +114,7 @@ llama.cpp を1としたときの時間（小さいほど速い。約1,500トー�
 - Strataが力を発揮するのは、もっと大きなモデルや、エキスパートの多くがVRAMに入らないときと見られる。そこは比べていない。
 
 ## 答えの正しさ
-llama.cpp に書かせた答えをそのまま入力し、1トークンごとに、次の言葉の予想を比べた（`tests/gguf_model.py`）。合格は、第1候補の一致95%超、確率（対数）のずれ0.1未満。
+llama.cpp に書かせた答えをそのまま入力し、1トークンごとに、次の言葉の予想を比べた（今は `pixi run test gpt-oss answers`）。合格は、第1候補の一致95%超、確率（対数）のずれ0.1未満。
 
 | | gpt-oss: 一致 / ずれ | Gemma 4: 一致 / ずれ | Qwen3.6: 一致 / ずれ |
 |---|---|---|---|
@@ -137,7 +137,7 @@ llama.cpp に書かせた答えをそのまま入力し、1トークンごとに
 書く長さが毎回違うので、この仕事では時間の差は見えない。
 
 ### Mojoの版で（2026-12-26）
-普段の実行をMojoに移した後（[mojo-only.md](mojo-only.md)）、同じ短い仕事と、長い仕事を1つの会話で続けて頼んだ。長い仕事は、(1) 仕様書を読んで小さな在庫管理のプログラムを作る、(2) 割引の機能とテストを足す、(3) 例を動かして確かめながら日本語の説明書を書く。(1)と(2)の後に、OpenCodeに見せていないテストで判定した。
+普段の実行をMojoに移した後（[mojo-only.md](log/mojo-only.md)）、同じ短い仕事と、長い仕事を1つの会話で続けて頼んだ。長い仕事は、(1) 仕様書を読んで小さな在庫管理のプログラムを作る、(2) 割引の機能とテストを足す、(3) 例を動かして確かめながら日本語の説明書を書く。(1)と(2)の後に、OpenCodeに見せていないテストで判定した。
 
 | | 短い仕事 | 長い仕事(1) | (2) | 説明書 |
 |---|---|---|---|---|
@@ -165,7 +165,7 @@ Gemma 4の誤りがエンジンのせいかを、llama.cpp で同じ仕事(1)を
 ## 機能と使い勝手
 | | 自作 | llama.cpp | Strata |
 |---|---|---|---|
-| 動くモデル | **4つ** | 100種類以上 | 数種類の新しいモデル |
+| 動くモデル | **3つ** | 100種類以上 | 数種類の新しいモデル |
 | GPU | NVIDIAだけ（試したのはRTX 4070） | NVIDIA、AMD、Apple、Intelなど | NVIDIA、AMD、Intel、Apple |
 | 置くエキスパートの数 | 空きVRAMから自動 | 自動（`--moe-cache-fit`） | 自動 |
 | 起動 | 26〜36秒 | **3〜18秒** | 31〜83秒 |
@@ -178,13 +178,13 @@ Gemma 4の誤りがエンジンのせいかを、llama.cpp で同じ仕事(1)を
 
 ## もう一度測るには
 ```bash
-SERVE=8090 ENGINE_API_KEY=好きな鍵 MODELS=フォルダ ./run.sh engine/server.py /models/gpt-oss-20b-MXFP4.gguf --vram 10880
+pixi run serve gpt-oss --vram 10880
 ```
 ```bash
-python3 benchmarks/servers.py http://127.0.0.1:8090/v1 好きな鍵 2
+pixi run bench http://127.0.0.1:8090/v1 none 2
 ```
 ```bash
-python3 benchmarks/servers_llama.py フォルダ/gpt-oss-20b-MXFP4.gguf 8080 2
+pixi run bench-llama gpt-oss 8080 2
 ```
 
 置き場の大きさは、gpt-ossが8,080、Gemma 4が7,400、Qwen3.6が7,300、Inkling-2-Miniが7,040。StrataのQwen3.6は、公式のコンテナを `-e FAMILY=qwen36 -e MODEL=UD-Q4_K_XL -e CONTEXT=32k -e VISION=off -e KV=int8` で、GGUFのフォルダを渡して起動する。Inkling-2-Miniは `-e FAMILY=inkling-2-mini -e MODEL=GSQ-RCO-IQ3_S -e CONTEXT=32k -e VISION=off -e DRAFTING=off -e STRATA_SET=vram-experts-gb=7.8` で起動し、同じ `servers.py` で測る。RAMの上限を小さくすると、RAMを固定できず遅くなる。

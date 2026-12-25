@@ -1,0 +1,358 @@
+"""Runs a prepared model: one conversation at a time. All experts stay in pinned RAM; `slots` of each layer live in VRAM."""
+
+from max.algorithm import sync_parallelize
+from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
+from std.memory import ArcPointer
+
+from conversations import Conversations, Here, There
+from max_c import *
+from model import Memory, Model, NUMBER, Tensor
+from system import *
+from weights import block, pack, packed_size, unpack
+
+comptime READERS = 4  # threads that read experts from the file
+# The layout of a layer's state, as in kernels/state.mojo
+comptime CLOCK = 512
+comptime OVERFLOW = CLOCK + 2
+comptime TOTAL_NEED = CLOCK + 3
+comptime TOTAL_MISS = CLOCK + 4
+comptime STATE_WIDTH = CLOCK + 8 + 4 * 256
+
+
+struct Lent(Copyable, Movable):
+    """An input that stays the same from step to step."""
+
+    var address: Int
+    var shape: List[Int]
+    var dtype: Int32
+    var on_host: Bool
+
+    def __init__(out self, address: Int, var shape: List[Int], dtype: Int32, on_host: Bool = False):
+        self.address = address
+        self.shape = shape^
+        self.dtype = dtype
+        self.on_host = on_host
+
+
+struct Counters(Copyable, Movable):
+    """What the expert cache has done so far, added up over the layers."""
+
+    var needed: Int  # experts asked for
+    var copied: Int  # of these, copied from RAM
+    var refused: Int  # calls that needed more experts than there are slots
+
+    def __init__(out self):
+        self.needed = 0
+        self.copied = 0
+        self.refused = 0
+
+
+struct Recorded(Movable):
+    """The step for a single token, recorded once. Its inputs and outputs are always at the same places in VRAM."""
+
+    var row: DeviceBuffer[DType.float32]
+    var ends: DeviceBuffer[DType.uint32]
+    var start: DeviceBuffer[DType.int64]
+    var inputs: Inputs
+    var given: List[Int]
+    var logits: Int
+    var token: Int
+
+    def __init__(out self, e: Engine) raises:
+        self.row = e.gpu.enqueue_create_buffer[DType.float32](e.about.dim)
+        self.ends = e.gpu.enqueue_create_buffer[DType.uint32](2)
+        self.start = e.gpu.enqueue_create_buffer[DType.int64](1)
+        var ends: List[UInt32] = [0, 1]
+        self.ends.enqueue_copy_from(Span(ends))
+        e.gpu.synchronize()
+        _ = ends^
+        self.inputs = Inputs(e.max)
+        self.inputs.lend(e.max, Int(self.row.unsafe_ptr()), [1, e.about.dim], F32)
+        self.inputs.lend(e.max, Int(self.ends.unsafe_ptr()), [2], U32)
+        self.inputs.lend(e.max, Int(self.start.unsafe_ptr()), [1], I64)
+        for x in e.staying:
+            self.inputs.lend(e.max, x.address, x.shape.copy(), x.dtype, x.on_host)
+        self.given = self.inputs.tensors(e.max)
+        var key: List[UInt64] = [1]
+        var count: List[Int] = [0]
+        ref m = e.max
+        var outs = m.lib.call["M_captureModelSync", Int](
+            m.ctx, e.graph, Int(key.unsafe_ptr()), 1, Int(self.given.unsafe_ptr()), len(self.given), Int(count.unsafe_ptr()), m.status
+        )
+        m.check("recording a step")
+        _ = key^
+        _ = count^
+        self.logits = data(m, peek[DType.int64](outs, 0).__int__())
+        self.token = data(m, peek[DType.int64](outs, 1).__int__())
+
+
+struct Engine(Movable):
+    var about: Model
+    var slots: Int
+    var length: Int  # tokens a conversation can have
+    var max: Max
+    var gpu: DeviceContext[]
+    var graph: Int
+    var weights: Mapped
+    var words: Room
+    var pools: List[Here]
+    var experts: List[There]
+    var state: DeviceBuffer[DType.int32]
+    var one: DeviceBuffer[DType.float32]
+    var staying: List[Lent]
+    var past: Conversations
+    var recorded: Optional[ArcPointer[Recorded]]
+    var rows: HostBuffer[DType.float32]  # on their way to VRAM
+    var start: HostBuffer[DType.int64]
+    var logits: HostBuffer[DType.float32]  # of the last token read, once `finish` has been called
+    var token: HostBuffer[DType.int64]  # the likeliest next one
+
+    def __init__(out self, var about: Model, length: Int, vram: Int = 0, keep: Int = -1, slots: Int = 0) raises:
+        """`vram`: the most bytes to use, 0 for what is free. `keep`: bytes of RAM for other conversations, -1 for what the PC can spare.
+        `slots`: experts of each layer in VRAM, 0 for as many as fit."""
+        about.set_length(length)
+        self.length = length
+        var fixed = about.memory_bytes() + about.chunk * about.working + about.weight_bytes
+        self.slots = slots
+        if not slots:
+            var each = about.layers * (about.expert_bytes(0) + about.expert_bytes(1))
+            self.slots = fit(fixed, each, about.experts, vram)
+        var t = seconds()
+        self.max = Max()
+        self.gpu = DeviceContext()
+        # MAX sizes its pinned pool from the first request: after a large one it grows far past what is asked for
+        self.start = self.gpu.enqueue_create_host_buffer[DType.int64](MIB // 8)
+        self.token = self.gpu.enqueue_create_host_buffer[DType.int64](1)
+        self.rows = self.gpu.enqueue_create_host_buffer[DType.float32](about.chunk * about.dim)
+        self.logits = self.gpu.enqueue_create_host_buffer[DType.float32](about.vocab)
+        self.weights = Mapped(about.folder + "/weights.bin")
+        var addresses = List[Int]()
+        for place in about.weight_places:
+            addresses.append(self.weights.address + place)
+        self.graph = self.max.open(about.folder + "/graph.mef", about.weight_names, addresses)
+        _ = addresses^
+        print(t"graph and weights ready in {tenths(seconds() - t)} s")
+
+        # What stays in VRAM: the conversation's memory, the cache's state and the slots
+        var memory = List[Here]()
+        self.staying = List[Lent]()
+        for m in about.memories:
+            memory.append(self.gpu.enqueue_create_buffer[DType.uint8](m.size()))
+            memory[len(memory) - 1].enqueue_fill(0)
+            self.staying.append(Lent(Int(memory[len(memory) - 1].unsafe_ptr()), m.shape.copy(), F32 if m.fixed() else BF16))
+        self.state = self.gpu.enqueue_create_buffer[DType.int32](about.layers * STATE_WIDTH)
+        self.state.enqueue_fill(0)
+        self.staying.append(Lent(Int(self.state.unsafe_ptr()), [about.layers, STATE_WIDTH], I32))
+        self.one = self.gpu.enqueue_create_buffer[DType.float32](1)
+        self.one.enqueue_fill(1)
+        self.staying.append(Lent(Int(self.one.unsafe_ptr()), [1, 1], F32))
+        self.pools = List[Here]()
+        self.experts = List[There]()
+        for _ in range(about.layers):
+            for part in range(2):
+                var n = about.expert_bytes(part)
+                self.pools.append(self.gpu.enqueue_create_buffer[DType.uint8](self.slots * n))
+                self.staying.append(Lent(Int(self.pools[len(self.pools) - 1].unsafe_ptr()), [self.slots, about.expert_shapes[part][0], about.expert_shapes[part][1]], U8))
+            for part in range(2):
+                var n = about.expert_bytes(part)
+                self.experts.append(self.gpu.enqueue_create_host_buffer[DType.uint8](about.experts * n))
+                self.staying.append(Lent(Int(self.experts[len(self.experts) - 1].unsafe_ptr()), [about.experts, about.expert_shapes[part][0], about.expert_shapes[part][1]], U8, on_host=True))
+        self.gpu.synchronize()
+        t = seconds()
+        read_experts(about, self.experts)
+        self.words = Room(about.words.rows * about.words.row_bytes())
+        if not File(about.path).read(self.words.address, about.words.rows * about.words.row_bytes(), about.words.place):
+            raise Error("cannot read the word table")
+        print(t"experts loaded in {tenths(seconds() - t)} s")
+        var room = keep if keep >= 0 else spare_ram()
+        self.past = Conversations(self.gpu, memory^, about.memories.copy(), about.near, about.window, room)
+        self.recorded = None
+        self.about = about^
+
+    # One step
+
+    def look_up(self, ids: Span[Int, _], first: Int):
+        """The words' rows of the table, on their way to VRAM. They are unpacked here, so the table need not be in VRAM."""
+        ref w = self.about.words
+        try:
+            for i in range(len(ids)):
+                unpack(w.kind, self.words.address + ids[i] * w.row_bytes(), w.row_blocks(), Int(self.rows.unsafe_ptr()) + (first + i) * self.about.dim * NUMBER, self.about.words_scale)
+        except:
+            pass
+
+    def step(mut self, ids: Span[Int, _], start: Int, logits: Bool = True) raises:
+        """Reads these tokens, the first of which is at position `start`. Then `token` and `logits` say what comes next.
+
+        MAX hands the GPU over a thousand pieces of work a token. For single tokens that is recorded once and then replayed in one go.
+        A replay repeats whatever the CPU decided, so all that changes (the token, the position, the cache's state) must be in VRAM.
+        """
+        if len(ids) == 0 or len(ids) > self.about.chunk or start + len(ids) > self.length:
+            raise Error("so many tokens cannot be read at position ", start)
+        for id in ids:
+            if not 0 <= id < self.about.vocab:
+                raise Error("there is no token ", id)
+        var follows = start <= len(self.past.held)  # else there is a gap, and what comes after it cannot be reused
+        self.past.overwrite(start, start + len(ids))
+        self.look_up(ids, 0)
+        self.start[0] = Int64(start)
+        if len(ids) > 1:
+            self.many(len(ids), logits)
+        else:
+            self.single(logits)
+        if follows:
+            self.past.held.extend(ids)
+
+    def many(mut self, n: Int, logits: Bool) raises:
+        ref m = self.max
+        self.gpu.synchronize()
+        var ends: List[UInt32] = [0, UInt32(n)]
+        var inputs = Inputs(m)
+        inputs.lend(m, Int(self.rows.unsafe_ptr()), [n, self.about.dim], F32)
+        inputs.lend(m, Int(ends.unsafe_ptr()), [2], U32)
+        inputs.lend(m, Int(self.start.unsafe_ptr()), [1], I64)
+        for x in self.staying:
+            inputs.lend(m, x.address, x.shape.copy(), x.dtype, x.on_host)
+        var out = m.lib.call["M_executeModelSync", Int](m.ctx, self.graph, inputs.map, m.status)
+        _ = ends^
+        m.check("reading")
+        var a = tensor(m, out, "output0")
+        var b = tensor(m, out, "output1")
+        self.fetch(data(m, a), data(m, b), logits)
+        for t in [a, b]:
+            m.lib.call["M_freeTensor"](t)
+        m.lib.call["M_freeAsyncTensorMap"](out)
+        inputs.free(m)
+
+    def single(mut self, logits: Bool) raises:
+        if not self.recorded:
+            self.recorded = ArcPointer(Recorded(self))
+        var r = self.recorded.value()
+        r[].row.enqueue_copy_from(self.rows.create_sub_buffer[DType.float32](0, self.about.dim))
+        r[].start.enqueue_copy_from(self.start.create_sub_buffer[DType.int64](0, 1))
+        self.gpu.synchronize()
+        ref m = self.max
+        var key: List[UInt64] = [1]
+        m.lib.call["M_replayModelSync"](m.ctx, self.graph, Int(key.unsafe_ptr()), 1, Int(r[].given.unsafe_ptr()), len(r[].given), m.status)
+        _ = key^
+        m.check("writing")
+        self.fetch(r[].logits, r[].token, logits)
+
+    def fetch(self, logits: Int, token: Int, both: Bool) raises:
+        """Waits for the GPU, and brings back what a step has made."""
+        self.max.wait()
+        var a = DeviceBuffer[DType.float32](self.gpu, Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=logits), self.about.vocab, owning=False)
+        var b = DeviceBuffer[DType.int64](self.gpu, Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=token), 1, owning=False)
+        if both:
+            self.logits.enqueue_copy_from(a)
+        self.token.enqueue_copy_from(b)
+        self.gpu.synchronize()
+
+    def likeliest(self) -> Int:
+        return Int(self.token[0])
+
+    # Many
+
+    def forget(mut self) raises:
+        """Begins anew, as if nothing had been read."""
+        self.past.forget()
+
+    def warm_up(mut self) raises:
+        """Reads something of every size once: the largest first, so that MAX has its room before it records a single token."""
+        var nothing = List[Int](length=min(self.about.chunk, self.length), fill=0)
+        self.step(nothing, 0)
+        self.step(Span(nothing)[:1], 0)
+        self.forget()
+
+    def counters(self) raises -> Counters:
+        var here = self.gpu.enqueue_create_host_buffer[DType.int32](self.about.layers * STATE_WIDTH)
+        here.enqueue_copy_from(self.state)
+        self.gpu.synchronize()
+        var out = Counters()
+        for l in range(self.about.layers):
+            out.needed += Int(here[l * STATE_WIDTH + TOTAL_NEED])
+            out.copied += Int(here[l * STATE_WIDTH + TOTAL_MISS])
+            out.refused += Int(here[l * STATE_WIDTH + OVERFLOW])
+        return out^
+
+
+struct Reading(Movable):
+    """Reads what is new in a conversation, piece by piece, so that others can do something between."""
+
+    var ids: List[Int]
+    var reused: Int  # tokens at the beginning that were still in memory
+    var at: Int  # the next one to read
+    var pieces: Int
+
+    def __init__(out self, mut e: Engine, var ids: List[Int]) raises:
+        if len(ids) == 0 or len(ids) > e.length:
+            raise Error("a conversation of ", len(ids), " tokens cannot be read")
+        self.reused = e.past.recall(ids)
+        self.at = self.reused
+        self.pieces = 0
+        self.ids = ids^
+
+    def next(mut self, mut e: Engine) raises -> Bool:
+        """Reads up to a chunk; whether that was the last one."""
+        var n = len(self.ids)
+        var stop = max(n - e.past.tail, self.reused)  # the last few apart, if the next question may go back to where they begin
+        var end = min(self.at + e.about.chunk, n)
+        if self.at < stop:
+            end = min(end, stop)
+        if self.at < e.past.shared:
+            end = min(end, e.past.shared)
+        if self.at > self.reused and (self.pieces % e.past.sparse == 0 or self.at == stop):
+            e.past.wish(self.at)
+        e.step(Span(self.ids)[self.at : end], self.at)
+        self.at = end
+        self.pieces += 1
+        if end == n:
+            e.past.wish(stop)
+        if end == e.past.shared:
+            e.past.wish(end)
+        return end == n
+
+
+def tenths(x: Float64) -> Float64:
+    return Float64(Int(x * 10 + 0.5)) / 10
+
+
+def read_experts(about: Model, experts: List[There]) raises:
+    """All experts from the model's file, in the form that the GPU operations read."""
+    var file = File(about.path, direct=True)
+    var bad = List[Int](length=READERS, fill=0)
+    var bad_at = Int(bad.unsafe_ptr())
+    var jobs = about.layers * 2 * about.experts
+
+    def read_some(worker: Int) {imm}:
+        try:
+            var largest = 0
+            for files in about.expert_files[0]:
+                for t in files:
+                    largest = max(largest, t.rows // about.experts * t.row_bytes())
+            var room = Room(largest)
+            for job in range(worker, jobs, READERS):  # neighbours are read at the same time
+                var e = job % about.experts
+                var part = job // about.experts % 2
+                var l = job // about.experts // 2
+                ref files = about.expert_files[l][part]
+                var all = 0
+                for t in files:
+                    all += t.rows // about.experts * t.row_blocks()
+                var first = 0
+                for t in files:
+                    var blocks = t.rows // about.experts * t.row_blocks()
+                    var n = blocks * block(t.kind)[1]
+                    var raw = file.read_near(room.address, n, t.place + e * n)
+                    if not raw or not pack(t.kind, raw, blocks, Int(experts[2 * l + part].unsafe_ptr()) + e * about.expert_bytes(part), first, all):
+                        Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bad_at)[unsafe_offset=worker] = 1
+                        return
+                    first += blocks
+            _ = room^
+        except:
+            Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bad_at)[unsafe_offset=worker] = 1
+
+    sync_parallelize(read_some, READERS)
+    for b in bad:
+        if b:
+            raise Error("cannot read the experts from ", about.path)
+    _ = file^

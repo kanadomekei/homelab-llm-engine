@@ -1,6 +1,6 @@
 """Times any server with OpenAI's API as its user sees it: seconds to the first word, and milliseconds a token after it.
 
-Usage, outside the containers: python3 benchmarks/servers.py URL [KEY] [ROUNDS] [OUT.json]      e.g. http://127.0.0.1:8090/v1
+Usage: pixi run bench [URL] [KEY] [ROUNDS] [OUT.json]        without a URL, our own server: http://127.0.0.1:8090/v1
 
 Every server gets the same texts in the same order: this repository's documents and code as they were in one commit. The time at the
 beginning is new in every round, so nothing can be reused, except where a conversation goes on: not even by a server that keeps what
@@ -22,7 +22,8 @@ LENGTHS = 300, 2500, 9000, 22000, 45000, 70000  # characters
 ANSWER = 200  # tokens
 ASK = "\n\nここまでの文書の内容を、日本語で詳しく説明してください。"
 
-url, key = sys.argv[1].rstrip("/"), sys.argv[2] if len(sys.argv) > 2 else "none"
+url = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8090/v1").rstrip("/")
+key = sys.argv[2] if len(sys.argv) > 2 else "none"
 rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 3
 started = time.time_ns()
 text = "\n".join(subprocess.check_output(["git", "show", f"{COMMIT}:{f}"], text=True) for f in FILES)

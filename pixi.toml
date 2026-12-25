@@ -1,0 +1,50 @@
+# The whole development environment: `pixi install` fetches Mojo, MAX and Python in the versions that pixi.lock names.
+[workspace]
+name = "homelab-llm-engine"
+channels = ["https://conda.modular.com/max", "conda-forge"]
+platforms = [{ name = "home", subdir = "linux-64", cuda = "13" }]
+requires-pixi = ">=0.87"
+
+# For daily use: compiling and running the engine
+[dependencies]
+mojo = "==1.3.0"
+libcublas = "13.4.*"
+# For preparing a model, once: "serve" brings what MAX's library of models needs
+max = { version = "==26.8.0", extras = ["serve"] }
+python = "3.12.*"
+numpy = "2.5.*"
+jinja2 = "3.1.*"
+# For the tests
+tokenizers = "0.22.*"
+jsonschema = "*"
+openai = "*"
+ruff = "*"
+
+[activation.env]
+PYTHONPATH = "$PIXI_PROJECT_ROOT"
+PYTHONSAFEPATH = "1"  # a script's own folder is not searched, so none of our files stands in for a library
+PYTHONDONTWRITEBYTECODE = "1"
+MODULAR_MAX_CACHE_DIR = "$PIXI_PROJECT_ROOT/data/cache"
+MAX_SERVE_DISABLE_TELEMETRY = "1"
+OTEL_SDK_DISABLED = "true"
+
+# For daily use. MODEL is a part of a model's name, such as gpt-oss
+[tasks]
+chat = { cmd = "scripts/llm.sh chat", description = "A chat in the terminal: MODEL [settings]" }
+serve = { cmd = "scripts/llm.sh serve", description = "Answers programs made for OpenAI's API: MODEL [settings]" }
+say = { cmd = "scripts/llm.sh say", description = "Answers once and shows the speed: MODEL TEXT" }
+prepare = { cmd = "scripts/llm.sh prepare", description = "Prepares a model again, after a change in models/ or kernels/: MODEL" }
+models = { cmd = "scripts/model.sh list", description = "Shows the models: [the folder they are in, only the first time]" }
+
+# For development
+test = { cmd = "tests/run.sh", description = "Checks the engine: MODEL [picking forms text answers reuse numbers]" }
+test-server = { cmd = "python tests/server.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY]" }
+test-memory = { cmd = "python tests/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }
+test-alone = { cmd = "tests/without_python.sh", description = "Whether the engine runs in plain Ubuntu, without Python: MODEL" }
+reference = { cmd = "python tests/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL" }
+bench = { cmd = "python benchmarks/servers.py", description = "Times a running server: [URL] [KEY] [ROUNDS]" }
+bench-llama = { cmd = "python benchmarks/servers_llama.py", description = "The same for llama.cpp: MODEL CACHE_MIB [ROUNDS]" }
+lint = { cmd = "ruff check . && ruff format --check .", description = "Looks for mistakes in the Python code" }
+format = { cmd = "ruff check --fix . && ruff format .", description = "Mends what lint finds" }
+sizes = { cmd = "du -shc data/* .pixi", description = "What takes how much room on the disk" }
+clean = { cmd = "rm -rf data/tests data/cache data/bin", description = "Deletes what is made again by itself; models and test cases stay" }

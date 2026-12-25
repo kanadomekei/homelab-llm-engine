@@ -1,99 +1,81 @@
-"""Runs the original transformers OLMoE layers one at a time, in float32 and bfloat16, and saves the results.
+"""Records llama.cpp's answers, with the 20 likeliest tokens at every step, for test_answers.mojo and test_reuse.mojo.
 
-The float32 run is the reference; the bfloat16 run shows how much error 16-bit rounding alone causes.
-Usage: make_reference.py MODEL TRACES OUT
+Usage: pixi run reference MODEL        writes data/cases/MODEL/answers.json (tests/prompts.json, 128 tokens each) and answers_long.json
+(five prompts of 800 to 3,000 tokens, cut from old versions of this repository's own files, 64 tokens each).
+
+It runs llama.cpp in a container for a few minutes, with about 7 GB of VRAM (Gemma 4). The K/V cache is not rounded.
+LLAMA_CONTAINER: the command to use instead of docker.
 """
 
 import json
+import subprocess
 import sys
-import time
 from pathlib import Path
 
-import numpy as np
-import torch
-from safetensors import safe_open
-from transformers import AutoConfig, AutoTokenizer
-from transformers.masking_utils import create_causal_mask
-from transformers.models.olmoe.modeling_olmoe import OlmoeDecoderLayer, OlmoeRMSNorm, OlmoeRotaryEmbedding
+from benchmarks.llama_server import LlamaServer, find_model, limits, room_for
 
-model, traces, out = map(Path, sys.argv[1:4])
-out.mkdir(parents=True, exist_ok=True)
-torch.set_num_threads(6)
-torch.set_grad_enabled(False)
-cfg = AutoConfig.from_pretrained(model)
-cfg._attn_implementation = "eager"
-tok = AutoTokenizer.from_pretrained(model)
-index = json.loads((model / "model.safetensors.index.json").read_text())["weight_map"]
-files = {f: safe_open(model / f, "pt") for f in set(index.values())}
-get = lambda name: files[index[name]].get_tensor(name)
+ROOT = Path(__file__).resolve().parents[1]
 
-seqs, prompts = [], []
-for p in json.loads((Path(__file__).parent / "prompts.json").read_text()):
-    ids = tok.apply_chat_template(
-        [{"role": "user", "content": p["text"]}], add_generation_prompt=True, return_dict=True
-    )["input_ids"]
-    prompts.append((p["id"], len(ids)))
-    seqs.append(ids + tok((traces / f"{p['id']}.txt").read_text(), add_special_tokens=False)["input_ids"])
+ARGS = "-ngl all -cmoe --moe-cache-mib 3713 -lm none -b 2048 -ub 2048 --ctx-size 4096 --parallel 1 --jinja --no-webui"
 
 
-def layer_weights(i):
-    pre = f"model.layers.{i}."
-    w = {}
-    for name in index:
-        if name.startswith(pre) and ".experts." not in name:
-            w[name[len(pre) :]] = get(name)
-    e = lambda part: [get(f"{pre}mlp.experts.{j}.{part}_proj.weight") for j in range(cfg.num_experts)]
-    w["mlp.experts.gate_up_proj"] = torch.stack([torch.cat(p) for p in zip(e("gate"), e("up"))])
-    w["mlp.experts.down_proj"] = torch.stack(e("down"))
-    return w
+def old_version(name, commit="7886649"):
+    command = ["git", "-C", str(ROOT), "show", f"{commit}:{name}"]
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout
 
 
-embed, head, norm_w = get("model.embed_tokens.weight"), get("lm_head.weight"), get("model.norm.weight")
-rope = OlmoeRotaryEmbedding(cfg)
-types = {"f32": torch.float32, "bf16": torch.bfloat16}
-h = {k: [embed.to(d)[torch.tensor(s)][None] for s in seqs] for k, d in types.items()}
-save = {"ids": np.concatenate(seqs), "lengths": np.array([len(s) for s in seqs])}
-flat = lambda xs: torch.cat([x[0] for x in xs]).float().numpy()
-save["f32_h0"] = flat(h["f32"])
-experts = {k: [] for k in types}
-t = time.time()
-for i in range(cfg.num_hidden_layers):
-    w = layer_weights(i)
-    for k, d in types.items():
-        with torch.device("meta"):
-            layer = OlmoeDecoderLayer(cfg, i)
-        layer.load_state_dict({n: v.to(d) for n, v in w.items()}, strict=True, assign=True)
-        got = []
-        layer.mlp.gate.register_forward_hook(lambda m, a, o: got.append(o[2].numpy()))
-        for n, x in enumerate(h[k]):
-            pos = torch.arange(x.shape[1])[None]
-            mask = create_causal_mask(
-                config=cfg, inputs_embeds=x, attention_mask=None, cache=None, position_ids=pos
-            )
-            h[k][n] = layer(x, attention_mask=mask, position_ids=pos, position_embeddings=rope(x, pos))
-        experts[k].append(np.concatenate(got))
-        save[f"{k}_h{i + 1}"] = flat(h[k])
-    print(f"layer {i}: {time.time() - t:.0f}s", flush=True)
-for k, d in types.items():
-    norm = OlmoeRMSNorm(cfg.hidden_size, cfg.rms_norm_eps)
-    norm.weight = torch.nn.Parameter(norm_w.to(d))
-    save[f"{k}_logits"] = (
-        torch.cat([torch.nn.functional.linear(norm(x), head.to(d))[0] for x in h[k]]).float().numpy()
+def as_chat(server, question):
+    """The text the model sees for a question, and its tokens."""
+    text = server.ask("/apply-template", {"messages": [{"role": "user", "content": question}]})["prompt"]
+    ids = server.ask("/tokenize", {"content": text, "add_special": True, "parse_special": True})["tokens"]
+    return text, ids
+
+
+def long_prompts(server):
+    notes, code = old_version("NOTES.md"), old_version("stage1/kernels/expert_cache.mojo")
+    ja, en = "次の文書の大事な点を3つにまとめてください。\n\n", "Explain what this code does.\n\n"
+    texts = (
+        ("ja_900", ja, notes, 900),
+        ("code_900", en, code, 900),
+        ("ja_notes_1500", ja, notes, 1500),
+        ("code_1500", en, code, 1500),
+        ("ja_notes_3000", ja, notes[9000:] + notes, 3000),
     )
-    save[f"{k}_experts"] = np.stack(experts[k], 1).astype(np.int32)
-for k, v in save.items():
-    np.save(out / f"{k}.npy", v)
+    yield from cut(server, texts)
 
-# Cross-check with make_traces.py, which loaded the model the normal way (from_pretrained).
-at = 0
-same = []
-for (name, n), s in zip(prompts, seqs):
-    rec = np.load(traces / f"{name}.npz")["experts"][:n]
-    mine = save["bf16_experts"][at : at + n]
-    at += len(s)
-    same.append(np.mean([len(set(a) & set(b)) / 8 for a, b in zip(rec.reshape(-1, 8), mine.reshape(-1, 8))]))
-rel = np.linalg.norm(save["bf16_logits"] - save["f32_logits"]) / np.linalg.norm(save["f32_logits"])
-print(f"{len(save['ids'])} tokens; prompt experts shared with make_traces.py: {np.mean(same):.2%}")
-print(
-    f"bf16 vs f32: logit error {rel:.2%}, same top token {(save['bf16_logits'].argmax(1) == save['f32_logits'].argmax(1)).mean():.2%}"
-)
+
+def cut(server, texts):
+    """Prompts of at most so many tokens."""
+    for name, question, text, most in texts:
+        while (have := len(as_chat(server, question + text)[1])) > most:
+            text = text[: int(len(text) * most / have * 0.995)]
+        yield {"id": name, "text": question + text}
+
+
+def record(server, name, question, new):
+    text, ids = as_chat(server, question)
+    r = server.complete(ids, new, n_probs=20)
+    steps = r["completion_probabilities"]
+    speed = r["timings"]["predicted_per_token_ms"]
+    print(
+        f"{name:12s} {len(ids):4d} + {len(steps)} tokens, {speed:.1f} ms a token: {r['content'][:70]!r}",
+        flush=True,
+    )
+    top = [[[t["id"], t["logprob"]] for t in s["top_logprobs"]] for s in steps]
+    return {"id": name, "text": text, "prompt": ids, "ids": [s["id"] for s in steps], "top": top}
+
+
+def main():
+    gguf = find_model(sys.argv[1])
+    out = ROOT / "data/cases" / gguf.stem
+    out.mkdir(parents=True, exist_ok=True)
+    with LlamaServer(
+        gguf, ARGS.split(), limits(6, room_for(gguf)), name="llama-reference", port=18098
+    ) as server:
+        short = json.loads((ROOT / "tests/prompts.json").read_text())
+        for name, prompts, new in ("answers", short, 128), ("answers_long", long_prompts(server), 64):
+            rows = [record(server, p["id"], p["text"], new) for p in prompts]
+            (out / f"{name}.json").write_text(json.dumps(rows))
+
+
+main()
