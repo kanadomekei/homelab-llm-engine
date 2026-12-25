@@ -80,6 +80,48 @@ struct File(Movable):
         return room + skip
 
 
+struct Writer(Movable):
+    """Creates or overwrites a file sequentially."""
+
+    var fd: Int32
+    var at: Int
+
+    def __init__(out self, path: String) raises:
+        var z = zero(path)
+        self.fd = external_call["open64", Int32](Int(z.unsafe_ptr()), Int32(0x241), Int32(0o644))  # O_WRONLY | O_CREAT | O_TRUNC
+        self.at = 0
+        _ = z^
+        if self.fd < 0:
+            raise Error("cannot write ", path)
+
+    def __deinit__(deinit self):
+        _ = external_call["close", Int32](self.fd)
+
+    def write(mut self, source: Int, n: Int) -> Bool:
+        var sent = 0
+        while sent < n:
+            var more = external_call["pwrite64", Int](self.fd, source + sent, n - sent, self.at)
+            if more <= 0:
+                return False
+            sent += more
+            self.at += more
+        return True
+
+
+def make_dir(path: String):
+    var z = zero(path)
+    _ = external_call["mkdirat", Int32](Int32(-100), Int(z.unsafe_ptr()), UInt32(0o755))  # AT_FDCWD
+    _ = z^
+
+
+def rename_file(src: String, dst: String):
+    var a = zero(src)
+    var b = zero(dst)
+    _ = external_call["rename", Int32](Int(a.unsafe_ptr()), Int(b.unsafe_ptr()))
+    _ = a^
+    _ = b^
+
+
 def read_text(path: String) raises -> String:
     with open(path, "r") as f:
         return f.read()

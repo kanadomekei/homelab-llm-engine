@@ -184,7 +184,8 @@ struct Engine(Movable):
             self.pairs_room = Room(0)
         print(t"experts loaded in {tenths(seconds() - t)} s")
         var room = keep if keep >= 0 else spare_ram()
-        self.past = Conversations(self.gpu, memory^, about.memories.copy(), about.near, about.window, room)
+        var disk_dir = about.folder + "/kv" if keep != 0 else ""
+        self.past = Conversations(self.gpu, memory^, about.memories.copy(), about.near, about.window, room, disk_dir^)
         self.recorded = [None, None, None, None]
         self.about = about^
 
@@ -381,6 +382,8 @@ struct Reading(Movable):
         self.pieces += 1
         if end == n:
             e.past.wish(stop)
+            if n - self.reused >= 512:
+                e.past.save_disk()
         if end == e.past.shared:
             e.past.wish(end)
         return end == n

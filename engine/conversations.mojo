@@ -18,12 +18,16 @@ from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.collections import Set
 
 from model import Memory
+from system import File, Writer, make_dir, rename_file
 
 comptime Here = DeviceBuffer[DType.uint8]
 comptime There = HostBuffer[DType.uint8]
 comptime SLACK = 32  # the next question may write the last one's end differently, so a return point reaches back a little further
 comptime TAIL = 4  # tokens that start an answer and may be missing or different later, for layers with linear attention
 comptime LEAST = 256  # a conversation that would lose fewer tokens than this is not worth a move
+comptime DISK_MAGIC = Int64(0x4B56434143484531)  # "KVCACHE1"
+comptime DISK_MIN = 512  # prefixes shorter than this are faster to recompute than to save/load
+comptime DISK_SLOTS = 4  # rotating prefix files on SSD per model
 
 
 def common(a: List[Int], b: List[Int]) -> Int:
@@ -110,8 +114,10 @@ struct Conversations(Movable):
     var points: List[Point]  # this conversation's return points
     var kept: List[Kept]  # the other conversations, the last used at the end
     var numbers: Int  # return points so far
+    var disk_dir: String  # SSD prefix cache folder, "" when disabled
+    var disk_next: Int  # next rotating slot on SSD
 
-    def __init__(out self, gpu: DeviceContext[], var memory: List[Here], var about: List[Memory], near: List[Bool], window: Int, limit: Int):
+    def __init__(out self, gpu: DeviceContext[], var memory: List[Here], var about: List[Memory], near: List[Bool], window: Int, limit: Int, var disk_dir: String = ""):
         self.gpu = gpu
         self.held = List[Int]()
         self.memory = memory^
@@ -141,6 +147,139 @@ struct Conversations(Movable):
         self.points = List[Point]()
         self.kept = List[Kept]()
         self.numbers = 0
+        self.disk_dir = disk_dir^
+        self.disk_next = 0
+        if self.disk_dir:
+            make_dir(self.disk_dir)
+
+    def fingerprint(self) -> Int64:
+        """Identifies this model's memory layout (layer count, window, FP8/BF16 width) so stale disk caches are ignored."""
+        var h = UInt64(len(self.about)) * 1315423911 ^ UInt64(self.window) * 2654435761 ^ UInt64(Int(self.fixed))
+        for m in self.about:
+            h = (h * 1099511628211) ^ UInt64(m.size() if m.fixed() else m.row())
+        return Int64(h)
+
+    def save_disk(mut self) raises:
+        """Persists the current conversation's KV state to SSD so restarts or model switches skip prefill."""
+        if not self.disk_dir or len(self.held) < DISK_MIN:
+            return
+        var n = len(self.held)
+        var first = 0 if self.fixed or not len(self.near) else max(n - self.window - SLACK, self.oldest, 0)
+        var slot = self.disk_next % DISK_SLOTS
+        self.disk_next += 1
+        var path = self.disk_dir + "/slot_" + String(slot) + ".kv"
+        var tmp = path + ".tmp"
+        var w = Writer(tmp)
+        var header: List[Int64] = [DISK_MAGIC, self.fingerprint(), Int64(n), Int64(first), Int64(len(self.near))]
+        if not w.write(Int(header.unsafe_ptr()), len(header) * 8):
+            return
+        var toks = List[Int64](capacity=n)
+        for t in self.held:
+            toks.append(Int64(t))
+        if not w.write(Int(toks.unsafe_ptr()), n * 8):
+            return
+        var max_bytes = 0
+        for l in self.far:
+            max_bytes = max(max_bytes, 2 * n * self.about[l].row())
+        for l in self.near:
+            max_bytes = max(max_bytes, self.about[l].size() if self.about[l].fixed() else 2 * (n - first) * self.about[l].row())
+        if max_bytes == 0:
+            return
+        var buf = self.gpu.enqueue_create_host_buffer[DType.uint8](max_bytes)
+        for l in self.far:
+            var bytes = 2 * n * self.about[l].row()
+            self.copy(l, 0, n, buf.create_sub_buffer[DType.uint8](0, bytes))
+            self.gpu.synchronize()
+            if not w.write(Int(buf.unsafe_ptr()), bytes):
+                return
+        for l in self.near:
+            var bytes = self.about[l].size() if self.about[l].fixed() else 2 * (n - first) * self.about[l].row()
+            self.copy(l, first, n, buf.create_sub_buffer[DType.uint8](0, bytes))
+            self.gpu.synchronize()
+            if not w.write(Int(buf.unsafe_ptr()), bytes):
+                return
+        _ = w^
+        _ = header^
+        _ = toks^
+        rename_file(tmp, path)
+
+    def try_load_disk(mut self, ids: List[Int], best_so_far: Int) raises -> Int:
+        """Checks SSD prefix cache slots for a longer match than `best_so_far`, loading it into VRAM if found."""
+        if not self.disk_dir or len(ids) < DISK_MIN or best_so_far >= len(ids) - LEAST:
+            return -1
+        var fp = self.fingerprint()
+        var best_slot = -1
+        var best_at = best_so_far
+        var best_n = 0
+        var best_first = 0
+        var best_toks = List[Int]()
+        var most = len(ids) - 1
+        for slot in range(DISK_SLOTS):
+            var path = self.disk_dir + "/slot_" + String(slot) + ".kv"
+            try:
+                var f = File(path)
+                var header = List[Int64](length=5, fill=0)
+                if not f.read(Int(header.unsafe_ptr()), 40, 0):
+                    continue
+                if header[0] != DISK_MAGIC or header[1] != fp or Int(header[4]) != len(self.near):
+                    continue
+                var saved_n = Int(header[2])
+                var first = Int(header[3])
+                if saved_n < DISK_MIN or saved_n > most:
+                    if self.fixed:
+                        continue
+                var raw_toks = List[Int64](length=saved_n, fill=0)
+                if not f.read(Int(raw_toks.unsafe_ptr()), saved_n * 8, 40):
+                    continue
+                var toks = List[Int](capacity=saved_n)
+                for i in range(saved_n):
+                    toks.append(Int(raw_toks[i]))
+                var same = min(common(toks, ids), most)
+                if self.fixed and same != saved_n:
+                    continue
+                if not self.fixed and len(self.near) > 0 and first > 0 and same < first + self.window:
+                    continue
+                if same > best_at and same >= DISK_MIN:
+                    best_at = same
+                    best_slot = slot
+                    best_n = saved_n
+                    best_first = first
+                    best_toks = toks^
+            except:
+                continue
+        if best_slot < 0:
+            return -1
+        var path = self.disk_dir + "/slot_" + String(best_slot) + ".kv"
+        var f = File(path)
+        var offset = 40 + best_n * 8
+        var max_bytes = 0
+        for l in self.far:
+            max_bytes = max(max_bytes, 2 * best_n * self.about[l].row())
+        for l in self.near:
+            max_bytes = max(max_bytes, self.about[l].size() if self.about[l].fixed() else 2 * (best_n - best_first) * self.about[l].row())
+        var buf = self.gpu.enqueue_create_host_buffer[DType.uint8](max_bytes)
+        for l in self.far:
+            var bytes = 2 * best_n * self.about[l].row()
+            if not f.read(Int(buf.unsafe_ptr()), bytes, offset):
+                return -1
+            offset += bytes
+            self.copy(l, 0, best_at, buf.create_sub_buffer[DType.uint8](0, bytes), back=True)
+            self.gpu.synchronize()
+        var first = 0 if self.fixed or not len(self.near) else max(best_at - self.window, 0)
+        for l in self.near:
+            var bytes = self.about[l].size() if self.about[l].fixed() else 2 * (best_n - best_first) * self.about[l].row()
+            if not f.read(Int(buf.unsafe_ptr()), bytes, offset):
+                return -1
+            offset += bytes
+            self.copy(l, first, best_at, buf.create_sub_buffer[DType.uint8](0, bytes), first - best_first, back=True)
+            self.gpu.synchronize()
+        self.held = List[Int](best_toks[:best_at])
+        self.points.clear()
+        self.wishes.clear()
+        self.oldest = first
+        self.shared = 0
+        self.asked = len(ids)
+        return best_at
 
     # Between VRAM and RAM
 
@@ -252,6 +391,9 @@ struct Conversations(Movable):
         """Brings back what is known of `ids`, and returns how many tokens that is. The next step must start there."""
         var found = self.find(ids)
         var at = found.tokens
+        var from_disk = self.try_load_disk(ids, at)
+        if from_disk >= 0:
+            return from_disk
         var same = common(self.held, ids)
         var known = same
         for k in self.kept:
