@@ -14,7 +14,8 @@ try:
 except ImportError:
     pass
 
-from engine.models import open_model
+from engine.models import open_model, settings
+from engine.sampling import sampler
 
 HELP = "/new 新しい会話   /bye 終わる   /help この説明   答えの途中で Ctrl+C を押すと止まる"
 
@@ -56,21 +57,20 @@ def fit(e, tok, messages):
     return ids
 
 
-def answer(e, tok, ids):
+def answer(e, tok, ids, choose):
     """Writes the answer to the screen as it comes, and returns its text."""
     start, reused, tokens, shown = time.perf_counter(), e.in_memory(ids), [], ""
+    reader = tok.reader(ids)
     with Stop() as stop:
-        for token in e.stream(ids, e.max_len, tok.ends):
+        for token in e.stream(ids, e.max_len, tok.ends, choose):
             if not tokens:
                 first = time.perf_counter()
             tokens.append(token)
-            text = tok.answer([t for t in tokens if t not in tok.ends])
-            if not text and len(tokens) == 8:
+            text = "".join(text for kind, text in reader.add(token) if kind == "answer")
+            say(text, end="")
+            shown += text
+            if not shown and len(tokens) == 8:
                 say(faint("（考え中）"))
-            # a character can take several tokens; until the last one comes it ends in this sign
-            if len(text) > len(shown) and not text.endswith("\ufffd"):
-                say(text[len(shown) :], end="")
-                shown = text
             if stop.asked:
                 break
     ms = (time.perf_counter() - first) * 1e3 / max(len(tokens) - 1, 1)
@@ -85,8 +85,9 @@ def answer(e, tok, ids):
     return shown
 
 
-def main(model, bits=None):
-    e, tok = open_model(model, bits and int(bits), say, chat=True)
+def main(model, bits, length, vram, keep, temperature):
+    e, tok = open_model(model, bits, say, chat=(length, vram, keep))
+    choose = sampler(**tok.usual | ({} if temperature is None else {"temperature": temperature}))
     say(HELP)
     messages = []
     while True:
@@ -113,7 +114,7 @@ def main(model, bits=None):
                 messages.pop()
                 continue
             say("AI: ", end="")
-            reply = answer(e, tok, ids)
+            reply = answer(e, tok, ids, choose)
             if reply:
                 messages.append({"role": "assistant", "content": reply})
             else:  # it was still thinking
@@ -122,4 +123,10 @@ def main(model, bits=None):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    say_how = settings("A chat in the terminal.")
+    say_how.add_argument(
+        "--temperature",
+        type=float,
+        help="0: always the likeliest word; without it, as the model's makers say",
+    )
+    main(**vars(say_how.parse_args()))

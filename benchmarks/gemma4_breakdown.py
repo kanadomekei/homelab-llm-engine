@@ -80,13 +80,13 @@ def random_inputs():
 def variant(parts):
     """The model with only the first `parts` of PARTS. Follows support.gemma4_by_hand.layer."""
 
-    def layer(x, w, kv, start, pos, l, state, pools, hosts, one, c):
+    def layer(x, w, kv, start, l, state, pools, hosts, one, c):
         norm = lambda t, name: rms_norm(t.cast(F32), w[name], c.eps)
         if parts > 1:
-            x = x + norm(attention(norm(x, "attn_norm").cast(BF), w, kv, start, pos, c, l), "attn_post")
+            x = x + norm(attention(norm(x, "attn_norm").cast(BF), w, kv, start, c, l), "attn_post")
         if parts < 3:
             return x
-        y = norm(dense(norm(x, "ffn_norm").cast(BF), w, c), "ffn_post")
+        y = norm(dense(norm(x, "ffn_norm").cast(BF), w), "ffn_post")
         if parts > 3:
             weight, index = route(x, w, c)
         if parts == 4:

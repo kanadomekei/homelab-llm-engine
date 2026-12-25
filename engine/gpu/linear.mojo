@@ -7,12 +7,12 @@ from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from .product import MOE_THREADS, MOE_TILE, SHARED_ROWS, SILU, _gemv_block, _gemv_whole, _round, _rounded
+from .product import MOE_THREADS, MOE_TILE, SHARED_ROWS, _gemv_block, _round
+from .numbers import SILU, _rounded
+from .tiles import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 
-comptime LINEAR_ROWS = 8  # tokens per block
 
-
-@__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
+@__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS if ROWS == 1 else TILE_THREADS)))
 @__name(t"expert_cache_linear_{ROWS}")
 def _linear_kernel[
     dtype: DType, W: DType, ROWS: Int
@@ -26,18 +26,16 @@ def _linear_kernel[
     n: Int32,
     k: Int32,
 ):
-    var unused = unsafe_stack_allocation[1, Float32, address_space=.shared]()
-    var ready = unused.unsafe_origin_cast[MutUntrackedOrigin]()
-    var tiles = Int(n) // MOE_TILE
-    var tile = Int(block_idx.x) % tiles
-    var start = Int(block_idx.x) // tiles * LINEAR_ROWS
-    var mine = min(Int(rows) - start, LINEAR_ROWS)
-    comptime if W == DType.uint8 and ROWS > 1:
-        _gemv_whole(y, whole, _rounded(Int(k)), weights.unsafe_bitcast[UInt8](), start, mine, tile, Int(n), Int(k), scales.unsafe_bitcast[Float32]())
-    elif W == DType.uint8:
-        _gemv_block[ROWS, False](y, x, weights, weights.unsafe_offset(Int(n) * Int(k) // 2).unsafe_bitcast[Float16](), start, mine, tile, Int(n), Int(k), ready)
+    comptime BITS = 4 if W == DType.uint8 else 8
+    var inside = weights.unsafe_offset(Int(n) * Int(k) // 2 if BITS == 4 else 0).unsafe_bitcast[Float16]()
+    var by = inside if BITS == 4 else scales
+    comptime if ROWS > 1:
+        var tiles = Int(n) // TILE
+        var start = Int(block_idx.x) // tiles * TILE_ROWS
+        _product_tile[BITS](y, whole, _rounded(Int(k)), weights.unsafe_bitcast[UInt8](), by, start, min(Int(rows) - start, TILE_ROWS), Int(block_idx.x) % tiles, Int(n), Int(k), by.unsafe_bitcast[Float32](), by.unsafe_bitcast[UInt32]())
     else:
-        _gemv_block[ROWS, False](y, x, weights, scales, start, mine, tile, Int(n), Int(k), ready)
+        var unused = unsafe_stack_allocation[1, Float32, address_space=.shared]()
+        _gemv_block[1, False](y, x, weights, by, 0, 1, Int(block_idx.x), Int(n), Int(k), unused.unsafe_origin_cast[MutUntrackedOrigin](), by.unsafe_bitcast[UInt32]())
 
 
 @extensibility.register("expert_cache.linear")
@@ -45,7 +43,7 @@ struct ExpertCacheLinear:
     """An ordinary product by the experts' method: `x` [tokens, k], 8-bit `weights` [n, k], `scales` [n, k / 32].
 
     4-bit weights are [n, k * 9 / 16] bytes with the scales inside, as for the experts, and `scales` is not read.
-    `whole` is working space for them: k * 5 / 4 bytes a token.
+    `whole` is working space: k * 5 / 4 bytes a token.
     """
 
     @staticmethod
@@ -74,15 +72,14 @@ struct ExpertCacheLinear:
         var k = Int(w_t.dim[1]())
         comptime if W == DType.uint8:
             k = k // 9 * 16
-        var fits = Int(x_t.dim[1]()) == k and n % MOE_TILE == 0 and k % 32 == 0
+        var fits = Int(x_t.dim[1]()) == k and n % TILE == 0 and k % 64 == 0 and Int(whole_t.dim[0]()) == rows and Int(whole_t.dim[1]()) == _rounded(k)
         comptime if W == DType.int8:
             fits = fits and Int(s_t.dim[0]()) == n and Int(s_t.dim[1]()) == k // 32
-        else:
-            fits = fits and k % 64 == 0 and Int(whole_t.dim[0]()) == rows and Int(whole_t.dim[1]()) == _rounded(k)
         if not fits:
             raise Error("expert_cache.linear: shapes do not fit")
 
         def send[ROWS: Int]() raises {imm}:
+            var blocks = n // MOE_TILE if ROWS == 1 else n // TILE * ((rows + TILE_ROWS - 1) // TILE_ROWS)
             ctx.enqueue_function[_linear_kernel[D, W, ROWS]](
                 y.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
                 x_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
@@ -90,11 +87,10 @@ struct ExpertCacheLinear:
                 w_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
                 s_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
                 Int32(rows), Int32(n), Int32(k),
-                grid_dim=n // MOE_TILE * ((rows + LINEAR_ROWS - 1) // LINEAR_ROWS), block_dim=MOE_THREADS)
+                grid_dim=blocks, block_dim=MOE_THREADS if ROWS == 1 else TILE_THREADS)
 
         if rows == 1:
             send[1]()
         else:
-            comptime if W == DType.uint8:
-                _round[False, SILU](whole_t.unsafe_ptr(), x_t.unsafe_ptr().as_imm(), whole_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), rows, k, _rounded(k), 0, ctx)
+            _round[False, SILU](whole_t.unsafe_ptr(), x_t.unsafe_ptr().as_imm(), whole_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), rows, k, _rounded(k), 0, ctx)
             send[SHARED_ROWS]()

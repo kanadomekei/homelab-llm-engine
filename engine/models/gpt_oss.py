@@ -15,12 +15,12 @@ from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import YarnScalingParams
 from max.pipelines.architectures.gpt_oss_modulev3.gpt_oss import GptOssTextModel
 from max.pipelines.architectures.gpt_oss_modulev3.layers.attention import GptOssAttention
-from max.tensor import default_device, default_dtype
+from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
 from engine.borrowed import Borrowed, Whole
 from engine.gguf import pack_mx, split_8, unpack_8
-from engine.layers import BF, CLAMPED, F32, GPU, attend, positions, rope, rope_frequencies, store
+from engine.layers import BF, CLAMPED, F32, GPU, attend, rope_frequencies, turn
 from engine.modules import CachedExperts, Linear8, Rows
 
 KINDS = {True: "sliding_attention", False: "full_attention"}
@@ -76,14 +76,13 @@ class Config:
 
 
 @F.functional
-def attention(qkv: TensorValue, sinks: TensorValue, kv: BufferValue, start: TensorValue, l, c):
+def attention(
+    qkv: TensorValue, bias: TensorValue, sinks: TensorValue, kv: BufferValue, start: TensorValue, l, c
+):
     """What the attention does between its two products."""
-    n, h, g, d = qkv.shape[0], c.heads, c.kv_heads[l], c.head_dim[l]
-    pos, start = positions(start, n)
-    part = lambda a, heads: ops.reshape(qkv[:, a * d : (a + heads) * d], [n, heads, d])
-    q, k = (rope(part(a, heads), pos, c.freq, c.stretch) for a, heads in ((0, h), (h, g)))
-    store(kv, k, part(h + g, g).cast(BF), start)
-    return ops.reshape(attend(q, kv, start, c.window if c.near[l] else 0, sinks=sinks), [n, h * d])
+    window = c.window if c.near[l] else 0
+    q = turn(qkv, kv, start, c.heads, c.freq, window, c.stretch, bias=bias)
+    return ops.reshape(attend(q, kv, start, window, sinks=sinks), [qkv.shape[0], c.heads * c.head_dim[l]])
 
 
 class OwnAttention(GptOssAttention):
@@ -91,13 +90,16 @@ class OwnAttention(GptOssAttention):
 
     def replace(self, l, c):
         self.l, self.c = l, c
-        self.qkv = Linear8(self.q_weight_dim + 2 * self.kv_weight_dim, c.dim, F32, bias=True)
+        self.qkv = Linear8(self.q_weight_dim + 2 * self.kv_weight_dim, c.dim, BF)
+        self.qkv_bias = Tensor.zeros([self.q_weight_dim + 2 * self.kv_weight_dim], dtype=F32)
         self.o_proj = Linear8(c.dim, self.q_weight_dim, F32, bias=True)
         del self.q_proj, self.k_proj, self.v_proj
 
     def forward(self, x, conversation, **_):
         kv = conversation.layers[self.l]
-        return self.o_proj(attention(self.qkv(x), self.sinks, kv, conversation.start, self.l, self.c))
+        return self.o_proj(
+            attention(self.qkv(x), self.qkv_bias, self.sinks, kv, conversation.start, self.l, self.c)
+        )
 
 
 def max_config(c, max_len, mesh):
@@ -145,7 +147,7 @@ def run(model, rows, conversation, offsets):
 class GptOss(Borrowed):
     Config = Config
     slots = 24
-    for_chat = {"slots": 23, "max_len": 4096}
+    working = 140_000
     pack = staticmethod(pack_mx)
 
     def build(self):
@@ -174,7 +176,7 @@ class GptOss(Borrowed):
             out |= {name + k: f.floats(blk + n) for k, n in SMALL.items()}
             matrix(name + "self_attn.qkv", *(f"{blk}attn_{m}.weight" for m in "qkv"))
             matrix(name + "self_attn.o_proj", blk + "attn_output.weight")
-            out[name + "self_attn.qkv.bias"] = stacked(*(f"{blk}attn_{m}.bias" for m in "qkv"))
+            out[name + "self_attn.qkv_bias"] = stacked(*(f"{blk}attn_{m}.bias" for m in "qkv"))
             out[name + "mlp.gate_up_bias"] = stacked(*(f"{blk}ffn_{m}_exps.bias" for m in ("gate", "up")))
         return out
 

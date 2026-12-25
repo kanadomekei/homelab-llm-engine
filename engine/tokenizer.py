@@ -1,11 +1,15 @@
 """Text to tokens and back, from what a model's GGUF file holds. No other files are needed."""
 
+import json
 from datetime import datetime
 
 import jinja2
 from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers
 
-CONTROL = 3  # GGUF's type of the tokens that are not text
+from engine.answers import GemmaReader, HarmonyReader, Reader
+from engine.sampling import USUAL, usual
+
+MARKS = 3, 4  # GGUF's types of the tokens that are not text
 # How GPT-4o's tokenizer cuts a text before it looks for tokens (OpenAI's tiktoken, o200k; MIT)
 SUFFIX = "(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
 UPPER, LOWER = r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]", r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]"
@@ -41,23 +45,45 @@ class GgufTokenizer:
         words = m("ggml.tokens")
         merges = [tuple(p.split(" ", 1)) for p in m("ggml.merges")]
         self.tok = self.words_to_tokens({w: i for i, w in enumerate(words)}, merges)
-        control = [w for w, kind in zip(words, m("ggml.token_type")) if kind == CONTROL]
+        control = [w for w, kind in zip(words, m("ggml.token_type")) if kind in MARKS]
+        self.words, self.marks = words, set(control)
+        self.usual = usual(meta)  # how to pick tokens by chance
         self.tok.add_special_tokens([AddedToken(w, special=True, normalized=False) for w in control])
 
         env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"])
+        env.filters["tojson"] = lambda x, **_: json.dumps(
+            x, ensure_ascii=False
+        )  # jinja2's own is for web pages
         env.globals["raise_exception"] = _refuse
         env.globals["strftime_now"] = lambda form: datetime.now().strftime(form)
         self.template = env.from_string(m("chat_template"))
         self.bos = words[m("ggml.bos_token_id")]
         self.ends = {m("ggml.eos_token_id"), meta.get("tokenizer.ggml.eot_token_id", m("ggml.eos_token_id"))}
+        self.answer_ends = set(self.ends)
+        self.ends |= {self.encode(mark)[0] for mark in self.END_MARKS}
+        self.answer_ends -= {self.encode(mark)[0] for mark in self.END_MARKS}
 
-    def chat(self, messages, think=False):
-        """The tokens of a conversation [{"role": "user" or "assistant", "content": text}...], ready for the next answer."""
-        return self.encode(
-            self.template.render(
-                messages=messages, add_generation_prompt=True, bos_token=self.bos, enable_thinking=think
-            )
+    def chat(self, messages, tools=None, effort=None):
+        """The tokens of a conversation, ready for the next answer.
+
+        `messages` as in OpenAI's API: {"role": ..., "content": text}, and for tools "tool_calls" (their arguments as objects),
+        "tool_call_id", and "reasoning_content" for the thoughts before a call. `tools`: their descriptions.
+        `effort`: how much to think, "none", "low", "medium" or "high". None leaves it to the model.
+        """
+        messages = [m | {"content": m.get("content") or ""} for m in messages]
+        said = self.settings(effort) | {"tools": tools} if tools else self.settings(effort)
+        text = self.template.render(
+            messages=self.arrange(messages), add_generation_prompt=True, bos_token=self.bos, **said
         )
+        return self.encode(text)
+
+    def settings(self, effort):
+        """The template's names for them."""
+        return {}
+
+    def arrange(self, messages):
+        """The messages in the form that the template expects."""
+        return messages
 
     def encode(self, text):
         return self.tok.encode(text, add_special_tokens=False).ids
@@ -65,16 +91,49 @@ class GgufTokenizer:
     def decode(self, ids):
         return self.tok.decode(ids, skip_special_tokens=True)
 
+    def decode_all(self, ids):
+        """With the marks that are not text."""
+        return self.tok.decode(ids, skip_special_tokens=False)
+
+    def bytes_of(self, token):
+        """What a token writes, or None for a mark. The tokens of one character can be in the middle of it."""
+        word = self.words[token]
+        return None if word in self.marks else self.to_bytes(word)
+
+    def instead_of_answer(self, tools):
+        """The marks of a thought and of a call, if they can come in the place of an answer's first word."""
+        return None, None
+
+    def reader(self, prompt=()):
+        """Sorts the tokens of one answer (answers.py). `prompt`: the tokens before it."""
+        return self.READER(self, prompt)
+
     def answer(self, ids):
         """The text of an answer, without what the model thought before it."""
-        return self.decode(ids)
-
-    def thinking(self, ids):
-        """What the model thought before its answer."""
-        return ""
+        reader = self.reader()
+        pieces = [p for token in ids for p in reader.add(token)] + reader.end()
+        return "".join(text for kind, text in pieces if kind == "answer")
 
 
 class GemmaTokenizer(GgufTokenizer):
+    READER = GemmaReader
+    END_MARKS = ("<|tool_response>",)  # it waits for the tools' answers
+
+    def instead_of_answer(self, tools):
+        return self.encode("<|channel>")[0], self.encode("<|tool_call>")[0] if tools else None
+
+    def to_bytes(self, word):
+        if len(word) == 6 and word.startswith("<0x"):
+            return bytes([int(word[3:5], 16)])
+        return word.replace("▁", " ").encode()
+
+    def settings(self, effort):
+        return {"enable_thinking": effort not in (None, "none")}
+
+    def begin_call(self, name):
+        """What an answer begins with that calls this tool."""
+        return self.encode("<|tool_call>call:" + name + "{")
+
     def words_to_tokens(self, numbers, merges):
         tok = Tokenizer(models.BPE(numbers, merges, unk_token="<unk>", fuse_unk=True, byte_fallback=True))
         tok.normalizer = normalizers.Replace(" ", "▁")
@@ -85,6 +144,46 @@ class GemmaTokenizer(GgufTokenizer):
 
 
 class Gpt4oTokenizer(GgufTokenizer):
+    """gpt-oss."""
+
+    READER = HarmonyReader
+    END_MARKS = ("<|call|>",)
+    # the letters that stand for the bytes 0 to 255: themselves if they can be seen, else the next free one from 256 on
+    SEEN = [*range(33, 127), *range(161, 173), *range(174, 256)]
+    BYTES = {chr(b): b for b in SEEN} | {
+        chr(256 + i): b for i, b in enumerate(sorted(set(range(256)) - set(SEEN)))
+    }
+
+    def to_bytes(self, word):
+        return bytes(self.BYTES[letter] for letter in word)
+
+    def settings(self, effort):
+        return {"reasoning_effort": "low" if effort == "none" else effort} if effort else {}
+
+    def begin_call(self, name):
+        """What an answer begins with that calls this tool."""
+        return self.encode(f"<|channel|>commentary to=functions.{name} <|constrain|>json<|message|>")
+
+    def arrange(self, messages):
+        """The template knows one call for each message, and its result right after it. Thoughts stay only before a call."""
+        results = {m.get("tool_call_id"): m for m in messages if m["role"] == "tool"}
+        done, out = set(), []
+        for m in messages:
+            calls = m.get("tool_calls") or []
+            if m["role"] == "tool" and m.get("tool_call_id") in done:
+                continue
+            if not calls:
+                out.append({k: m[k] for k in ("role", "content")})
+            for i, call in enumerate(calls):
+                before = (
+                    "\n\n".join(t for t in (m.get("reasoning_content"), m["content"]) if t) if i == 0 else ""
+                )
+                out.append({"role": "assistant", "content": "", "thinking": before, "tool_calls": [call]})
+                if call.get("id") in results:
+                    done.add(call["id"])
+                    out.append(results[call["id"]])
+        return out
+
     def words_to_tokens(self, numbers, merges):
         tok = Tokenizer(models.BPE(numbers, merges))
         cut = pre_tokenizers.Split(Regex(GPT_4O), "isolated")
@@ -92,22 +191,6 @@ class Gpt4oTokenizer(GgufTokenizer):
         tok.pre_tokenizer = pre_tokenizers.Sequence([cut, as_bytes])
         tok.decoder = decoders.ByteLevel()
         return tok
-
-    def answer(self, ids):
-        """gpt-oss thinks first and then marks its answer. Empty if it did not get that far."""
-        return self.after("<|channel|>final<|message|>", ids)
-
-    def thinking(self, ids):
-        return self.after("<|channel|>analysis<|message|>", ids)
-
-    def after(self, mark, ids):
-        """The text from the mark's last appearance to the end of that message."""
-        mark, end = self.encode(mark), self.encode("<|end|>")[0]
-        at = next((i for i in range(len(ids) - len(mark), -1, -1) if ids[i : i + len(mark)] == mark), None)
-        if at is None:
-            return ""
-        text = ids[at + len(mark) :]
-        return self.decode(text[: text.index(end)] if end in text else text)
 
 
 class FolderTokenizer:
@@ -117,14 +200,18 @@ class FolderTokenizer:
         from transformers import AutoTokenizer
 
         self.tok = AutoTokenizer.from_pretrained(folder)
-        self.ends = {self.tok.eos_token_id}
+        self.ends, self.usual = {self.tok.eos_token_id}, USUAL
 
-    def chat(self, messages):
+    def chat(self, messages, tools=None, effort=None):
+        if tools:
+            raise ValueError("this model has not learned to use tools")
         made = self.tok.apply_chat_template(messages, add_generation_prompt=True, return_dict=True)
         return made["input_ids"]
 
-    def answer(self, ids):
+    def decode(self, ids):
         return self.tok.decode(ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
 
-    def thinking(self, ids):
-        return ""
+    def reader(self, prompt=()):
+        return Reader(self)
+
+    answer = decode

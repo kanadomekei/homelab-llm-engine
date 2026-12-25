@@ -9,7 +9,7 @@ from max.graph import BufferValue, TensorValue
 from max.nn import Module
 from max.tensor import Tensor
 
-from engine.layers import BF, F16, F32, I8, U8, linear_4, linear_8, moe_while_copying
+from engine.layers import BF, F16, F32, I8, U8, dense_4, linear_4, linear_8, moe_while_copying
 
 
 def packed(rows, columns):
@@ -33,6 +33,11 @@ def product(x: TensorValue, matrix: TensorValue, out):
 @F.functional
 def product_8(x: TensorValue, matrix: TensorValue, scale: TensorValue, out):
     return linear_8(x.cast(BF), matrix, scale).cast(out)
+
+
+@F.functional
+def dense(x: TensorValue, gate_up: TensorValue, down: TensorValue, act, out):
+    return dense_4(x.cast(BF), gate_up, down, act).cast(out)
 
 
 @F.functional
@@ -99,17 +104,16 @@ class Linear8(Module):
 
 
 class Dense4(Module):
-    """For an MLP with a gate."""
+    """For an MLP with a gate. `act` is its activation, as for the experts."""
 
-    def __init__(self, old, dim, width, out):
+    def __init__(self, dim, width, out, act):
         super().__init__()
-        self.gate_up = Linear4(2 * width, dim, out)
-        self.down = Linear4(dim, width, out)
-        self.act, self.half = old.activation_function, width
+        self.gate_up = Tensor.zeros(packed(2 * width, dim), dtype=U8)
+        self.down = Tensor.zeros(packed(dim, width), dtype=U8)
+        self.out, self.act = out, act
 
     def forward(self, x):
-        gate, up = self.gate_up(x).split([self.half] * 2, axis=-1)
-        return self.down(self.act(gate) * up)
+        return dense(x, self.gate_up, self.down, self.act, self.out)
 
 
 class CachedExperts(Module):

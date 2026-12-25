@@ -15,7 +15,20 @@ from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 
 from engine.bf16 import from_bf16, to_bf16
 from engine.engine import Runtime, to_host
-from engine.layers import BF, F16, GPU, I8, KERNELS, attend, linear, linear_8, rms_norm
+from engine.layers import (
+    BF,
+    F16,
+    F32,
+    GPU,
+    I8,
+    KERNELS,
+    attend,
+    linear,
+    linear_8,
+    rms_norm,
+    rope_frequencies,
+    turn,
+)
 from engine.models.olmoe import Config, attention, attention_8, layer_shapes, new_kv, rest_types
 from support.checks import relative_error
 
@@ -41,11 +54,15 @@ def graph_of(name, types, build):
     return g
 
 
-def check_attention(cases, heads, kv_heads, d, positions, window, scaled, spread):
-    """One kind of attention: its largest error against NumPy. Positions it must not read hold NaN, which would show."""
+def check_attention(cases, heads, kv_heads, d, positions, window, scaled, spread, held=None):
+    """One kind of attention: its largest error against NumPy. Positions it must not read hold NaN, which would show.
+
+    `held`: the memory has room for so many positions only, and goes round.
+    """
+    held = held or positions
     types = [
         TensorType(BF, ["tokens", heads, d], GPU),
-        BufferType(BF, [2, positions, kv_heads, d], GPU),
+        BufferType(BF, [2, held, kv_heads, d], GPU),
         START,
     ]
     build = lambda q, kv, start: attend(q.tensor, kv.buffer, start.tensor, window, scaled=scaled)
@@ -57,7 +74,11 @@ def check_attention(cases, heads, kv_heads, d, positions, window, scaled, spread
         kv[:, start + n :] = NAN
         if window:
             kv[:, : max(0, start + 1 - window)] = NAN
-        got = to_host(model.execute(r.put_bf16(q), r.put_bf16(kv), number(start))[0])
+        memory = np.full((2, held, kv_heads, d), NAN, np.uint16)
+        for p in range(start + n):
+            if held == positions or not np.isnan(from_bf16(kv[0, p, 0, :1]))[0]:
+                memory[:, p % held] = kv[:, p]
+        got = to_host(model.execute(r.put_bf16(q), r.put_bf16(memory), number(start))[0])
 
         queries = from_bf16(q).astype(np.float64)
         keys, values = np.repeat(from_bf16(kv).astype(np.float64), heads // kv_heads, 2)
@@ -74,6 +95,50 @@ def check_attention(cases, heads, kv_heads, d, positions, window, scaled, spread
     return worst
 
 
+def check_turn(heads, kv_heads, d, same, normed, circle):
+    """Queries, keys and values as the attention gets them: with a bias, or with norms (and then perhaps values made from the keys)."""
+    columns, held, eps, worst = (heads + (1 if same else 2) * kv_heads) * d, 100, 1e-6, 0
+    freq, size = rope_frequencies(10000.0, d), 1.0 if normed else 1.3
+    types = [
+        TensorType(BF, ["tokens", columns], GPU),
+        BufferType(BF, [2, held, kv_heads, d], GPU),
+        TensorType(F32, [2 * d + 1 if normed else columns], GPU),
+        START,
+    ]
+
+    def build(x, kv, extra, start):
+        kind = {"norms" if normed else "bias": extra.tensor}
+        return turn(x.tensor, kv.buffer, start.tensor, heads, freq, 60 * circle, size, **kind)
+
+    model = r.load(graph_of("turn", types, build))
+    for start, n in (0, 1), (0, 40), (57, 1), (60, 40), *([(990, 25)] if circle else []):
+        x = to_bf16(rng.standard_normal((n, columns)))
+        extra = rng.standard_normal(2 * d + 1 if normed else columns).astype(np.float32)
+        extra[-1] = eps if normed else extra[-1]
+        kv = r.put_bf16(np.full((2, held, kv_heads, d), NAN, np.uint16))
+        got = [to_host(model.execute(r.put_bf16(x), kv, r.put(extra), number(start))[0])]
+        memory, at = to_host(kv), np.arange(start, start + n)
+        got += [memory[i, at % held] for i in range(2)]
+        assert np.isnan(memory).sum() == 2 * (held - n) * kv_heads * d, "written elsewhere"
+
+        a = from_bf16(x).astype(np.float64)
+        a = (a if normed else a + extra).reshape(n, -1, d)
+        if normed:
+            a /= np.sqrt((a**2).mean(-1, keepdims=True) + eps)
+        q, k = a[:, :heads], a[:, heads : heads + kv_heads]
+        v = k if same else a[:, heads + kv_heads :]
+        if normed:
+            q, k = q * extra[:d], k * extra[d : 2 * d]
+        angle = np.exp(1j * at[:, None, None] * freq)
+        for one, want in zip(got, (q, k, v)):
+            if want is not v:
+                z = (want[..., : d // 2] + 1j * want[..., d // 2 :]) * angle * size
+                want = np.concatenate([z.real, z.imag], -1)
+            worst = max(worst, relative_error(one, want))
+    assert worst < 4e-3, (heads, kv_heads, d, same, normed, circle, worst)
+    return worst
+
+
 def check_product():
     for out, n in ((c.dim, 1), (3 * c.dim, 8), (4096, 3), (4096, 21)):
         w, x = rng.integers(-127, 128, (out, c.dim), np.int8), to_bf16(rng.standard_normal((n, c.dim)))
@@ -87,7 +152,11 @@ def check_product():
         got = to_host(model.execute(r.put_bf16(x), r.put(w), r.put(scale))[0])
         want = from_bf16(x).astype(np.float64) @ (w * np.repeat(scale.astype(np.float64), 32, 1)).T
         error = relative_error(got, want)
-        assert error < 4e-3, (out, n, error)
+        assert error < (4e-3 if n == 1 else 2e-2), (
+            out,
+            n,
+            error,
+        )  # for many tokens the inputs are rounded to 8 bits
 
 
 cases = [
@@ -112,8 +181,23 @@ worst = max(
     for kv_heads, d, window in ((8, 256, 1024), (2, 512, 0))
 )
 say(f"right for {2 * len(cases)} cases with shared keys and a window, largest error {worst:.2%}")
+worst = max(
+    check_attention(
+        [(0, 1), (100, 700), (1500, 1), (1900, 90), (1300, 740)], 8, 2, d, 2048, 256, True, 1, 1000
+    )
+    for d in (64, 256)
+)
+say(f"right for 10 cases with a memory that goes round, largest error {worst:.2%}")
+kinds = (64, 8, 64, False, False, True), (16, 8, 256, False, True, True), (16, 2, 512, True, True, False)
+say(
+    f"queries, keys and values right for {len(kinds)} models, largest error {max(check_turn(*k) for k in kinds):.2%}"
+)
 check_product()
 say("8-bit product right for 4 shapes")
+
+rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 40
+if not rounds:
+    sys.exit()
 
 
 # The time of 16 layers, each way with the same random weights in every layer
@@ -179,7 +263,6 @@ def milliseconds(kind, at):
     return np.median(ms[4:])
 
 
-rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 40
 say("built")
 for at in (30, 200, 480):
     ms = {kind: [] for kind in KINDS}

@@ -3,8 +3,8 @@
     GET  /v1/models
     POST /v1/chat/completions    text only, one question at a time, in one piece or as a stream
 
-With ENGINE_API_KEY in the environment, every request needs that key. There is one conversation in memory: requests wait
-for each other, and only a conversation that goes on from the last request is spared the reading.
+With ENGINE_API_KEY in the environment, every request needs that key. Requests wait for each other. What a conversation has in common
+with an earlier one is not read again, as long as the earlier one is still in VRAM or RAM (conversations.py).
 """
 
 import hmac
@@ -19,9 +19,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path[0] = str(Path(__file__).resolve().parents[1])
-import numpy as np
 
-from engine.models import open_model
+from engine.forms import OBJECT, Form, Formed, Schema
+from engine.models import open_model, settings
+from engine.sampling import sampler
 
 PORT = 8000  # inside the container
 LARGEST = 8 << 20  # bytes of a request
@@ -55,42 +56,154 @@ def text_of(content):
     raise Refused(400, "only text can be read, no images or files")
 
 
-def sampler(temperature, top_p, seed):
-    """Picks a token by chance: the lower the temperature, the likelier the likeliest. None if there is no chance in it."""
-    if temperature == 0 or top_p == 0:
-        return None
-    rng = np.random.default_rng(seed)
+def parsed(arguments):
+    """A call's arguments as an object, which OpenAI's API sends as a text."""
+    try:
+        return json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        return arguments
 
-    def choose(logits):
-        p = logits.astype(np.float64) / temperature
-        p = np.exp(p - p.max())
-        p /= p.sum()
-        if top_p < 1:  # only the likeliest tokens that together reach top_p
-            some = np.flatnonzero(p > (1 - top_p) / len(p))  # the others cannot be among them
-            some = some[np.argsort(-p[some])]
-            some = some[: np.searchsorted(np.cumsum(p[some]), top_p) + 1]
-            return int(rng.choice(some, p=p[some] / p[some].sum()))
-        return int(min(np.searchsorted(np.cumsum(p), rng.random()), len(p) - 1))
 
-    return choose
+def message_of(m, thoughts):
+    """A message of the request, checked, in the form of `Tokenizer.chat`. `thoughts`: what the model thought before its calls, by their ids."""
+    if m.get("role") not in ("system", "developer", "user", "assistant", "tool"):
+        raise Refused(400, "a message's role must be system, developer, user, assistant or tool")
+    out = {"role": m["role"], "content": text_of(m.get("content"))}
+    if m["role"] == "tool":
+        return out | {"tool_call_id": m.get("tool_call_id")}
+    if m["role"] == "assistant" and m.get("tool_calls"):
+        try:
+            out["tool_calls"] = [
+                {
+                    "id": t.get("id"),
+                    "function": {"name": f["name"], "arguments": parsed(f.get("arguments") or "{}")},
+                }
+                for t in m["tool_calls"]
+                for f in [t["function"]]
+            ]
+        except (TypeError, KeyError, AttributeError):
+            raise Refused(400, "a tool call needs a function with a name and arguments") from None
+        first = out["tool_calls"][0]["id"]
+        out["reasoning_content"] = str(
+            m.get("reasoning_content") or m.get("reasoning") or thoughts.get(first, "")
+        )
+    return out
+
+
+def tools_of(body):
+    """The tools' descriptions, and the names of those the answer must begin with, if it must."""
+    tools, choice = body.get("tools") or None, body.get("tool_choice") or "auto"
+    if body.get("functions"):
+        raise Refused(400, "functions are the old form: use tools")
+    if not tools or choice == "none":
+        return None, []
+    try:
+        tools = [
+            {
+                "type": "function",
+                "function": {"description": "", "parameters": {}}
+                | {k: v for k, v in t["function"].items() if v},
+            }
+            for t in tools
+        ]
+        names = [t["function"]["name"] for t in tools]
+        if isinstance(choice, dict):
+            choice = choice["function"]["name"]
+            if choice not in names:
+                raise Refused(400, f"tool_choice names {choice!r}, which is not among the tools")
+            return tools, [choice]
+    except (TypeError, KeyError, AttributeError):
+        raise Refused(400, "tools must be a list of functions with names") from None
+    if choice not in ("auto", "required"):
+        raise Refused(400, "tool_choice must be none, auto, required or a function")
+    return tools, [] if choice == "auto" else names
+
+
+def beginning_with(openings, choose):
+    """Like `choose`, but the answer must begin with one of these lists of tokens: the likeliest at each step."""
+    written = []
+
+    def first(logits):
+        left = [o for o in openings if len(o) > len(written) and o[: len(written)] == written]
+        if not left or any(o == written for o in openings):
+            return choose(logits) if choose else int(logits.argmax())
+        written.append(max({o[len(written)] for o in left}, key=lambda t: logits[t]))
+        return written[-1]
+
+    return first
+
+
+def form_of(body, tok):
+    """The form that the answer must have, if any, and what to tell the model about it."""
+    wanted = body.get("response_format") or {}
+    kind = wanted.get("type", "text") if isinstance(wanted, dict) else None
+    if kind == "text":
+        return None, ""
+    if kind not in ("json_object", "json_schema"):
+        raise Refused(400, "response_format must be text, json_object or json_schema")
+    if not hasattr(tok, "bytes_of"):
+        raise Refused(400, "this model can only write text")
+    if kind == "json_object":
+        return Form(OBJECT), ""
+    about = wanted.get("json_schema")
+    if not isinstance(about, dict) or not isinstance(about.get("schema"), dict):
+        raise Refused(400, "response_format needs a json_schema with a schema")
+    try:
+        form = Form(Schema(about["schema"]).form)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as problem:
+        raise Refused(400, f"response_format: {problem}") from None
+    name, purpose = about.get("name") or "answer", about.get("description")
+    told = [
+        f"## {name}",
+        *([f"// {purpose}"] if purpose else []),
+        json.dumps(about["schema"], ensure_ascii=False),
+    ]
+    return form, "# Response Formats\n\n" + "\n\n".join(told)  # the form in which gpt-oss has learned it
+
+
+class StopText:
+    """Hands an answer on until one of the texts `stops` appears in it."""
+
+    def __init__(self, stops):
+        self.stops, self.kept, self.found = stops, "", False
+        self.longest = max(map(len, stops), default=1) - 1
+
+    def add(self, text, last=False):
+        text = self.kept + text
+        at = min((i for s in self.stops if (i := text.find(s)) >= 0), default=None)
+        self.found = at is not None
+        if at is None:  # a stop text may have begun at the end
+            at = len(text) if last else max(len(text) - self.longest, 0)
+        self.kept = "" if self.found else text[at:]
+        return text[:at]
 
 
 class Job:
     """One question on its way to the engine. The engine's thread puts (kind, text) pieces into `pieces`, and at last (None, result)."""
 
+    thoughts = {}  # before the last calls of tools, by the calls' ids: few programs send them back, and the model needs them
+
     def __init__(self, body, e, tok):
         messages = body.get("messages")
         if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
             raise Refused(400, "messages must be a list of messages")
-        if body.get("tools") or body.get("functions"):
-            raise Refused(400, "tools are not supported yet")
-        if any(m.get("role") not in ("system", "developer", "user", "assistant") for m in messages):
-            raise Refused(400, "a message's role must be system, developer, user or assistant")
         if number(body, "n", 1, 1000, 1) != 1:
             raise Refused(400, "only one answer at a time (n = 1)")
-        messages = [{"role": m["role"], "content": text_of(m.get("content"))} for m in messages]
+        messages = [message_of(m, self.thoughts) for m in messages]
+        tools, must = tools_of(body)
+        self.form, told = form_of(body, tok)
+        if told and messages[0]["role"] in ("system", "developer"):
+            messages[0]["content"] += "\n\n" + told
+        elif told:
+            messages.insert(0, {"role": "system", "content": told})
+        effort = body.get("reasoning_effort")
+        if effort is None and "enable_thinking" in (body.get("chat_template_kwargs") or {}):
+            effort = "medium" if body["chat_template_kwargs"]["enable_thinking"] else "none"
+        if effort not in (None, "none", "minimal", "low", "medium", "high", "xhigh"):
+            raise Refused(400, "reasoning_effort must be none, low, medium or high")
+        effort = {"minimal": "low", "xhigh": "high"}.get(effort, effort)
         try:
-            self.ids = tok.chat(messages)
+            self.ids = tok.chat(messages, tools, effort)
         except Exception as problem:  # a template refuses some orders of messages in its own words
             raise Refused(400, f"the model's chat template refuses these messages: {problem}") from None
         room = e.max_len - len(self.ids)
@@ -105,10 +218,18 @@ class Job:
         )
         self.new = min(asked, room)
         self.choose = sampler(
-            number(body, "temperature", 0, 2, 0),
-            number(body, "top_p", 0, 1, 1),
+            number(body, "temperature", 0, 2, tok.usual["temperature"]),
+            number(body, "top_k", 0, 1e6, tok.usual["top_k"], int),
+            number(body, "top_p", 0, 1, tok.usual["top_p"]),
+            number(body, "min_p", 0, 1, tok.usual["min_p"]),
             number(body, "seed", 0, 2**63, None, int),
         )
+        if must:
+            self.choose, self.form = (
+                beginning_with([tok.begin_call(name) for name in must], self.choose),
+                None,
+            )
+        self.tools = tools
         stop = body.get("stop") or []
         self.stop = [stop] if isinstance(stop, str) else stop
         if not isinstance(self.stop, list) or not all(isinstance(s, str) and s for s in self.stop):
@@ -118,44 +239,52 @@ class Job:
     def run(self, e, tok):
         """In the engine's thread: writes the answer into `pieces`."""
         start, reused = time.perf_counter(), e.in_memory(self.ids)
-        tokens, sent, reason = [], {"thinking": 0, "answer": 0}, "length"
-        first = start
-        longest = max(map(len, self.stop), default=1) - 1
-        for token in e.stream(self.ids, self.new, tok.ends, self.choose):
-            if not tokens:
-                first = time.perf_counter()
-            tokens.append(token)
-            done = token in tok.ends
-            seen = tokens[:-1] if done else tokens
-            last = done or len(tokens) == self.new
-            for kind in sent:
-                text = getattr(tok, kind)(seen)
-                keep = len(text)
-                if kind == "answer" and self.stop:
-                    at = min((i for s in self.stop if (i := text.find(s)) >= 0), default=None)
-                    if at is not None:
-                        keep, done = at, True
-                    elif not last:
-                        keep -= longest  # a stop text may have begun
-                # a character can take several tokens; until the last one comes it ends in this sign
-                if keep > sent[kind] and (last or done or not text.endswith("\ufffd")):
-                    self.pieces.put((kind, text[sent[kind] : keep]))
-                    sent[kind] = keep
-            if done:
+        first, count, reason, calls, thought = start, 0, "length", [], []
+        reader, stop, choose = tok.reader(self.ids), StopText(self.stop), self.choose
+        if self.form:
+            choose = Formed(self.form, tok, reader, choose, *tok.instead_of_answer(bool(self.tools)))
+
+        def hand_on(pieces, last=False):
+            for kind, text in pieces:
+                if kind == "answer":
+                    text = stop.add(text)
+                elif kind == "thinking":
+                    thought.append(text)
+                elif kind == "call":
+                    calls.append(f"call_{uuid.uuid4().hex[:24]}")
+                    text = calls[-1], text
+                if text:
+                    self.pieces.put((kind, text))
+                if stop.found:
+                    return
+            if last and (text := stop.add("", last=True)):
+                self.pieces.put(("answer", text))
+
+        for token in e.stream(self.ids, self.new, tok.ends, choose):
+            first, count = first if count else time.perf_counter(), count + 1
+            hand_on(reader.add(token))
+            if token in tok.ends or stop.found:
                 reason = "stop"
                 break
             if self.cancelled:
                 break
+        if not stop.found:
+            hand_on(reader.end(), last=True)
+        if calls:
+            reason = "tool_calls" if reason == "stop" else reason
+            self.thoughts[calls[0]] = "".join(thought)
+            for old in list(self.thoughts)[:-500]:
+                del self.thoughts[old]
         read, wrote = first - start, time.perf_counter() - first
         print(
-            f"{len(self.ids)} tokens, {len(self.ids) - reused} new ones read in {read:.2f} s; {len(tokens)} written, "
-            f"{wrote * 1e3 / max(len(tokens) - 1, 1):.1f} ms each{'; the client left' if self.cancelled else ''}",
+            f"{len(self.ids)} tokens, {len(self.ids) - reused} new ones read in {read:.2f} s; {count} written, "
+            f"{wrote * 1e3 / max(count - 1, 1):.1f} ms each{'; the client left' if self.cancelled else ''}",
             flush=True,
         )
         usage = {
             "prompt_tokens": len(self.ids),
-            "completion_tokens": len(tokens),
-            "total_tokens": len(self.ids) + len(tokens),
+            "completion_tokens": count,
+            "total_tokens": len(self.ids) + count,
             "prompt_tokens_details": {"cached_tokens": reused},
         }
         self.pieces.put((None, (reason, usage)))
@@ -230,13 +359,23 @@ class Handler(BaseHTTPRequestHandler):
             job.cancelled = self.close_connection = True
 
     def whole(self, job, _):
-        texts = {"thinking": "", "answer": ""}
+        texts, calls = {"thinking": "", "answer": ""}, []
         while (piece := job.pieces.get())[0]:
-            texts[piece[0]] += piece[1]
+            kind, text = piece
+            if kind == "call":
+                calls.append(
+                    {"id": text[0], "type": "function", "function": {"name": text[1], "arguments": ""}}
+                )
+            elif kind == "arguments":
+                calls[-1]["function"]["arguments"] += text
+            else:
+                texts[kind] += text
         if isinstance(piece[1], Refused):
             return self.refuse(piece[1])
         reason, usage = piece[1]
-        message = {"role": "assistant", "content": texts["answer"]}
+        message = {"role": "assistant", "content": texts["answer"] or (None if calls else "")}
+        if calls:
+            message["tool_calls"] = calls
         if texts["thinking"]:
             message["reasoning_content"] = texts["thinking"]
         choice = {"index": 0, "message": message, "finish_reason": reason}
@@ -259,8 +398,17 @@ class Handler(BaseHTTPRequestHandler):
             event(self.about | {"object": "chat.completion.chunk", "choices": [choice]})
 
         chunk({"role": "assistant", "content": ""})
+        calls = 0
         while (piece := job.pieces.get())[0]:
-            chunk({"content" if piece[0] == "answer" else "reasoning_content": piece[1]})
+            kind, text = piece
+            if kind == "call":
+                call = {"id": text[0], "type": "function", "function": {"name": text[1], "arguments": ""}}
+                chunk({"tool_calls": [{"index": calls} | call]})
+                calls += 1
+            elif kind == "arguments":
+                chunk({"tool_calls": [{"index": calls - 1, "function": {"arguments": text}}]})
+            else:
+                chunk({"content" if kind == "answer" else "reasoning_content": text})
         if isinstance(piece[1], Refused):
             event({"error": {"message": str(piece[1]), "type": "server_error", "code": None}})
             return
@@ -271,8 +419,8 @@ class Handler(BaseHTTPRequestHandler):
         event("[DONE]")
 
 
-def main(model, bits=None):
-    e, tok = open_model(model, bits and int(bits), lambda *a: print(*a, flush=True), chat=True)
+def main(model, bits, length, vram, keep):
+    e, tok = open_model(model, bits, lambda *a: print(*a, flush=True), chat=(length, vram, keep))
     Handler.e, Handler.tok, Handler.name = e, tok, Path(model).stem
     Handler.key, Handler.jobs = os.environ.get("ENGINE_API_KEY"), queue.Queue()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
@@ -289,12 +437,12 @@ def main(model, bits=None):
             job.run(e, tok)
         except Exception as problem:
             print(f"failed: {problem!r}", flush=True)
-            e.held.clear()  # unknown how far it got
+            e.forget()  # unknown how far it got
             job.pieces.put((None, Refused(500, "the engine failed; its output says why")))
 
 
 if __name__ == "__main__":
     try:
-        main(*sys.argv[1:])
+        main(**vars(settings("Answers OpenAI-compatible requests.").parse_args()))
     except KeyboardInterrupt:
         pass

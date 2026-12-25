@@ -45,7 +45,7 @@ def main(model, bits, texts):
             f"--- {len(ids)} prompt tokens, {r.reused} still in memory, the other {read} read in {r.read_ms * read / 1e3:.2f} s; "
             f"then {len(r.tokens)} tokens at {r.write_ms:.1f} ms ({1e3 / r.write_ms:.0f} per second), hit rate {r.hit_rate:.1%}"
         )
-        answer = tok.answer([t for t in r.tokens if t not in tok.ends])
+        answer = tok.answer(r.tokens)
         say(answer or "(it was still thinking when the room for its answer ran out)")
         messages.append({"role": "assistant", "content": answer})
 

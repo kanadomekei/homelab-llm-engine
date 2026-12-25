@@ -39,7 +39,7 @@
 - 置き場も8bitのまま使える。最初の3層で、64個と20個の答えは1ビットも違わなかった。大きなモデルで運ぶ量が半分になる。
 - 組み込み後の16bitが遅く出たのは、PCの混み具合のため。古い版と新しい版を0.4秒ずつ80回交互に動かすと、比は1.02（95%の範囲0.97〜1.04）で、差は見つからない（最初の6層）。
 
-**llama.cpp と8bitどうしで比べる**（表は [README](../README.md)。2つのGGUFは、公式のf16版から同じ build の `quantize` で作った）
+**llama.cpp と8bitどうしで比べる**（表は [olmoe.md](olmoe.md)。2つのGGUFは、公式のf16版から同じ build の `quantize` で作った）
 
 エキスパートだけ8bitの版は `--output-tensor-type f16 --token-embedding-type f16 --tensor-type attn_=f16` を付けた。
 

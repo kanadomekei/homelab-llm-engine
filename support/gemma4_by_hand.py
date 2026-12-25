@@ -10,7 +10,7 @@ from max.graph import BufferType, DeviceRef, Graph, TensorType, ops
 
 from engine.borrowed import kv_shape
 from engine.cache import WIDTH
-from engine.layers import BF, F32, GELU, GPU, KERNELS, U8, linear_4, moe_while_copying, positions, rms_norm
+from engine.layers import BF, F32, GELU, GPU, KERNELS, U8, dense_4, linear_4, moe_while_copying, rms_norm
 from engine.models.gemma4 import Gemma4, attention_core, layer_matrices
 from engine.modules import expert_shapes, packed
 
@@ -50,9 +50,11 @@ def layer_types(c, l):
     }
 
 
-def attention(x, w, kv, start, pos, c, l):
-    qkv = linear_4(x, w["qkv"])
-    out = attention_core(qkv, w["q_norm"], w["k_norm"], kv, start, pos, c, l)
+def attention(x, w, kv, start, c, l):
+    norms = ops.concat(
+        [w["q_norm"], w["k_norm"], ops.constant(np.array([c.eps], np.float32), F32, device=GPU)]
+    )
+    out = attention_core(linear_4(x, w["qkv"]), norms, kv, start, c, l)
     return linear_4(out, w["o"])
 
 
@@ -64,30 +66,28 @@ def route(x, w, c):
     return weight / ops.sum(weight, axis=-1) * ops.gather(w["expert_scale"], index, axis=0), index
 
 
-def dense(x, w, c):
+def dense(x, w):
     """The ordinary part beside the experts."""
-    a = linear_4(x, w["gate_up"]).cast(F32)
-    gate = ops.gelu(a[:, : c.dense], approximate="tanh")
-    return linear_4((gate * a[:, c.dense :]).cast(BF), w["down"])
+    return dense_4(x, w["gate_up"], w["down"], GELU)
 
 
-def layer(x, w, kv, start, pos, l, state, pools, hosts, one, c):
+def layer(x, w, kv, start, l, state, pools, hosts, one, c):
     """`x` is float32 between the layers; each product takes bfloat16."""
     norm = lambda t, name: rms_norm(t.cast(F32), w[name], c.eps)
-    x = x + norm(attention(norm(x, "attn_norm").cast(BF), w, kv, start, pos, c, l), "attn_post")
-    a = dense(norm(x, "ffn_norm").cast(BF), w, c)
+    x = x + norm(attention(norm(x, "attn_norm").cast(BF), w, kv, start, c, l), "attn_post")
+    a = dense(norm(x, "ffn_norm").cast(BF), w)
     weight, index = route(x, w, c)
     b = norm(x, "moe_norm").cast(BF)
     b = moe_while_copying(b, weight, index, l, state, pools, hosts, [one] * 2, c, act=GELU)
     return (x + norm(norm(a, "ffn_post") + norm(b, "moe_post"), "both_post")) * w["out_scale"]
 
 
-def model_graph(c, slots, max_len, trace=False):
+def model_graph(c, slots, max_len, spare=None, trace=False):
     """`trace` also returns what every layer hands on, for finding errors."""
     types = [layer_types(c, l) for l in range(c.layers)]
     per_layer = [
         [
-            BufferType(BF, kv_shape(c, l, max_len), GPU),
+            BufferType(BF, kv_shape(c, l, max_len, spare), GPU),
             *(BufferType(U8, [slots, *s], GPU) for s in expert_shapes(c)),
             *(TensorType(U8, [c.experts, *s], DeviceRef.CPU()) for s in expert_shapes(c)),
             *(TensorType(t, s, GPU) for t, s in types[l].values()),
@@ -105,13 +105,12 @@ def model_graph(c, slots, max_len, trace=False):
     with Graph("gemma4", input_types=head + sum(per_layer, []), custom_extensions=KERNELS) as g:
         x, start, state, one, norm, words = g.inputs[: len(head)]
         x, seen, at = x.tensor, [], len(head)
-        pos, start = positions(start.tensor, x.shape[0])
         for l in range(c.layers):
             kv, pool_a, pool_b, host_a, host_b, *others = g.inputs[at : at + len(per_layer[l])]
             at += len(per_layer[l])
             w = {k: v.tensor for k, v in zip(types[l], others)}
             pools, hosts = [pool_a.buffer, pool_b.buffer], [host_a.tensor, host_b.tensor]
-            x = layer(x, w, kv.buffer, start, pos, l, state.buffer, pools, hosts, one.tensor, c)
+            x = layer(x, w, kv.buffer, start.tensor, l, state.buffer, pools, hosts, one.tensor, c)
             seen.append(x)
         last = rms_norm(x[-1:, :], norm.tensor, c.eps).cast(BF)
         logits = ops.tanh(linear_4(last, words.tensor).cast(F32) / c.cap) * c.cap
@@ -120,19 +119,20 @@ def model_graph(c, slots, max_len, trace=False):
 
 
 class ByHand(Gemma4):
-    def compile(self):
+    def compile(self, weights):
         self.words_scale = self.c.dim**0.5
-        self.model = self.load(model_graph(self.c, self.slots, self.max_len))
+        self.model = self.load(model_graph(self.c, self.slots, self.max_len, self.spare))
 
     def load_weights(self, hosts):
         f = self.file
         norm, words = self.put(f.floats("output_norm.weight")), self.put(self.matrix("token_embd.weight"))
         self.inputs, self.pools = [self.state, self.put(np.ones((1, 1), np.float32)), norm, words], []
+        self.memory = [self.new_kv(l) for l in range(self.c.layers)]
         for l in range(self.c.layers):
             pool, host = self.experts(l, hosts)
             small = (self.put(f.floats(f"blk.{l}.{n}")) for n in SMALL.values())
             large = (self.put(self.matrix(*names)) for names in layer_matrices(self.c, l).values())
-            self.inputs += [self.new_kv(l), *pool, *host, *small, *large]
+            self.inputs += [self.memory[l], *pool, *host, *small, *large]
 
     def new_inputs(self, ids, start):
         rows, _, position = super().new_inputs(ids, start)

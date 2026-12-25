@@ -2,7 +2,7 @@
 
 Real weights and a real prompt. With only the first layers, all their experts fit in VRAM, so the same text can be read with copies and without.
 The parts come from models with parts taken out; the text passes through them wrongly, but the work of what is left stays the same.
-Usage: MODELS=DIR ./run.sh benchmarks/reading.py /models/FILE.gguf data/gpt_oss/reference_long.json whole|copies|parts [layers]
+Usage: MODELS=DIR ./run.sh benchmarks/reading.py /models/FILE.gguf data/gpt_oss/reference_long.json whole|copies|parts [layers] [tokens at once]
 """
 
 import gc
@@ -22,6 +22,7 @@ from engine.modules import CachedExperts
 TIMES = 5
 prompts = sorted((r["prompt"] for r in json.loads(Path(sys.argv[2]).read_text())), key=len)
 layers = int(sys.argv[4]) if len(sys.argv) > 4 else 12
+at_once = int(sys.argv[5]) if len(sys.argv) > 5 else 2048
 
 
 def say(*a):
@@ -56,7 +57,7 @@ def show(name, e, ids):
 def whole():
     """The engine as it is used, with several amounts of tokens at once."""
     e = GptOss(sys.argv[1], slots=23, max_len=3200, log=say)
-    for chunk in (512, 256, 1024):
+    for chunk in (512, 1024, 2048):
         e.chunk = chunk
         for ids in (prompts[0], prompts[-1]):
             show("all layers, 23 slots", e, ids)
@@ -67,7 +68,7 @@ def copies():
     for slots in (32, 23):
         e = GptOss(sys.argv[1], slots=slots, max_len=3200, log=say, layers=layers, hosts=hosts)
         hosts = [host for _, host in e.pools]
-        for chunk in (512, 1024):
+        for chunk in (512, 1024, 2048):
             e.chunk = chunk
             show(f"{layers} layers, {slots} slots", e, prompts[-1])
         del e
@@ -87,13 +88,13 @@ def parts():
     variants = {
         "everything": (experts, attention),
         "without the experts": (only_choose, attention),
-        "also without choosing them": (nothing, attention),
         "attention: only its two products": (nothing, only_products),
         "also without the products": (nothing, nothing),
     }
     hosts, last = None, None
     for name, (CachedExperts.forward, gpt_oss.OwnAttention.forward) in variants.items():
         e = GptOss(sys.argv[1], slots=32, max_len=3200, log=lambda *_: None, layers=layers, hosts=hosts)
+        e.chunk = at_once
         hosts = [host for _, host in e.pools]
         ms = show(name, e, prompts[-1])
         if last:

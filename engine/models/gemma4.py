@@ -15,12 +15,12 @@ from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
 from max.pipelines.architectures.gemma4_modulev3.layers.attention import Gemma4Attention
 from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import ProportionalScalingParams
-from max.tensor import default_device, default_dtype
+from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
 from engine.borrowed import Borrowed, Whole
 from engine.gguf import pack
-from engine.layers import BF, F32, GELU, GPU, attend, positions, rms_norm, rope, rope_frequencies, store
+from engine.layers import BF, F32, GELU, GPU, attend, rope_frequencies, turn
 from engine.modules import CachedExperts, Dense4, Linear4, Rows
 
 # The values from layer to layer; bfloat16 is a little too coarse on long texts (docs/max-model.md)
@@ -39,15 +39,13 @@ SMALL = {
     "moe_block.gate.gate_score.weight": "ffn_gate_inp.weight",
     "moe_block.gate.per_expert_scale": "ffn_down_exps.scale",
     "layer_scalar": "layer_output_scale.weight",
-    "self_attn.q_norm.weight": "attn_q_norm.weight",
-    "self_attn.k_norm.weight": "attn_k_norm.weight",
 }
 # A layer's 4-bit matrices: MAX's name, with our parts in -> ours in `layer_matrices`
 LARGE = {
     "self_attn.qkv.weight": "qkv",
     "self_attn.o_proj.weight": "o",
-    "mlp.gate_up.weight": "gate_up",
-    "mlp.down.weight": "down",
+    "mlp.gate_up": "gate_up",
+    "mlp.down": "down",
 }
 
 
@@ -90,44 +88,36 @@ def layer_matrices(c, l):
     return {k: [f"blk.{l}.{n}.weight" for n in v] for k, v in names.items()}
 
 
-def attention_core(qkv, q_norm, k_norm, kv, start, pos, c, l):
+def attention_core(qkv, norms, kv, start, c, l):
     """What the attention does between its two products. In the layers that see everything, the values are the keys before their norm."""
-    n, h, d, near = qkv.shape[0], c.heads, c.head_dim[l], c.near[l]
-    g = c.kv_heads[l]
-    split_heads = lambda t, heads: ops.reshape(t, [n, heads, d]).cast(F32)
-    k = split_heads(qkv[:, h * d : (h + g) * d], g)
-    v = split_heads(qkv[:, (h + g) * d :], g) if near else k
-    q = rope(rms_norm(split_heads(qkv[:, : h * d], h), q_norm, c.eps), pos, c.freq[near])
-    k = rope(rms_norm(k, k_norm, c.eps), pos, c.freq[near])
-    v = rms_norm(v, ops.constant(1.0, F32, device=GPU), c.eps).cast(BF)
-    store(kv, k, v, start)
-    out = attend(q, kv, start, c.window if near else 0, scaled=False)
-    return ops.reshape(out, [n, h * d])
+    near = c.near[l]
+    window = c.window if near else 0
+    q = turn(qkv, kv, start, c.heads, c.freq[near], window, norms=norms)
+    out = attend(q, kv, start, window, scaled=False)
+    return ops.reshape(out, [qkv.shape[0], c.heads * c.head_dim[l]])
 
 
 @F.functional
-def attention(
-    qkv: TensorValue, q_norm: TensorValue, k_norm: TensorValue, kv: BufferValue, start: TensorValue, l, c
-):
-    pos, start = positions(start, qkv.shape[0])
-    return attention_core(qkv, q_norm.cast(F32), k_norm.cast(F32), kv, start, pos, c, l)
+def attention(qkv: TensorValue, norms: TensorValue, kv: BufferValue, start: TensorValue, l, c):
+    return attention_core(qkv, norms, kv, start, c, l)
 
 
 class OwnAttention(Gemma4Attention):
-    """Takes over a finished Gemma4Attention and keeps only its two norms."""
+    """Takes over a finished Gemma4Attention and puts our parts in place of all of its own."""
 
     def replace(self, l, c):
         self.l, self.c = l, c
         q, kv = self.q_weight_dim, self.kv_weight_dim
         self.qkv = Linear4(q + (2 if c.near[l] else 1) * kv, c.dim, BF)
         self.o_proj = Linear4(c.dim, q, BETWEEN)
-        del self.q_proj, self.k_proj
+        self.norms = Tensor.zeros([2 * c.head_dim[l] + 1], dtype=F32)
+        del self.q_proj, self.k_proj, self.q_norm, self.k_norm
         if self._has_v_proj:
             del self.v_proj
 
     def forward(self, x, conversation, *, input_row_offsets):
-        kv, norms = conversation.layers[self.l], (self.q_norm.weight, self.k_norm.weight)
-        return self.o_proj(attention(self.qkv(x), *norms, kv, conversation.start, self.l, self.c))
+        kv = conversation.layers[self.l]
+        return self.o_proj(attention(self.qkv(x), self.norms, kv, conversation.start, self.l, self.c))
 
 
 def max_config(c, max_len):
@@ -197,7 +187,7 @@ def model(c, max_len, dev):
         for l, layer in enumerate(m.layers):
             layer.self_attn.__class__ = OwnAttention
             layer.self_attn.replace(l, c)
-            layer.mlp = Dense4(layer.mlp, c.dim, c.dense, BETWEEN)
+            layer.mlp = Dense4(c.dim, c.dense, BETWEEN, GELU)
             layer.moe_block = CachedExperts(layer.moe_block, l, c, places, BETWEEN, GELU)
         return Whole(m, places, run)
 
@@ -205,7 +195,7 @@ def model(c, max_len, dev):
 class Gemma4(Borrowed):
     Config = Config
     slots = 76
-    for_chat = {"slots": 72, "max_len": 4096}
+    working = 240_000
 
     def build(self):
         self.words_scale = self.c.dim**0.5
@@ -221,6 +211,8 @@ class Gemma4(Borrowed):
             name, matrices = f"model.layers.{l}.", layer_matrices(self.c, l)
             out |= {name + k: f.floats(f"blk.{l}.{n}") for k, n in SMALL.items()}
             out |= {name + k: self.matrix(*matrices[n]) for k, n in LARGE.items()}
+            norms = [f.floats(f"blk.{l}.attn_{m}_norm.weight") for m in "qk"]
+            out[name + "self_attn.norms"] = np.append(np.concatenate(norms), self.c.eps).astype(np.float32)
         return out
 
     def matrix(self, *names):

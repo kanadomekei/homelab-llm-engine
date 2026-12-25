@@ -1,7 +1,8 @@
 """Matrix products with bfloat16, 8-bit or 4-bit weights, as parts of a kernel: each block makes some output columns.
 
-- `_gemv_block`: in floats. For one token, and for weights that are not in 4 bits.
-- `_gemv_whole`: in 8-bit whole numbers, for many tokens and 4-bit weights. `_round` prepares its input.
+- `_gemv_block`: in floats. For one token, and for weights with one scale for each row.
+- `_gemv_whole`: in 8-bit whole numbers, for one token and MXFP4 weights. `_round` prepares its input.
+- For many tokens there is `_product_tile` in tiles.mojo, with the same input.
 
 4-bit weights are laid out as in engine/gguf.py's `pack`, from GGUF's Q4_0: a matrix is [n, k / 2] bytes, the first 16 of
 32 weights in the low halves, then [n, k / 32] float16 scales. The dtype is uint8.
@@ -16,12 +17,12 @@ import max.gpu.primitives.warp as warp
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
-from std.math import exp, round
 from std.memory import bitcast
 from std.sys import inlined_assembly
 from std.sys.info import size_of
 from std.utils import StaticTuple
 
+from .numbers import SILU, _rounded, _swiglu, _write_rounded
 from .state import MISSES
 
 comptime MOE_THREADS = 128
@@ -29,11 +30,6 @@ comptime MOE_TILE = 32  # output columns per block
 comptime SHARED_ROWS = 4  # tokens that share each weight they read. One token alone gets kernels of its own, which need fewer registers
 comptime MOE_COLUMNS = MOE_TILE // (MOE_THREADS // 32)  # output columns per warp
 comptime MOE_MAX_FFN = 1024  # most values between an expert's two matrices, where floats are multiplied
-
-# An expert multiplies its two halves after one of these.
-comptime SILU = 0
-comptime GELU = 1  # the tanh form
-comptime CLAMPED = 2  # gpt-oss: a sharper silu, both halves held within 7, and 1 added to the second
 
 
 @always_inline
@@ -43,18 +39,8 @@ def _matrix_bytes[W: DType](weights: Int) -> Int:
 
 
 @always_inline
-def _swiglu[ACT: Int](x: SIMD[DType.float32, 8], up: SIMD[DType.float32, 8]) -> SIMD[DType.float32, 8]:
-    comptime if ACT == CLAMPED:
-        var a = min(x, 7)
-        return a / (1 + exp(-1.702 * a)) * (min(max(up, -7), 7) + 1)
-    comptime if ACT == GELU:  # tanh(a) = 1 - 2 / (exp(2a) + 1)
-        return x * (1 - 1 / (exp(1.5957691216057308 * (x + 0.044715 * x * x * x)) + 1)) * up
-    return x / (1 + exp(-x)) * up
-
-
-@always_inline
 def _gemv_block[
-    dtype: DType, W: DType, S: DType, //, ROWS: Int, SWIGLU: Bool, ACT: Int = SILU
+    dtype: DType, W: DType, S: DType, //, ROWS: Int, SWIGLU: Bool, ACT: Int = SILU, SHUFFLED: Int = 0
 ](
     dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
@@ -66,6 +52,7 @@ def _gemv_block[
     n: Int,
     k: Int,
     ready: MutPointer[Float32, MutUntrackedOrigin, address_space=.shared],
+    order: ImmPointer[UInt32, ImmUntrackedOrigin],
 ):
     """Computes MOE_TILE output columns of `matrix` ([n, k]) times the `rows` tokens from `start`.
 
@@ -76,6 +63,7 @@ def _gemv_block[
     The block computes that input once, into `ready` (ROWS * MOE_MAX_FFN values), for its four warps.
     With 8-bit weights, `scales` holds one float32 per output column, or one float16 for every 32 weights ([n, k / 32]).
     With 4-bit weights the float16 scales follow the weights in `matrix`, and `scales` points there.
+    With SHUFFLED, row i of the result belongs to row `order[i] / SHUFFLED` of `src`. Otherwise `order` is not read.
     """
     comptime VEC = 32 if W == DType.uint8 else 16 // size_of[Scalar[W]]()  # weights in 16 bytes
     var tid = Int(thread_idx.x)
@@ -104,7 +92,10 @@ def _gemv_block[
                     comptime for i in range(VEC):
                         x[r * VEC + i] = ready[unsafe_offset=r * MOE_MAX_FFN + k0 + i]
                 else:
-                    var row = src.unsafe_offset(min(first + r, last) * k + k0).unsafe_load[width=VEC, alignment=16]().cast[DType.float32]()
+                    var at = min(first + r, last)
+                    comptime if SHUFFLED > 0:
+                        at = Int(order[unsafe_offset=at]) // SHUFFLED
+                    var row = src.unsafe_offset(at * k + k0).unsafe_load[width=VEC, alignment=16]().cast[DType.float32]()
                     comptime for i in range(VEC):
                         x[r * VEC + i] = row[i]
                 comptime if W == DType.uint8:
@@ -145,12 +136,6 @@ def _gemv_block[
                     dst[unsafe_offset=(first + r) * n + n0 + j] = total.cast[dtype]()
 
 
-@always_inline
-def _rounded(k: Int) -> Int:
-    """Bytes of `k` values rounded to 8 bits: every 32 have a float32 scale and an Int32, 8 times their sum."""
-    return k + k // 32 * 8
-
-
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
 @__name(t"expert_cache_round_{SWIGLU}")
 def _round_kernel[
@@ -177,27 +162,13 @@ def _round_kernel[
     if row >= Int(rows):
         return
     var x = SIMD[DType.float32, 32](0)
-    var most = Float32(0)
     comptime for j in range(4):
         var at = src.unsafe_offset(row * (2 * k if SWIGLU else k) + part * 32 + j * 8)
         var a = at.unsafe_load[width=8, alignment=16]().cast[DType.float32]()
         comptime if SWIGLU:
             a = _swiglu[ACT](a, at.unsafe_offset(k).unsafe_load[width=8, alignment=16]().cast[DType.float32]())
-        comptime for l in range(8):
-            x[j * 8 + l] = a[l]
-            most = max(most, abs(a[l]))
-    var scale = most / 127
-    var by = 1 / scale if most > 0 else Float32(0)
-    var whole = SIMD[DType.uint32, 8](0)
-    var sum = Int32(0)
-    comptime for l in range(32):
-        var v = Int32(round(x[l] * by))
-        sum += v
-        whole[l // 4] |= (bitcast[DType.uint32](v) & 255) << UInt32(8 * (l % 4))
-    var to = dst.unsafe_offset(row * Int(stride))
-    comptime for j in range(2):
-        to.unsafe_offset(part * 32 + 16 * j).unsafe_bitcast[UInt32]().unsafe_store[width=4, alignment=16](0, SIMD[DType.uint32, 4](whole[4 * j], whole[4 * j + 1], whole[4 * j + 2], whole[4 * j + 3]))
-    to.unsafe_offset(k + part * 8).unsafe_bitcast[UInt32]().unsafe_store[width=2, alignment=8](0, SIMD[DType.uint32, 2](bitcast[DType.uint32](scale), bitcast[DType.uint32](8 * sum)))
+        x = x.insert[offset=8 * j](a)
+    _write_rounded(dst.unsafe_offset(row * Int(stride)), k, part, x)
 
 
 @always_inline
@@ -223,7 +194,7 @@ def _mx4(codes: UInt32) -> UInt32:
 
 @always_inline
 def _gemv_whole[
-    dtype: DType, //, ROWS: Int = SHARED_ROWS, MX: Bool = False
+    dtype: DType, //, MX: Bool, SHUFFLED: Int = 0
 ](
     dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     src: ImmPointer[UInt8, ImmUntrackedOrigin],
@@ -235,70 +206,56 @@ def _gemv_whole[
     n: Int,
     k: Int,
     bias: ImmPointer[Float32, ImmUntrackedOrigin],
+    order: ImmPointer[UInt32, ImmUntrackedOrigin],
 ):
-    """`_gemv_block` for many tokens and 4-bit weights, in whole numbers. `src` comes from `_round_kernel`, `stride` bytes a row.
+    """`_gemv_block` for one token and 4-bit weights, in whole numbers. `src` comes from `_round_kernel`, `stride` bytes a row.
 
-    One instruction multiplies four pairs, where floats take one for each. ROWS tokens share each weight.
+    One instruction multiplies four pairs, where floats take one for each.
     With MX, `bias` holds a number to add to each output column. It is not read otherwise.
     """
-    comptime RESULTS = ROWS * MOE_COLUMNS
-    comptime assert RESULTS == 32 or RESULTS == 8, "one thread of a warp ends with each result"
+    comptime assert MOE_COLUMNS == 8, "one thread of eight ends with each result"
     var tid = Int(thread_idx.x)
     var lane = tid % 32
     var n0 = tile * MOE_TILE + tid // 32 * MOE_COLUMNS
     var scales = matrix.unsafe_offset(n * k // 2).unsafe_bitcast[Float16]()
-    for first in range(start, start + rows, ROWS):
-        var last = start + rows - 1  # when fewer than ROWS are left, the last one is computed again and not written
-        var acc = SIMD[DType.float32, RESULTS](0)
+    for at in range(start, start + rows):
+        var row = src.unsafe_offset((Int(order[unsafe_offset=at]) // SHUFFLED if SHUFFLED > 0 else at) * stride)
+        var acc = SIMD[DType.float32, MOE_COLUMNS](0)
         for part in range(lane, k // 32, 32):
-            var x = SIMD[DType.uint32, ROWS * 8](0)
-            var scale = SIMD[DType.float32, ROWS](0)
-            var sum = SIMD[DType.int32, ROWS](0)
-            comptime for r in range(ROWS):
-                var row = src.unsafe_offset(min(first + r, last) * stride)
-                comptime for half in range(2):
-                    var some = row.unsafe_offset(part * 32 + 16 * half).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
-                    comptime for i in range(4):
-                        x[r * 8 + 4 * half + i] = some[i]
-                var two = row.unsafe_offset(k + part * 8).unsafe_bitcast[UInt32]().unsafe_load[width=2, alignment=8]()
-                scale[r] = bitcast[DType.float32](two[0])
-                sum[r] = bitcast[DType.int32](two[1])
+            var x = SIMD[DType.uint32, 8](0)
+            comptime for half in range(2):
+                var some = row.unsafe_offset(part * 32 + 16 * half).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
+                comptime for i in range(4):
+                    x[4 * half + i] = some[i]
+            var two = row.unsafe_offset(k + part * 8).unsafe_bitcast[UInt32]().unsafe_load[width=2, alignment=8]()
+            var scale = bitcast[DType.float32](two[0])
+            var sum = bitcast[DType.int32](two[1])
             comptime for j in range(MOE_COLUMNS):
                 var words = matrix.unsafe_offset((n0 + j) * k // 2 + part * 16).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
-                var dot = SIMD[DType.int32, ROWS](0)
+                var dot = Int32(0)
                 comptime for i in range(4):
                     comptime if MX:
-                        var first_four = _mx4(words[i])
-                        var next_four = _mx4(words[i] >> 16)
-                        comptime for r in range(ROWS):
-                            dot[r] = _dot4(x[r * 8 + 2 * i], first_four, dot[r])
-                            dot[r] = _dot4(x[r * 8 + 2 * i + 1], next_four, dot[r])
+                        dot = _dot4(x[2 * i], _mx4(words[i]), dot)
+                        dot = _dot4(x[2 * i + 1], _mx4(words[i] >> 16), dot)
                     else:  # the low halves hold the first 16 weights, the high halves the others
-                        var low = words[i] & 0x0F0F0F0F
-                        var high = (words[i] >> 4) & 0x0F0F0F0F
-                        comptime for r in range(ROWS):
-                            dot[r] = _dot4(x[r * 8 + i], low, dot[r])
-                            dot[r] = _dot4(x[r * 8 + 4 + i], high, dot[r])
+                        dot = _dot4(x[i], words[i] & 0x0F0F0F0F, dot)
+                        dot = _dot4(x[4 + i], (words[i] >> 4) & 0x0F0F0F0F, dot)
                 var s = scales[unsafe_offset=(n0 + j) * (k // 32) + part].cast[DType.float32]()
-                comptime for r in range(ROWS):
-                    acc[r * MOE_COLUMNS + j] = Float32(dot[r] - Int32(2 if MX else 1) * sum[r]).fma(scale[r] * s, acc[r * MOE_COLUMNS + j])  # the weights are stored plus 8, or plus 16
+                acc[j] = Float32(dot - Int32(2 if MX else 1) * sum).fma(scale * s, acc[j])  # the weights are stored plus 8, or plus 16
         # Adds up the 32 threads' parts of the results. Pairs of threads swap halves, so each step leaves half as many; at last each has one.
-        comptime for step in range(5 if RESULTS == 32 else 3):
-            comptime HALF = RESULTS >> (step + 1)
+        comptime for step in range(3):
+            comptime HALF = MOE_COLUMNS >> (step + 1)
             var upper = lane & HALF != 0
             comptime for i in range(HALF):
                 var keep = acc[i + HALF] if upper else acc[i]
                 var give = acc[i] if upper else acc[i + HALF]
                 acc[i] = keep + warp.shuffle_xor(give, UInt32(HALF))
-        comptime if RESULTS == 8:  # four groups of 8 threads still have parts of the same results
-            acc[0] += warp.shuffle_xor(acc[0], UInt32(8))
-            acc[0] += warp.shuffle_xor(acc[0], UInt32(16))
-        var row = first + lane // MOE_COLUMNS
-        if row <= last and lane < RESULTS:
-            var column = n0 + lane % MOE_COLUMNS
+        acc[0] += warp.shuffle_xor(acc[0], UInt32(8))  # four groups of 8 threads still have parts of the same results
+        acc[0] += warp.shuffle_xor(acc[0], UInt32(16))
+        if lane < MOE_COLUMNS:
             comptime if MX:
-                acc[0] += bias[unsafe_offset=column]
-            dst[unsafe_offset=row * n + column] = acc[0].cast[dtype]()
+                acc[0] += bias[unsafe_offset=n0 + lane]
+            dst[unsafe_offset=at * n + n0 + lane] = acc[0].cast[dtype]()
 
 
 def _round[

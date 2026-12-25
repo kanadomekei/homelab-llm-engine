@@ -4,6 +4,7 @@ What a new model has to add to `Borrowed`: its sizes, its name for every weight,
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from math import prod
 
 import numpy as np
 from max import functional as F
@@ -13,13 +14,18 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn import Module
 
 from engine.cache import WIDTH, new_state, pinned
-from engine.engine import Engine, timed
+from engine.conversations import Conversations
+from engine.engine import Engine, timed, to_host
 from engine.gguf import GGUF, pack, split, unpack
 from engine.layers import BF, F32, GPU, KERNELS, U8
 from engine.modules import Conversation, expert_shapes
+from engine.room import fit
 
 
-def kv_shape(c, l, max_len):
+def kv_shape(c, l, max_len, spare=None):
+    """Layer l's keys and values. A layer that sees only a window needs no more than that and `spare` positions, used in a circle."""
+    if spare is not None and c.near[l]:
+        max_len = min(max_len, c.window + spare)
     return [2, max_len, c.kv_heads[l], c.head_dim[l]]
 
 
@@ -46,24 +52,47 @@ class Borrowed(Engine):
 
     Config = None
     slots = None  # experts of each layer in VRAM
-    for_chat = {}  # a longer conversation, with fewer slots to make room for it
+    working = None  # bytes of VRAM for each token that is read at once, as benchmarks/working_memory.py shows
     words_scale = 1  # what the word table's rows are multiplied by
     pack = staticmethod(pack)  # the experts' weights from the file's layout to the kernels'
 
-    def __init__(self, path, slots=None, max_len=2048, log=print, layers=None, chunk=512, hosts=None):
-        """`hosts`: the experts another engine has put in RAM, to use them too instead of reading the file again."""
+    def __init__(
+        self,
+        path,
+        slots=None,
+        max_len=2048,
+        log=print,
+        layers=None,
+        chunk=2048,
+        hosts=None,
+        vram=None,
+        keep=0,
+    ):
+        """`slots`: a number, or "fit" for as many as fit into the free VRAM, or into `vram` bytes of it.
+        `keep`: the most bytes of RAM for conversations that had to make way for others.
+
+        `hosts`: the experts another engine has put in RAM, to use them too instead of reading the file again.
+        """
         self.file = GGUF(path)
-        c = self.Config(self.file)
+        self.c = c = self.Config(self.file)
         c.layers = layers or c.layers
+        self.spare = chunk  # `chunk` can be made smaller later, but not larger
+        weights = self.weights()
+        if slots == "fit":
+            memory = sum(2 * prod(kv_shape(c, l, max_len, chunk)) for l in range(c.layers))
+            fixed = memory + chunk * self.working + sum(w.nbytes for w in weights.values())
+            slots = fit(fixed, c.layers * sum(map(prod, expert_shapes(c))), c.experts, vram)
+            log(f"{slots} of {c.experts} experts of each layer in VRAM, room for {max_len} tokens")
         super().__init__(c, slots or self.slots, max_len, chunk)
         with timed(log, "compiled"):
-            self.compile()
+            self.compile(weights)
         # in RAM, not read from the disk word by word
         self.words = np.array(self.file.raw("token_embd.weight")[0])
         with timed(log, "experts loaded"):
             self.state = self.put(new_state(c.layers))
             self.load_weights(hosts)
             self.dev.synchronize()
+        self.past = Conversations(self.dev, self.held, self.memory, c.near, c.window, keep)
 
     def build(self):
         """MAX's model with our parts put in, as a `Whole`."""
@@ -77,9 +106,9 @@ class Borrowed(Engine):
         """The file's names of layer l's two expert matrices; the tensors of one matrix go one above the other."""
         raise NotImplementedError
 
-    def compile(self):
+    def compile(self, weights):
         """Builds the model with all its weights in it, except the experts and the word table."""
-        whole, weights = self.build(), self.weights()
+        whole = self.build()
         wanted = {name for name, _ in whole.parameters}
         assert wanted == weights.keys(), sorted(wanted ^ weights.keys())[:20]
         weights = {k: Buffer.from_numpy(np.ascontiguousarray(v)) for k, v in weights.items()}
@@ -99,7 +128,7 @@ class Borrowed(Engine):
             TensorType(F32, ["tokens", c.dim], GPU),
             TensorType(DType.uint32, [2], GPU),
             TensorType(DType.int64, [1], GPU),
-            *(BufferType(BF, kv_shape(c, l, self.max_len), GPU) for l in range(c.layers)),
+            *(BufferType(BF, kv_shape(c, l, self.max_len, self.spare), GPU) for l in range(c.layers)),
             BufferType(DType.int32, [c.layers, WIDTH], GPU),
             TensorType(F32, [1, 1], GPU),
             *experts * c.layers,
@@ -109,11 +138,17 @@ class Borrowed(Engine):
         """Makes the graph's inputs that stay the same from step to step: the experts and the memories."""
         self.pools = []
         experts = [b for l in range(self.c.layers) for part in self.experts(l, hosts) for b in part]
-        memory = [self.new_kv(l) for l in range(self.c.layers)]
-        self.inputs = [*memory, self.state, self.put(np.ones((1, 1), np.float32)), *experts]
+        self.memory = [self.new_kv(l) for l in range(self.c.layers)]
+        self.inputs = [*self.memory, self.state, self.put(np.ones((1, 1), np.float32)), *experts]
+
+    def warm_up(self):
+        """Reads something of every size once: the largest first, so that MAX has its room before it records a single token."""
+        for n in (self.chunk, 1):
+            to_host(self.step([0] * n, 0)[1])
+        self.forget()
 
     def new_kv(self, l):
-        return self.put_bf16(np.zeros(kv_shape(self.c, l, self.max_len), np.uint16))
+        return self.put_bf16(np.zeros(kv_shape(self.c, l, self.max_len, self.spare), np.uint16))
 
     def experts(self, l, hosts=None):
         """Layer l's empty slots in VRAM and all its experts in pinned RAM, both also added to `pools`."""

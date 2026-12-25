@@ -27,7 +27,7 @@ def check(name, ok, seen=""):
 def ask(messages, **more):
     if isinstance(messages, str):
         messages = [{"role": "user", "content": messages}]
-    return client.chat.completions.create(model=model, messages=messages, **more)
+    return client.chat.completions.create(model=model, messages=messages, **{"temperature": 0} | more)
 
 
 def read(stream):
@@ -102,6 +102,97 @@ names = [
 check("chance, and the same seed", len(set(names)) > 1 and names[1] == names[2], names)
 check("top_p", bool(ask(story, temperature=1, top_p=0.9).choices[0].message.content))
 
+
+# tools
+def tool(name, about, **parameters):
+    kinds = {k: {"type": t} for k, t in parameters.items()}
+    form = {"type": "object", "properties": kinds, "required": list(kinds)}
+    return {"type": "function", "function": {"name": name, "description": about, "parameters": form}}
+
+
+tools = [
+    tool("weather", "The weather of one day in a city", city="string", day="string"),
+    tool("write_file", "Writes a text file", path="string", content="string"),
+]
+question = "What will the weather be in Oslo tomorrow? Use the tool."
+said = ask(question, tools=tools).choices[0]
+calls = said.message.tool_calls or []
+good = said.finish_reason == "tool_calls" and len(calls) == 1 and calls[0].function.name == "weather"
+check("a call", good and json.loads(calls[0].function.arguments)["city"] == "Oslo", calls)
+talk = [
+    {"role": "user", "content": question},
+    said.message.model_dump(exclude_none=True, include={"role", "content", "tool_calls"}),
+    {"role": "tool", "tool_call_id": calls[0].id, "content": '{"sky": "snow", "degrees": -7}'},
+]
+after = ask(talk, tools=tools)
+text = after.choices[0].message.content or ""
+check(
+    "its result is used",
+    "snow" in text.lower() and "7" in text,
+    f"{after.usage.prompt_tokens_details.cached_tokens} of {after.usage.prompt_tokens} reused; {text}",
+)
+name, arguments, pieces, reason, ids = "", "", 0, None, set()
+wish = 'Write a file hello.py with a Python function that prints "Hello <世界>" and a loop that calls it 3 times. Use the tool.'
+for c in ask(wish, tools=tools, stream=True):
+    for t in c.choices[0].delta.tool_calls or []:
+        name, arguments, pieces = (
+            name + (t.function.name or ""),
+            arguments + (t.function.arguments or ""),
+            pieces + 1,
+        )
+        ids |= {t.id} - {None}
+    reason = c.choices[0].finish_reason or reason
+made = json.loads(arguments)
+good = name == "write_file" and reason == "tool_calls" and len(ids) == 1 and "hello.py" in made["path"]
+check("a call as a stream", good and "世界" in made["content"] and "\n" in made["content"], (pieces, made))
+try:
+    compile(made["content"], "hello.py", "exec")
+    check("the file is a program", True)
+except SyntaxError as problem:
+    check("the file is a program", False, problem)
+forced = (
+    ask(
+        "Hello! I am in Rome.", tools=tools, tool_choice={"type": "function", "function": {"name": "weather"}}
+    )
+    .choices[0]
+    .message
+)
+check(
+    "a call on demand",
+    forced.tool_calls and "Rome" in json.loads(forced.tool_calls[0].function.arguments)["city"],
+    forced.tool_calls,
+)
+some = ask("Hello! I am in Rome.", tools=tools, tool_choice="required").choices[0].message
+check(
+    "any call on demand",
+    some.tool_calls and some.tool_calls[0].function.name in ("weather", "write_file"),
+    some.tool_calls,
+)
+none = ask("Say hello.", tools=tools).choices[0]
+check(
+    "no call when none is needed",
+    none.message.content and not none.message.tool_calls and none.finish_reason == "stop",
+    none.message.content,
+)
+
+# two conversations in turns
+long = "Remember this list: " + ", ".join(f"item {n} is {n * 37 % 101}" for n in range(400)) + ". "
+first = [{"role": "user", "content": long + "What is item 3? Only the number."}]
+one = ask(first)
+ask("Something else: " + "tell me about the sea. " * 100, max_tokens=5)
+start = time.time()
+first += [
+    {"role": "assistant", "content": one.choices[0].message.content},
+    {"role": "user", "content": "And item 5?"},
+]
+two = ask(first)
+saved = two.usage.prompt_tokens - two.usage.prompt_tokens_details.cached_tokens
+check(
+    "back to an earlier conversation",
+    saved < 60 and "84" in two.choices[0].message.content,
+    f"{saved} of {two.usage.prompt_tokens} read, {time.time() - start:.2f} s, {two.choices[0].message.content}",
+)
+
 results = []
 threads = [
     threading.Thread(
@@ -114,6 +205,71 @@ threads = [
 [t.start() for t in threads]
 [t.join() for t in threads]
 check("three at once", len(results) == 3 and all(str(n + 1) in a for n, a in results), results)
+
+# answers in a fixed form
+made = (
+    ask("富士山の名前と高さを、JSONで答えて。", response_format={"type": "json_object"})
+    .choices[0]
+    .message.content
+)
+check("JSON on demand", isinstance(json.loads(made), dict), made)
+schema = {
+    "type": "object",
+    "properties": {
+        "mountains": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "metres": {"type": "integer"},
+                    "country": {"enum": ["日本", "ほか"]},
+                    "volcano": {"type": "boolean"},
+                },
+                "required": ["name", "metres", "country", "volcano"],
+                "additionalProperties": False,
+            },
+            "minItems": 3,
+            "maxItems": 3,
+        }
+    },
+    "required": ["mountains"],
+    "additionalProperties": False,
+}
+form = {"type": "json_schema", "json_schema": {"name": "mountains", "strict": True, "schema": schema}}
+hills = "高い山を3つ、道具を使わずに挙げてください。"
+
+
+def right(text):
+    try:
+        three = json.loads(text)["mountains"]
+    except ValueError:
+        return False
+    kinds = [{k: type(v) for k, v in m.items()} for m in three]
+    return len(three) == 3 and kinds == [{"name": str, "metres": int, "country": str, "volcano": bool}] * 3
+
+
+for name, more in {
+    "a schema": {},
+    "a schema, by chance": {"temperature": 1, "seed": 3},
+    "a schema, after thinking": {"reasoning_effort": "medium"},
+    "a schema, with tools at hand": {"tools": tools},
+}.items():
+    thought, made, reason, usage, *_ = read(
+        ask(hills, response_format=form, stream=True, stream_options={"include_usage": True}, **more)
+    )
+    check(name, reason == "stop" and right(made), (reason, usage.completion_tokens, made, thought[:30]))
+asked = ask("What will the weather be in Oslo tomorrow?", response_format=form, tools=tools).choices[0]
+check("a call where a form is wanted", asked.finish_reason == "tool_calls", asked.message)
+made = ask("Say hello, in plain words, without any JSON.", response_format=form).choices[0].message.content
+check("a schema that does not suit the question", right(made), made)
+long = {"messages": "Count from 1 to 300, with a line for each.", "max_tokens": 200}
+speeds = []
+for more in ({}, {"response_format": {"type": "json_object"}}):
+    start = time.time()
+    count = ask(**long, **more).usage.completion_tokens
+    speeds.append((time.time() - start) * 1e3 / count)
+check("a form takes little time", speeds[1] < speeds[0] + 3, "%.1f and %.1f ms a token" % tuple(speeds))
 
 leaving = ask("Write a very long story about the sea.", stream=True)
 for i, _ in enumerate(leaving):
@@ -133,8 +289,13 @@ refused(
     400,
     messages=[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}]}],
 )
-refused("tools", 400, tools=[{"type": "function", "function": {"name": "f", "parameters": {}}}])
-refused("too long", 400, messages="word " * 6000)
+refused("an unknown tool", 400, tools=tools, tool_choice={"type": "function", "function": {"name": "g"}})
+refused("an unknown form", 400, response_format={"type": "xml"})
+broken = {"name": "x", "schema": {"type": "string", "pattern": "a+"}}
+refused(
+    "a schema with something unknown", 400, response_format={"type": "json_schema", "json_schema": broken}
+)
+refused("too long", 400, messages="word " * 40000)
 refused("a wrong temperature", 400, temperature=9)
 refused("no messages", 400, messages=[])
 

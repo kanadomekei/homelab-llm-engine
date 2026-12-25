@@ -11,6 +11,7 @@ from max.engine import InferenceSession
 
 from engine.bf16 import from_bf16
 from engine.cache import OVERFLOW, TOTAL_MISS, TOTAL_NEED
+from engine.conversations import common
 
 BF = DType.bfloat16
 
@@ -68,7 +69,7 @@ class Written(NamedTuple):
 
 
 class Engine(Runtime):
-    """One conversation with one model. All experts stay in pinned RAM; `slots` per layer live in VRAM.
+    """One conversation at a time with one model. All experts stay in pinned RAM; `slots` per layer live in VRAM.
 
     A model's class builds `model` (*new_inputs, *inputs -> logits, likeliest token), `state` (the cache's, see cache.py),
     `inputs` (the inputs that stay the same) and `pools` (for each layer its slots in VRAM and its experts in RAM).
@@ -83,13 +84,15 @@ class Engine(Runtime):
         self.c, self.slots, self.max_len = config, slots, max_len
         self.chunk = chunk  # the most tokens read at once
         self.held = []  # the tokens whose keys and values are in memory, from position 0 on
+        self.past = None  # a Conversations, for a model that can go back to other conversations
 
     def new_inputs(self, ids, start):
         """The graph's inputs that change with every step: here the tokens, and the position of the first."""
         return np.array(ids, np.int64), np.array([start], np.int64)
 
     def step(self, ids, start):
-        """Returns the logits and the likeliest next token. Read them before the next call: single tokens always use the same buffers.
+        """Returns the logits and the likeliest next token. Read them before the next call, and do not keep them: single tokens always use
+        the same buffers, and those of many tokens hold on to all the working space of their step.
 
         MAX hands the GPU over a thousand pieces of work a token. For single tokens that is recorded once and then replayed in one go.
         A replay repeats whatever the CPU decided, so all that changes (the token, the position, the cache's state) must be in GPU memory.
@@ -97,6 +100,8 @@ class Engine(Runtime):
         assert 0 < len(ids) <= self.chunk and start + len(ids) <= self.max_len
         follows = start <= len(self.held)  # else there is a gap, and what comes after it cannot be reused
         del self.held[start:]  # these are overwritten
+        if self.past:
+            self.past.overwrite(start, start + len(ids))
         out = self.run(ids, start)
         if follows:
             self.held.extend(ids)
@@ -105,6 +110,7 @@ class Engine(Runtime):
     def run(self, ids, start):
         new = [Buffer.from_numpy(a) for a in self.new_inputs(ids, start)]
         if len(ids) > 1 or not self.replays:
+            self.dev.synchronize()  # only then can MAX use the last call's working space again
             return self.model.execute(*(b.to(self.dev) for b in new), *self.inputs)
         if self.recorded:
             for old, b in zip(self.recorded[0], new):
@@ -119,27 +125,40 @@ class Engine(Runtime):
     def prefill(self, ids, start=0):
         """Feeds the prompt in chunks; returns the likeliest next token and the logits of every chunk, joined."""
         rows = []
-        for a in range(0, len(ids), self.chunk):
-            logits, token = self.step(ids[a : a + self.chunk], start + a)
-            rows.append(to_host(logits))
-        return token, np.concatenate(rows)
+        for i, a in enumerate(range(0, len(ids), self.chunk)):
+            if self.past and i and i % self.past.sparse == 0:
+                self.past.wish(start + a)
+            logits, token = map(to_host, self.step(ids[a : a + self.chunk], start + a))
+            rows.append(logits)
+        return token.item(), np.concatenate(rows)
 
     def in_memory(self, ids):
         """How many tokens at the beginning of `ids` need not be read again. Never all: the last one gives the next token.
 
         A token's keys and values depend only on the tokens up to it, so they stay right as long as those are the same.
         """
-        most = min(len(self.held), len(ids) - 1)
-        return next((i for i in range(most) if self.held[i] != ids[i]), most)
+        return self.past.find(ids)[0] if self.past else min(common(self.held, ids), len(ids) - 1)
+
+    def recall(self, ids):
+        """Like `in_memory`, and gets everything ready to read the rest of `ids`, the beginning of a new answer."""
+        return self.past.recall(ids) if self.past else self.in_memory(ids)
+
+    def forget(self):
+        """Begins anew, as if nothing had been read."""
+        self.held.clear()
+        if self.past:
+            self.past.forget()
 
     def stream(self, prompt, new, ends=(), choose=None):
         """Yields the tokens of the answer as they come: up to `new`, until one of `ends`.
 
         `choose` picks a token from the logits; without it, it is always the likeliest one.
         """
-        reused = self.in_memory(prompt) if self.reuses else 0
+        reused = self.recall(prompt) if self.reuses else 0
         token, logits = self.prefill(prompt[reused:], reused)
-        token = choose(logits[-1]) if choose else to_host(token).item()
+        if self.past:
+            self.past.wish(len(prompt))
+        token = choose(logits[-1]) if choose else token
         yield token
         for at in range(len(prompt), min(len(prompt) + new - 1, self.max_len)):
             if token in ends:
