@@ -100,9 +100,10 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 
 | 場所 | 内容 |
 |---|---|
-| `run.sh` | MAXのコンテナで実行する（ネットワークなし、メモリ上限18GB、チャットは止めない） |
+| `run.sh` | MAXのコンテナで実行する（窓口のほかはネットワークなし、メモリ上限18GB、チャットは止めない） |
 | **`engine/`** | **エンジン本体** |
 | 　`chat.py` | ターミナルで会話する |
+| 　`server.py` | OpenAI互換の窓口 |
 | 　`generate.py` | 渡した文章に答え、速さを表示する |
 | 　`engine.py` | どのモデルにも共通の部分。1回分の計算を実行し、文章を書き、置き場の成績を数える |
 | 　`models/olmoe.py` | OLMoEの大きさ、計算の順番、重みの読み込み。重みの取得は `download_olmoe.sh` |
@@ -171,6 +172,17 @@ MODELS=フォルダ ./run.sh engine/generate.py /models/gemma-4-26B-A4B-it-qat-U
 
 gpt-oss-20bも同じで、ファイル名を `gpt-oss-20b-MXFP4.gguf` に変えます（VRAMの空きが約11GB必要）。
 
+OpenAI互換の窓口（OpenAIのAPI向けに作られたプログラムから使う）:
+
+```bash
+SERVE=8090 MEM=20g MODELS=フォルダ ./run.sh engine/server.py /models/gpt-oss-20b-MXFP4.gguf
+```
+
+- 接続先は `http://127.0.0.1:8090/v1`。このPCの中からだけ使えます。環境変数 `ENGINE_API_KEY` を付けて起動すると、その鍵が必要になります。
+- 使えるのは `/v1/models` と `/v1/chat/completions`（まとめて返す、少しずつ返す）。`max_tokens`、`stop`、`temperature`、`top_p`、`seed` に対応しています。`temperature` を指定しないと、いつも最有力の言葉を選びます。同じ `seed` でも、覚えている会話が違うと計算の丸めが変わり、答えが変わることがあります。
+- gpt-ossの考えは、答えと分けて `reasoning_content` に入れます。
+- 画像、道具の呼び出し（tools）には未対応です。質問は1つずつ順番に答え、覚えている会話も1つだけです。
+
 OLMoEを最初から準備する場合:
 
 ```bash
@@ -211,6 +223,7 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `.venv/bin/python tests/make_gguf_reference.py Gemma4のGGUF data/gemma4/reference_long.json 64 long` | （準備）同じく、789〜2,981トークンの5つの文章。上の試験で使うときは、最後に置き場の数72を付ける | 2〜3分 |
 | `MODELS=フォルダ ./run.sh tests/gpt_oss_parts.py /models/gpt-ossのGGUF` | gpt-ossだけの計算（エキスパートと注意機構）が正しいか | 1分 |
 | `MODELS=フォルダ ./run.sh tests/reuse.py /models/GGUF data/gpt_oss/reference_long.json 23`（Gemma 4は `data/gemma4/…` と72） | 会話の新しい部分だけを読んでも答えが同じか、縮んだ時間 | 1〜2分 |
+| `uvx --with openai python tests/server.py 8090 鍵`（窓口を起動しておく） | OpenAIのライブラリから窓口を正しく使えるか | 1分 |
 | `MODELS=フォルダ ./run.sh benchmarks/reading.py /models/gpt-ossのGGUF data/gpt_oss/reference_long.json parts`（`copies`、`whole` も） | gpt-ossで長い入力を読む時間の内訳 | 各1〜2分 |
 | `MODELS=フォルダ ./run.sh benchmarks/gemma4_breakdown.py /models/Gemma4のGGUF` | Gemma 4の時間の内訳 | 4分（ほとんどコンパイル） |
 | `MODELS=フォルダ ./run.sh benchmarks/replay.py /models/Gemma4のGGUF data/gemma4/reference.json` | 仕事を記録して再生する効果と、答えが同じか | 4分 |

@@ -31,21 +31,21 @@ def all_hits(e):
 
 
 def main(model, bits, texts):
-    e, encode, decode, ends = open_model(model, bits, say)
+    e, tok = open_model(model, bits, say)
     say(f"computing alone (all hits): {all_hits(e):.1f} ms per token")
     messages = []
     for text in texts:
         messages.append({"role": "user", "content": text})
-        ids = encode(messages)
+        ids = tok.chat(messages)
         if len(ids) >= e.max_len:
             raise SystemExit(f"the conversation has {len(ids)} tokens, and there is room for {e.max_len}")
-        r = e.write(ids, 1000, ends)
+        r = e.write(ids, 1000, tok.ends)
         read = len(ids) - r.reused
         say(
             f"--- {len(ids)} prompt tokens, {r.reused} still in memory, the other {read} read in {r.read_ms * read / 1e3:.2f} s; "
             f"then {len(r.tokens)} tokens at {r.write_ms:.1f} ms ({1e3 / r.write_ms:.0f} per second), hit rate {r.hit_rate:.1%}"
         )
-        answer = decode([t for t in r.tokens if t not in ends])
+        answer = tok.answer([t for t in r.tokens if t not in tok.ends])
         say(answer or "(it was still thinking when the room for its answer ran out)")
         messages.append({"role": "assistant", "content": answer})
 

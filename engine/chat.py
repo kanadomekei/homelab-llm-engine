@@ -42,13 +42,13 @@ class Stop:
         signal.signal(signal.SIGINT, self.before)
 
 
-def fit(e, encode, messages):
+def fit(e, tok, messages):
     """The conversation's tokens. Forgets the oldest questions and answers, in `messages` too, if there is no room for an answer."""
     forgotten = 0
     room = min(512, e.max_len // 2)  # tokens kept free for the answer
-    if len(encode(messages[-1:])) > e.max_len - room:
+    if len(tok.chat(messages[-1:])) > e.max_len - room:
         return None  # the new question alone is too long
-    while len(ids := encode(messages)) > e.max_len - room:
+    while len(ids := tok.chat(messages)) > e.max_len - room:
         del messages[:2]
         forgotten += 1
     if forgotten:
@@ -56,15 +56,15 @@ def fit(e, encode, messages):
     return ids
 
 
-def answer(e, ids, decode, ends):
+def answer(e, tok, ids):
     """Writes the answer to the screen as it comes, and returns its text."""
     start, reused, tokens, shown = time.perf_counter(), e.in_memory(ids), [], ""
     with Stop() as stop:
-        for token in e.stream(ids, e.max_len, ends):
+        for token in e.stream(ids, e.max_len, tok.ends):
             if not tokens:
                 first = time.perf_counter()
             tokens.append(token)
-            text = decode([t for t in tokens if t not in ends])
+            text = tok.answer([t for t in tokens if t not in tok.ends])
             if not text and len(tokens) == 8:
                 say(faint("（考え中）"))
             # a character can take several tokens; until the last one comes it ends in this sign
@@ -75,7 +75,7 @@ def answer(e, ids, decode, ends):
                 break
     ms = (time.perf_counter() - first) * 1e3 / max(len(tokens) - 1, 1)
     say()
-    how = "止めました。" if stop.asked else "" if tokens[-1] in ends else "書ける長さがなくなりました。"
+    how = "止めました。" if stop.asked else "" if tokens[-1] in tok.ends else "書ける長さがなくなりました。"
     say(
         faint(
             f"（{how}読む: {len(ids)}トークンのうち新しい{len(ids) - reused}を{first - start:.2f}秒、"
@@ -86,9 +86,7 @@ def answer(e, ids, decode, ends):
 
 
 def main(model, bits=None):
-    e, encode, decode, ends = open_model(
-        model, int(bits or (4 if model.endswith(".gguf") else 8)), say, chat=True
-    )
+    e, tok = open_model(model, bits and int(bits), say, chat=True)
     say(HELP)
     messages = []
     while True:
@@ -109,13 +107,13 @@ def main(model, bits=None):
             say(HELP)
         elif text:
             messages.append({"role": "user", "content": text})
-            ids = fit(e, encode, messages)
+            ids = fit(e, tok, messages)
             if ids is None:
                 say("長すぎて読めません。短くしてください。")
                 messages.pop()
                 continue
             say("AI: ", end="")
-            reply = answer(e, ids, decode, ends)
+            reply = answer(e, tok, ids)
             if reply:
                 messages.append({"role": "assistant", "content": reply})
             else:  # it was still thinking

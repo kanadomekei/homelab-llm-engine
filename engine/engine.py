@@ -132,15 +132,20 @@ class Engine(Runtime):
         most = min(len(self.held), len(ids) - 1)
         return next((i for i in range(most) if self.held[i] != ids[i]), most)
 
-    def stream(self, prompt, new, ends=()):
-        """Yields the tokens of the answer as they come: up to `new`, always the likeliest one, until one of `ends`."""
+    def stream(self, prompt, new, ends=(), choose=None):
+        """Yields the tokens of the answer as they come: up to `new`, until one of `ends`.
+
+        `choose` picks a token from the logits; without it, it is always the likeliest one.
+        """
         reused = self.in_memory(prompt) if self.reuses else 0
-        token = to_host(self.prefill(prompt[reused:], reused)[0]).item()
+        token, logits = self.prefill(prompt[reused:], reused)
+        token = choose(logits[-1]) if choose else to_host(token).item()
         yield token
         for at in range(len(prompt), min(len(prompt) + new - 1, self.max_len)):
             if token in ends:
                 return
-            token = to_host(self.step([token], at)[1]).item()
+            logits, token = self.step([token], at)
+            token = choose(to_host(logits)[-1]) if choose else to_host(token).item()
             yield token
 
     def write(self, prompt, new, ends=()):

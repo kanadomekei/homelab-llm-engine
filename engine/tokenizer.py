@@ -69,6 +69,10 @@ class GgufTokenizer:
         """The text of an answer, without what the model thought before it."""
         return self.decode(ids)
 
+    def thinking(self, ids):
+        """What the model thought before its answer."""
+        return ""
+
 
 class GemmaTokenizer(GgufTokenizer):
     def words_to_tokens(self, numbers, merges):
@@ -91,6 +95,36 @@ class Gpt4oTokenizer(GgufTokenizer):
 
     def answer(self, ids):
         """gpt-oss thinks first and then marks its answer. Empty if it did not get that far."""
-        mark = self.encode("<|channel|>final<|message|>")
-        at = [i for i in range(len(ids)) if ids[i : i + len(mark)] == mark]
-        return self.decode(ids[at[-1] + len(mark) :]) if at else ""
+        return self.after("<|channel|>final<|message|>", ids)
+
+    def thinking(self, ids):
+        return self.after("<|channel|>analysis<|message|>", ids)
+
+    def after(self, mark, ids):
+        """The text from the mark's last appearance to the end of that message."""
+        mark, end = self.encode(mark), self.encode("<|end|>")[0]
+        at = next((i for i in range(len(ids) - len(mark), -1, -1) if ids[i : i + len(mark)] == mark), None)
+        if at is None:
+            return ""
+        text = ids[at + len(mark) :]
+        return self.decode(text[: text.index(end)] if end in text else text)
+
+
+class FolderTokenizer:
+    """The same for a model's folder, through the transformers library."""
+
+    def __init__(self, folder):
+        from transformers import AutoTokenizer
+
+        self.tok = AutoTokenizer.from_pretrained(folder)
+        self.ends = {self.tok.eos_token_id}
+
+    def chat(self, messages):
+        made = self.tok.apply_chat_template(messages, add_generation_prompt=True, return_dict=True)
+        return made["input_ids"]
+
+    def answer(self, ids):
+        return self.tok.decode(ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+
+    def thinking(self, ids):
+        return ""
