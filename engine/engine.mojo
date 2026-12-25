@@ -13,6 +13,7 @@ from weights import block, pack, packed_size, unpack
 
 comptime READERS = 4  # threads that read experts from the file
 comptime PAIRS_READERS = 8  # threads that read n-gram rows from disk in parallel
+comptime DRAFT_MAX = 8  # most tokens verified in one speculative step
 
 
 struct Lent(Copyable, Movable):
@@ -61,6 +62,7 @@ struct Recorded(Movable):
     var row: DeviceBuffer[DType.float32]
     var ends: DeviceBuffer[DType.uint32]
     var start: DeviceBuffer[DType.int64]
+    var return_n: List[Int64]
     var inputs: Inputs
     var given: List[Int]
     var logits: Int
@@ -71,6 +73,7 @@ struct Recorded(Movable):
         self.row = e.gpu.enqueue_create_buffer[DType.float32](n * e.about.row_width())
         self.ends = e.gpu.enqueue_create_buffer[DType.uint32](2)
         self.start = e.gpu.enqueue_create_buffer[DType.int64](1)
+        self.return_n = [Int64(n)]
         var ends: List[UInt32] = [0, UInt32(n)]
         self.ends.enqueue_copy_from(Span(ends))
         e.gpu.synchronize()
@@ -79,6 +82,8 @@ struct Recorded(Movable):
         self.inputs.lend(e.max, Int(self.row.unsafe_ptr()), [n, e.about.row_width()], F32)
         self.inputs.lend(e.max, Int(self.ends.unsafe_ptr()), [2], U32)
         self.inputs.lend(e.max, Int(self.start.unsafe_ptr()), [1], I64)
+        if e.about.speculative:
+            self.inputs.lend(e.max, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
         for x in e.staying:
             self.inputs.lend(e.max, x.address, x.shape.copy(), x.dtype, x.on_host)
         self.given = self.inputs.tensors(e.max)
@@ -115,8 +120,10 @@ struct Engine(Movable):
     var recorded: List[Optional[ArcPointer[Recorded]]]
     var rows: HostBuffer[DType.float32]  # on their way to VRAM
     var start: HostBuffer[DType.int64]
+    var return_n: List[Int64]
     var logits: HostBuffer[DType.float32]  # of the last token read, once `finish` has been called
-    var token: HostBuffer[DType.int64]  # the likeliest next one
+    var token: HostBuffer[DType.int64]  # the likeliest next token(s), up to DRAFT_MAX
+    var out_n: Int
 
     def __init__(out self, var about: Model, length: Int, vram: Int = 0, keep: Int = -1, slots: Int = 0) raises:
         """`vram`: the most bytes to use, 0 for what is free. `keep`: bytes of RAM for other conversations, -1 for what the PC can spare.
@@ -133,7 +140,9 @@ struct Engine(Movable):
         self.gpu = DeviceContext()
         # MAX sizes its pinned pool from the first request: after a large one it grows far past what is asked for
         self.start = self.gpu.enqueue_create_host_buffer[DType.int64](MIB // 8)
-        self.token = self.gpu.enqueue_create_host_buffer[DType.int64](1)
+        self.return_n = [Int64(1)]
+        self.token = self.gpu.enqueue_create_host_buffer[DType.int64](DRAFT_MAX)
+        self.out_n = 1
         self.rows = self.gpu.enqueue_create_host_buffer[DType.float32](about.chunk * about.row_width())
         self.logits = self.gpu.enqueue_create_host_buffer[DType.float32](about.vocab)
         self.weights = Mapped(about.folder + "/weights.bin")
@@ -286,6 +295,9 @@ struct Engine(Movable):
         inputs.lend(m, Int(self.rows.unsafe_ptr()), [n, self.about.row_width()], F32)
         inputs.lend(m, Int(ends.unsafe_ptr()), [2], U32)
         inputs.lend(m, Int(self.start.unsafe_ptr()), [1], I64)
+        if self.about.speculative:
+            self.return_n[0] = Int64(1)
+            inputs.lend(m, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
         for x in self.staying:
             inputs.lend(m, x.address, x.shape.copy(), x.dtype, x.on_host)
         var out = m.lib.call["M_executeModelSync", Int](m.ctx, self.graph, inputs.map, m.status)
@@ -293,7 +305,7 @@ struct Engine(Movable):
         m.check("reading")
         var a = tensor(m, out, "output0")
         var b = tensor(m, out, "output1")
-        self.fetch(data(m, a), data(m, b), logits)
+        self.fetch(data(m, a), data(m, b), logits, 1)
         for t in [a, b]:
             m.lib.call["M_freeTensor"](t)
         m.lib.call["M_freeAsyncTensorMap"](out)
@@ -311,20 +323,25 @@ struct Engine(Movable):
         m.lib.call["M_replayModelSync"](m.ctx, self.graph, Int(key.unsafe_ptr()), 1, Int(r[].given.unsafe_ptr()), len(r[].given), m.status)
         _ = key^
         m.check("writing")
-        self.fetch(r[].logits, r[].token, logits)
+        self.fetch(r[].logits, r[].token, logits, n if self.about.speculative else 1)
 
-    def fetch(self, logits: Int, token: Int, both: Bool) raises:
+    def fetch(mut self, logits: Int, token: Int, both: Bool, out_n: Int = 1) raises:
         """Waits for the GPU, and brings back what a step has made."""
         self.max.wait()
-        var a = DeviceBuffer[DType.float32](self.gpu, Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=logits), self.about.vocab, owning=False)
-        var b = DeviceBuffer[DType.int64](self.gpu, Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=token), 1, owning=False)
+        self.out_n = out_n
+        var last_logits = logits + (out_n - 1) * self.about.vocab * NUMBER
+        var a = DeviceBuffer[DType.float32](self.gpu, Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=last_logits), self.about.vocab, owning=False)
+        var b = DeviceBuffer[DType.int64](self.gpu, Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=token), out_n, owning=False)
         if both:
             self.logits.enqueue_copy_from(a)
-        self.token.enqueue_copy_from(b)
+        self.token.create_sub_buffer[DType.int64](0, out_n).enqueue_copy_from(b)
         self.gpu.synchronize()
 
     def likeliest(self) -> Int:
-        return Int(self.token[0])
+        return Int(self.token[self.out_n - 1])
+
+    def predicted(self, i: Int) -> Int:
+        return Int(self.token[i])
 
     # Many
 

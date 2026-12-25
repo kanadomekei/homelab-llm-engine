@@ -161,8 +161,8 @@ def max_config(c, max_len):
         num_global_key_value_heads=c.kv_heads[far],
         attention_k_eq_v=True,
         sliding_window=c.window,
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        return_logits=ReturnLogits.VARIABLE,
+        return_hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
     )
     return SimpleNamespace(
         text_config=text,
@@ -173,9 +173,9 @@ def max_config(c, max_len):
     )
 
 
-def run(model, rows, conversation, offsets):
-    (logits,) = model(rows, conversation, conversation, None, offsets, None, None)
-    return logits
+def run(model, rows, conversation, offsets, return_n_logits):
+    out = model(rows, conversation, conversation, return_n_logits, offsets, None, None)
+    return out[1]
 
 
 def model(c, max_len, dev):
@@ -189,12 +189,13 @@ def model(c, max_len, dev):
             layer.self_attn.replace(l, c)
             layer.mlp = Dense4(c.dim, c.dense, BETWEEN, GELU)
             layer.moe_block = CachedExperts(layer.moe_block, l, c, places, BETWEEN, GELU)
-        return Whole(m, places, run)
+        return Whole(m, places, run, speculative=True)
 
 
 class Gemma4(Borrowed):
     Config = Config
     working = 240_000
+    speculative = True
 
     def build(self):
         self.words_scale = self.c.dim**0.5

@@ -103,6 +103,7 @@ def main(path, out):
         "window": c.window,
         "near": [bool(n) for n in c.near],
         "kv_fp8": bool(KV_FP8),
+        "speculative": bool(e.speculative),
         # [keys and values, positions, heads, numbers of a head], with 0 positions where they grow with the conversation
         "memories": [
             shape if len(shape) == 1 else [2, shape[1] if c.near[l] else 0, *shape[2:]]

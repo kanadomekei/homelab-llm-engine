@@ -8,6 +8,32 @@ from json import Value
 from tokenizer import Tokenizer
 
 
+comptime NGRAM = 3  # trailing tokens matched in conversation history for speculative draft
+comptime VERIFY = 4  # tokens verified in one CUDA Graph replay (1 known + 3 drafted)
+
+
+def propose(prompt: List[Int], written: List[Int]) -> List[Int]:
+    """Finds the most recent 3-gram match in `prompt + written` and proposes `VERIFY` tokens `[last, d1, d2, d3]`."""
+    var p = len(prompt)
+    var w = len(written)
+    var total = p + w
+    if total < NGRAM + VERIFY:
+        return []
+
+    def at(idx: Int) {imm} -> Int:
+        return prompt[idx] if idx < p else written[idx - p]
+
+    var a = at(total - 3)
+    var b = at(total - 2)
+    var c = at(total - 1)
+    # Search backwards so the most recent matching phrase (e.g. edited code) wins
+    var limit = max(0, total - 4096)
+    for i in range(total - VERIFY - 1, limit + 1, -1):
+        if at(i) == c and at(i - 1) == b and at(i - 2) == a:
+            return [c, at(i + 1), at(i + 2), at(i + 3)]
+    return []
+
+
 struct Answering(Movable):
     var reading: Reading
     var picker: Picker
@@ -37,14 +63,34 @@ struct Answering(Movable):
         return len(self.reading.ids)
 
     def next(mut self, mut e: Engine, tok: Tokenizer) raises -> List[Piece]:
-        """Reads some of the conversation, or writes a token. Returns what is new of the answer."""
+        """Reads some of the conversation, or writes one (or up to VERIFY speculatively) token(s)."""
         var n = len(self.written)
         if n == 0:
             if not self.reading.next(e):
                 return []
         else:
             var by_chance = self.picker.chance or Bool(self.form) or len(self.openings) > 0
-            e.step([self.written[n - 1]], self.tokens() + n - 1, by_chance)
+            var pos = self.tokens() + n - 1
+            if not by_chance and e.about.speculative and not e.past.fixed and n + VERIFY <= self.most and pos + VERIFY < e.length:
+                var draft = propose(self.reading.ids, self.written)
+                if len(draft) == VERIFY:
+                    e.step(Span(draft), pos, False)
+                    var out = List[Piece]()
+                    var accepted = 0
+                    for k in range(VERIFY):
+                        var pred = e.predicted(k)
+                        self.written.append(pred)
+                        accepted += 1
+                        for piece in self.reader.add(tok, pred):
+                            out.append(piece.copy())
+                        self.complete = tok.is_end(pred)
+                        self.finished = self.complete or len(self.written) >= self.most or pos + accepted >= e.length
+                        if self.finished or k + 1 == VERIFY or pred != draft[k + 1]:
+                            break
+                    if len(e.past.held) > pos + accepted:
+                        e.past.held.shrink(pos + accepted)
+                    return out^
+            e.step([self.written[n - 1]], pos, by_chance)
         var token = self.pick(e, tok)
         self.written.append(token)
         self.complete = tok.is_end(token)

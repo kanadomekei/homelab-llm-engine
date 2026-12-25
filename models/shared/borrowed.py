@@ -39,23 +39,29 @@ def memory_of(c, l, max_len, spare=None):
 
 
 class Whole(Module):
-    """MAX's model with every memory it needs as an input. Returns the logits and the likeliest token."""
+    """MAX's model with every memory it needs as an input. Returns the logits and the likeliest token(s)."""
 
-    def __init__(self, model, places, run, without=0, memories=None):
-        """`run(model, rows, conversation, offsets)` calls MAX's model and gives the last token's logits. The first `without` layers have
+    def __init__(self, model, places, run, without=0, memories=None, speculative=False):
+        """`run(model, rows, conversation, offsets[, return_n_logits])` calls MAX's model and gives logits. The first `without` layers have
         no experts. `memories`: how many there are, if not one for each layer."""
         super().__init__()
         self.memories = memories
         self.without = without
+        self.speculative = speculative
         self.model, self.run = model, run
         self.places = lambda: places  # hidden from Module, which looks for weights in its attributes
 
     def forward(self, rows, offsets, start, *rest):
+        if self.speculative:
+            return_n_logits, rest = rest[0], rest[1:]
         n = self.memories or len(self.model.layers)
         conversation, (state, one, *experts) = Conversation(rest[:n], start), rest[n:]
         for l in range(len(self.model.layers)):
             at = 4 * (l - self.without)
             self.places()[l] = state, *experts[max(at, 0) : max(at + 4, 0)], one
+        if self.speculative:
+            logits = self.run(self.model, rows, conversation, offsets, return_n_logits)
+            return logits, F.argmax(logits, axis=-1).reshape([-1])
         logits = self.run(self.model, rows, conversation, offsets)
         return logits, F.argmax(logits, axis=-1).reshape([1])
 
@@ -66,6 +72,7 @@ class Borrowed:
     Config = None
     working = None  # bytes of VRAM for each token that is read at once, as measured
     words_scale = 1  # what the word table's rows are multiplied by
+    speculative = False  # whether the graph takes return_n_logits and returns multi-token argmax
     pack = staticmethod(pack)  # the experts' weights from the file's layout to the kernels'
 
     # What stays open in a prepared graph has a name here instead of a number.
@@ -151,6 +158,7 @@ class Borrowed:
             TensorType(F32, ["tokens", c.dim + c.beside], GPU),
             TensorType(DType.uint32, [2], GPU),
             TensorType(DType.int64, [1], GPU),
+            *([TensorType(DType.int64, [1], DeviceRef.CPU())] if self.speculative else []),
             *map(memory, range(len(c.fixed))),
             BufferType(DType.int32, [c.layers, self.state], GPU),
             TensorType(F32, [1, 1], GPU),

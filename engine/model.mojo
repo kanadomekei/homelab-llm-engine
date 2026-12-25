@@ -121,6 +121,7 @@ struct Model(Movable):
     var words: Tensor
     var words_scale: Float32
     var pairs: Optional[Pairs]
+    var speculative: Bool  # whether the graph takes return_n_logits and returns multi-token argmax
     var expert_shapes: List[List[Int]]  # an expert's two matrices, in bytes
     var expert_files: List[List[List[Tensor]]]  # for each layer that has experts, and matrix: what lies one above the other
     var weight_names: List[String]
@@ -170,6 +171,7 @@ struct Model(Movable):
         self.working = v["working"].number
         self.words = Tensor(v["words"])
         self.words_scale = Float32(v["words_scale"].as_float())
+        self.speculative = v.get("speculative").true()
         if v["pairs"].kind == OBJECT:
             var p = Pairs(v["pairs"])
             self.beside = p.beside()
