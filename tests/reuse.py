@@ -37,7 +37,6 @@ def follow(ids, answer, again):
     t = time.perf_counter()
     out = [e.prefill(ids[kept:], kept)[1][-1]]
     seconds = time.perf_counter() - t
-    e.past.wish(len(ids))  # as Engine.stream does
     for i, token in enumerate(answer):
         out.append(to_host(e.step([token], len(ids) + i)[0])[0].copy())
     return np.stack(out), len(ids) - kept, seconds
@@ -69,7 +68,7 @@ def check(name, first, ids, answer, read, exact=False):
     equal = ", the same bit for bit" if np.array_equal(ours, whole) else ""
     say(
         f"{name}: {left} of {len(ids)} tokens read, {slow:.2f} s -> {fast:.2f} s; same top token {same:.1%}, "
-        f"log-probabilities off by {off:.3f}{equal}  {'OK' if ok else f'FAIL, {read} were to be read'}"
+        f"log-probabilities off by {off:.3f}{equal}  {'OK' if ok else f'FAIL, {read} were to be read' + ', the same bit for bit' * exact}"
     )
 
 
@@ -90,7 +89,9 @@ say(
 )
 
 talk, talk_2 = (prompt, answer), (other["prompt"], other["ids"])
-check("the same chunks", [(prompt[: 2 * CHUNK], [])], prompt, answer[:8], len(prompt) - 2 * CHUNK, exact=True)
+# the end of a prompt may be read on its own (`tail`): with another end, both are cut at the same places
+start = prompt[: 2 * CHUNK] + question[: e.past.tail]
+check("the same chunks", [(start, [])], prompt, answer[:8], len(prompt) - 2 * CHUNK, exact=True)
 check("a new question", [talk], next_one, answer[:48], len(question))
 changed = prompt[:1500] + question + prompt[1600:]
 points = (
@@ -102,7 +103,7 @@ begin = common(prompt, other["prompt"])  # the template's own words
 if e.past.near and sum(map(len, talk_2)) > e.past.circle:
     begin = 0  # their windows are gone
 check("another conversation", [talk_2], prompt, answer[:32], len(prompt) - begin)
-check("the same prompt again", [talk], prompt, answer[:32], 1)
+check("the same prompt again", [talk], prompt, answer[:32], max(e.past.tail, 1))
 check("back to the first of two", [talk, talk_2], next_one, answer[:48], len(question))
 check(
     "back and forth",
@@ -113,10 +114,9 @@ check(
 )
 # what a model thinks before its answer is left out of its next question
 thought = (answer * 8)[: 2 * CHUNK + e.c.window]
-check("after a long thought", [(prompt, thought)], prompt + question, answer[:32], len(question))
-check(
-    "that, in two conversations", [(prompt, thought), talk_2], prompt + question, answer[:32], len(question)
-)
+left = len(question) + e.past.tail
+check("after a long thought", [(prompt, thought)], prompt + question, answer[:32], left)
+check("that, in two conversations", [(prompt, thought), talk_2], prompt + question, answer[:32], left)
 check(
     "its question ends differently",
     [(prompt, thought), talk_2],

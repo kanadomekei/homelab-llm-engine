@@ -2,6 +2,7 @@
 
 import time
 from contextlib import contextmanager
+from itertools import pairwise
 from typing import NamedTuple
 
 import numpy as np
@@ -124,12 +125,16 @@ class Engine(Runtime):
 
     def prefill(self, ids, start=0):
         """Feeds the prompt in chunks; returns the likeliest next token and the logits of every chunk, joined."""
-        rows = []
-        for i, a in enumerate(range(0, len(ids), self.chunk)):
-            if self.past and i and i % self.past.sparse == 0:
-                self.past.wish(start + a)
-            logits, token = map(to_host, self.step(ids[a : a + self.chunk], start + a))
+        rows, n, past = [], len(ids), self.past
+        # the last few tokens apart, if the next question may go back to where they begin
+        stop = max(n - past.tail, 0) if past else n
+        for i, (a, b) in enumerate(pairwise(sorted({*range(0, n, self.chunk), stop, n}))):
+            if past and a and (i % past.sparse == 0 or a == stop):
+                past.wish(start + a)
+            logits, token = map(to_host, self.step(ids[a:b], start + a))
             rows.append(logits)
+        if past:
+            past.wish(start + stop)
         return token.item(), np.concatenate(rows)
 
     def in_memory(self, ids):
@@ -156,8 +161,6 @@ class Engine(Runtime):
         """
         reused = self.recall(prompt) if self.reuses else 0
         token, logits = self.prefill(prompt[reused:], reused)
-        if self.past:
-            self.past.wish(len(prompt))
         token = choose(logits[-1]) if choose else token
         yield token
         for at in range(len(prompt), min(len(prompt) + new - 1, self.max_len)):

@@ -15,6 +15,8 @@ port = int(sys.argv[1]) if len(sys.argv) > 1 else 8090
 key = sys.argv[2] if len(sys.argv) > 2 else "none"
 client = openai.OpenAI(base_url=f"http://127.0.0.1:{port}/v1", api_key=key, max_retries=0, timeout=120)
 model = client.models.list().data[0].id
+# Qwen thinks for thousands of tokens where the others need few
+brief = {"reasoning_effort": "none"} if "qwen" in model.lower() else {}
 failed = 0
 
 
@@ -97,7 +99,8 @@ cut = read(ask(count, stop=["5"], stream=True))
 check("a stop text in a stream", "4" in cut[1] and "5" not in cut[1] and cut[2] == "stop", cut[1])
 story = "Invent a name for a cat. Answer with the name only."
 names = [
-    ask(story, temperature=1, seed=s, max_tokens=600).choices[0].message.content for s in (4, 1, 1, 2, 3)
+    ask(story, temperature=1, seed=s, max_tokens=600, **brief).choices[0].message.content
+    for s in (4, 1, 1, 2, 3)
 ]
 check("chance, and the same seed", len(set(names)) > 1 and names[1] == names[2], names)
 check("top_p", bool(ask(story, temperature=1, top_p=0.9).choices[0].message.content))
@@ -261,7 +264,11 @@ for name, more in {
     check(name, reason == "stop" and right(made), (reason, usage.completion_tokens, made, thought[:30]))
 asked = ask("What will the weather be in Oslo tomorrow?", response_format=form, tools=tools).choices[0]
 check("a call where a form is wanted", asked.finish_reason == "tool_calls", asked.message)
-made = ask("Say hello, in plain words, without any JSON.", response_format=form).choices[0].message.content
+made = (
+    ask("Say hello, in plain words, without any JSON.", response_format=form, **brief)
+    .choices[0]
+    .message.content
+)
 check("a schema that does not suit the question", right(made), made)
 long = {"messages": "Count from 1 to 300, with a line for each.", "max_tokens": 200}
 speeds = []
@@ -276,13 +283,21 @@ for i, _ in enumerate(leaving):
     if i == 10:
         break
 leaving.close()
-start = time.time()
-ask("Hi", max_tokens=1)
-check(
-    "a client that leaves stops its answer",
-    time.time() - start < 3,
-    f"{time.time() - start:.2f} s until the next",
-)
+
+
+def next_one(name):
+    start = time.time()
+    ask("Hi", max_tokens=1)
+    check(name, time.time() - start < 3, f"{time.time() - start:.2f} s until the next")
+
+
+next_one("a client that leaves a stream stops its answer")
+try:
+    ask("Write a very long story about the sea.", timeout=1.5)
+except openai.APITimeoutError:
+    next_one("a client that leaves before its answer is whole")
+else:
+    check("a client that leaves before its answer is whole", False, "the answer came too soon")
 
 refused(
     "an image",

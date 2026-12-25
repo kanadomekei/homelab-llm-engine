@@ -4,9 +4,10 @@ import json
 from datetime import datetime
 
 import jinja2
+import jinja2.ext
 from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalizers, pre_tokenizers
 
-from engine.answers import GemmaReader, HarmonyReader, Reader
+from engine.answers import GemmaReader, HarmonyReader, QwenReader, Reader
 from engine.sampling import USUAL, usual
 
 MARKS = 3, 4  # GGUF's types of the tokens that are not text
@@ -24,6 +25,28 @@ GPT_4O = "|".join(
         r"\s+",
     ]
 )
+# The same for Qwen3.5 and 3.6 (their tokenizer.json, Apache 2.0)
+QWEN_35 = "|".join(
+    [
+        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)",
+        r"[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+",
+        r"\p{N}",
+        r" ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*",
+        r"\s*[\r\n]+",
+        r"\s+(?!\S)",
+        r"\s+",
+    ]
+)
+
+
+class Generation(jinja2.ext.Extension):
+    """{% generation %} ... {% endgeneration %} in a template marks what the model wrote, for training. Here it changes nothing."""
+
+    tags = {"generation"}
+
+    def parse(self, parser):
+        next(parser.stream)
+        return parser.parse_statements(["name:endgeneration"], drop_needle=True)
 
 
 def _refuse(message):
@@ -35,6 +58,8 @@ def tokenizer(meta):
     kind = meta["tokenizer.ggml.model"], meta.get("tokenizer.ggml.pre")
     if kind == ("gpt2", "gpt-4o"):
         return Gpt4oTokenizer(meta)
+    if kind == ("gpt2", "qwen35"):
+        return QwenTokenizer(meta)
     assert kind[0] == "gemma4", f"no tokenizer for {kind}"
     return GemmaTokenizer(meta)
 
@@ -50,7 +75,9 @@ class GgufTokenizer:
         self.usual = usual(meta)  # how to pick tokens by chance
         self.tok.add_special_tokens([AddedToken(w, special=True, normalized=False) for w in control])
 
-        env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"])
+        env = jinja2.Environment(
+            trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols", Generation]
+        )
         env.filters["tojson"] = lambda x, **_: json.dumps(
             x, ensure_ascii=False
         )  # jinja2's own is for web pages
@@ -104,9 +131,13 @@ class GgufTokenizer:
         """The marks of a thought and of a call, if they can come in the place of an answer's first word."""
         return None, None
 
-    def reader(self, prompt=()):
-        """Sorts the tokens of one answer (answers.py). `prompt`: the tokens before it."""
-        return self.READER(self, prompt)
+    def begin_call(self, name, prompt=()):
+        """What an answer to `prompt` begins with that calls this tool."""
+        raise NotImplementedError
+
+    def reader(self, prompt=(), tools=None):
+        """Sorts the tokens of one answer (answers.py). `prompt`: the tokens before it. `tools`: those it can call."""
+        return self.READER(self, prompt, tools)
 
     def answer(self, ids):
         """The text of an answer, without what the model thought before it."""
@@ -130,8 +161,7 @@ class GemmaTokenizer(GgufTokenizer):
     def settings(self, effort):
         return {"enable_thinking": effort not in (None, "none")}
 
-    def begin_call(self, name):
-        """What an answer begins with that calls this tool."""
+    def begin_call(self, name, prompt=()):
         return self.encode("<|tool_call>call:" + name + "{")
 
     def words_to_tokens(self, numbers, merges):
@@ -143,11 +173,9 @@ class GemmaTokenizer(GgufTokenizer):
         return tok
 
 
-class Gpt4oTokenizer(GgufTokenizer):
-    """gpt-oss."""
+class ByteTokenizer(GgufTokenizer):
+    """For models whose tokens are written in letters that stand for bytes. CUT is how a text is cut before it looks for tokens."""
 
-    READER = HarmonyReader
-    END_MARKS = ("<|call|>",)
     # the letters that stand for the bytes 0 to 255: themselves if they can be seen, else the next free one from 256 on
     SEEN = [*range(33, 127), *range(161, 173), *range(174, 256)]
     BYTES = {chr(b): b for b in SEEN} | {
@@ -157,11 +185,26 @@ class Gpt4oTokenizer(GgufTokenizer):
     def to_bytes(self, word):
         return bytes(self.BYTES[letter] for letter in word)
 
+    def words_to_tokens(self, numbers, merges):
+        tok = Tokenizer(models.BPE(numbers, merges))
+        cut = pre_tokenizers.Split(Regex(self.CUT), "isolated")
+        as_bytes = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+        tok.pre_tokenizer = pre_tokenizers.Sequence([cut, as_bytes])
+        tok.decoder = decoders.ByteLevel()
+        return tok
+
+
+class Gpt4oTokenizer(ByteTokenizer):
+    """gpt-oss."""
+
+    READER = HarmonyReader
+    END_MARKS = ("<|call|>",)
+    CUT = GPT_4O
+
     def settings(self, effort):
         return {"reasoning_effort": "low" if effort == "none" else effort} if effort else {}
 
-    def begin_call(self, name):
-        """What an answer begins with that calls this tool."""
+    def begin_call(self, name, prompt=()):
         return self.encode(f"<|channel|>commentary to=functions.{name} <|constrain|>json<|message|>")
 
     def arrange(self, messages):
@@ -184,13 +227,28 @@ class Gpt4oTokenizer(GgufTokenizer):
                     out.append(results[call["id"]])
         return out
 
+
+class QwenTokenizer(ByteTokenizer):
+    """Qwen3.5 and 3.6."""
+
+    READER = QwenReader
+    END_MARKS = ("<|endoftext|>",)
+    CUT = QWEN_35
+
     def words_to_tokens(self, numbers, merges):
-        tok = Tokenizer(models.BPE(numbers, merges))
-        cut = pre_tokenizers.Split(Regex(GPT_4O), "isolated")
-        as_bytes = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
-        tok.pre_tokenizer = pre_tokenizers.Sequence([cut, as_bytes])
-        tok.decoder = decoders.ByteLevel()
+        tok = super().words_to_tokens(numbers, merges)
+        tok.normalizer = normalizers.NFC()
         return tok
+
+    def settings(self, effort):
+        return {"enable_thinking": effort != "none"} if effort else {}
+
+    def instead_of_answer(self, tools):
+        return None, self.encode("<tool_call>")[0] if tools else None
+
+    def begin_call(self, name, prompt=()):
+        thinking = self.READER(self, prompt).kind == "thinking"  # then the prompt has opened a thought
+        return self.encode(("</think>\n\n" if thinking else "") + f"<tool_call>\n<function={name}>\n")
 
 
 class FolderTokenizer:
@@ -211,7 +269,7 @@ class FolderTokenizer:
     def decode(self, ids):
         return self.tok.decode(ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)
 
-    def reader(self, prompt=()):
+    def reader(self, prompt=(), tools=None):
         return Reader(self)
 
     answer = decode

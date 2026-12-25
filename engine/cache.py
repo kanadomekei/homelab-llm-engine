@@ -6,7 +6,7 @@ from max.driver import Buffer
 from max.dtype import DType
 
 # The layout of one layer's state row, as in gpu/state.mojo.
-MAX_EXPERTS = 128
+MAX_EXPERTS = 256
 OWNER = 0  # one number for each slot: the expert it holds, plus one; 0 = empty
 STAMP = MAX_EXPERTS
 CLOCK = 2 * MAX_EXPERTS

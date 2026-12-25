@@ -12,7 +12,8 @@ KERNELS = [ROOT / "engine/gpu"]  # the custom GPU operations a graph must list
 BF, F16, F32, I8, U8 = DType.bfloat16, DType.float16, DType.float32, DType.int8, DType.uint8
 GPU = DeviceRef.GPU()
 WEIGHT = {8: I8, 16: BF}
-SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in gpu/product.mojo
+SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in gpu/numbers.mojo
+Q4_0, MXFP4, Q4_K = 0, 1, 2  # the forms of 4-bit weights, as there
 
 
 def number(value, dtype=DType.uint32):
@@ -104,11 +105,11 @@ def store(kv, k, v, start, window=0):
     ops.inplace_custom("attention.store", device=GPU, values=values)
 
 
-def turn(qkv, kv, start, heads, freq, window=0, size=1, bias=None, norms=None):
+def turn(qkv, kv, start, heads, freq, window=0, size=1, bias=None, norms=None, norm_values=True):
     """From the product with the attention's matrices, [tokens, all heads], to the queries [tokens, heads, head_dim].
 
     The keys and values go into the memory (see `store`). `bias` is added first. `norms` [2 * head_dim + 1]: the weights of the
-    queries' and keys' RMS norm, and its epsilon. Then queries and keys are turned by position as in `rope`.
+    queries' and keys' RMS norm, and its epsilon; `norm_values`: the values get one without weights. Then queries and keys are turned by position as in `rope`.
     """
     d = 2 * len(freq)
     extra = bias if bias is not None else norms
@@ -117,7 +118,12 @@ def turn(qkv, kv, start, heads, freq, window=0, size=1, bias=None, norms=None):
         "attention.turn",
         device=GPU,
         values=[qkv, kv, extra, speed, ops.reshape(start.to(GPU), [1]), number(int(window > 0))],
-        parameters={"HEAD": d, "BIASED": bias is not None, "NORMED": norms is not None},
+        parameters={
+            "HEAD": d,
+            "BIASED": bias is not None,
+            "NORMED": norms is not None,
+            "VALUES": norm_values,
+        },
         out_types=[TensorType(BF, [qkv.shape[0], heads, d], GPU)],
     )[0].tensor
 
@@ -139,6 +145,30 @@ def attend(q, kv, start, window=0, scaled=True, sinks=None):
     )[0].tensor
 
 
+# Attention with a memory of fixed size
+
+DELTA_HEADS, DELTA_KEYS, DELTA_HEAD = 32, 16, 128  # the sizes that gpu/delta.mojo is made for
+DELTA_MIXED = (2 * DELTA_KEYS + DELTA_HEADS) * DELTA_HEAD  # a token's queries, keys and values
+DELTA_IN = DELTA_MIXED + DELTA_HEADS * DELTA_HEAD + 2 * DELTA_HEADS
+DELTA_MEMORY = (
+    DELTA_HEADS * DELTA_HEAD**2 + 3 * DELTA_MIXED
+)  # one matrix a head, and the last three tokens' numbers
+
+
+def delta(x, memory, mix, extra, start):
+    """Linear attention, from the product with the layer's first matrix to the input of its last one. See gpu/delta.mojo."""
+    n = x.shape[0]
+    return ops.inplace_custom(
+        "delta.step",
+        device=GPU,
+        values=[x, memory, mix, extra, ops.reshape(start.to(GPU), [1])],
+        out_types=[
+            TensorType(BF, [n, DELTA_HEADS * DELTA_HEAD], GPU),
+            TensorType(F32, [n, DELTA_MIXED + 2 * DELTA_HEADS], GPU),
+        ],
+    )[0].tensor
+
+
 # Experts
 
 
@@ -147,12 +177,12 @@ def scale_shapes(c, bits):
     return [[c.experts, 2 * c.ffn], [c.experts, c.dim]] if bits == 8 else [[1, 1]] * 2
 
 
-def moe_while_copying(x, weight, index, l, state, pools, hosts, scales, c, act=SILU, mx=False):
+def moe_while_copying(x, weight, index, l, state, pools, hosts, scales, c, act=SILU, form=Q4_0):
     """The experts of layer `l`: computes with those already in VRAM while the missing ones arrive.
 
     `index` and `weight` [tokens, k] say which experts each token uses, and how much. `pools` are the two matrices' slots in
-    VRAM, `hosts` all their experts in RAM. `act` is what goes between an expert's matrices. With `mx` the 4-bit weights are MXFP4
-    (gguf.pack_mx), and `scales` are the two matrices' biases.
+    VRAM, `hosts` all their experts in RAM. `act` is what goes between an expert's matrices. `form` is that of 4-bit weights.
+    With MXFP4, `scales` are the two matrices' biases.
     """
     order, starts, restore, *_ = moe_create_indices(ops.reshape(index, [-1]), c.experts)
     tokens, rows, four = x.shape[0], order.shape[0], pools[0].dtype == U8
@@ -161,7 +191,7 @@ def moe_while_copying(x, weight, index, l, state, pools, hosts, scales, c, act=S
         "expert_cache.moe",
         device=GPU,
         values=[x, order, starts, state, *pools, *hosts, *scales, number(l)],
-        parameters={"ACT": act, "MX": mx, "K": c.k},
+        parameters={"ACT": act, "FORM": form, "K": c.k},
         out_types=[
             TensorType(BF, [rows, c.dim], GPU),
             TensorType(BF, [8 if four else rows, 2 * c.ffn], GPU),

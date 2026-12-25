@@ -20,7 +20,7 @@ from max.tensor.sharding import DeviceMesh
 
 from engine.borrowed import Borrowed, Whole
 from engine.gguf import pack_mx, split_8, unpack_8
-from engine.layers import BF, CLAMPED, F32, GPU, attend, rope_frequencies, turn
+from engine.layers import BF, CLAMPED, F32, GPU, MXFP4, attend, rope_frequencies, turn
 from engine.modules import CachedExperts, Linear8, Rows
 
 KINDS = {True: "sliding_attention", False: "full_attention"}
@@ -158,7 +158,7 @@ class GptOss(Borrowed):
             for l, layer in enumerate(m.layers):
                 layer.self_attn.__class__ = OwnAttention
                 layer.self_attn.replace(l, c)
-                layer.mlp = CachedExperts(layer.mlp, l, c, places, F32, CLAMPED, mx=True)
+                layer.mlp = CachedExperts(layer.mlp, l, c, places, F32, CLAMPED, form=MXFP4)
             return Whole(m, places, run)
 
     def weights(self):

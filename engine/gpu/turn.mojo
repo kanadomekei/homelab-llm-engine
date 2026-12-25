@@ -17,7 +17,7 @@ comptime THREADS = 128
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(THREADS)))
 @__name(t"attention_turn_{HEAD}")
 def _turn_kernel[
-    HEAD: Int, BIASED: Bool, NORMED: Bool
+    HEAD: Int, BIASED: Bool, NORMED: Bool, VALUES: Bool
 ](
     q: MutPointer[BFloat16, MutUntrackedOrigin],
     kv: MutPointer[BFloat16, MutUntrackedOrigin],
@@ -62,8 +62,9 @@ def _turn_kernel[
     comptime if NORMED:  # `extra` is the queries' and the keys' weights, then the number that keeps the root from being 0
         var most = warp.sum((a * a + b * b).reduce_add())
         var by = 1 / sqrt(most / Float32(HEAD) + extra[unsafe_offset=2 * HEAD])
-        a *= by
-        b *= by
+        if VALUES or part < heads + kv_heads:
+            a *= by
+            b *= by
 
     var is_query = part < heads
     var is_key = not is_query and part < heads + kv_heads
@@ -97,12 +98,12 @@ struct AttentionTurn:
 
     Gives the queries, and puts the keys and values into `kv` [2, positions, kv_heads, HEAD] from position `start`. With `circle` the positions go round.
     `speed` [HEAD / 2 + 1]: how far each pair (i, i + HEAD / 2) turns from one position to the next, then what all are multiplied by.
-    With BIASED, `extra` [columns] is added first. With NORMED, every head is brought to length one a number, and `extra` [2 * HEAD + 1]
-    holds the weights for queries and keys, and what is added under the root.
+    With BIASED, `extra` [columns] is added first. With NORMED, every head is brought to length one a number (the values only with VALUES),
+    and `extra` [2 * HEAD + 1] holds the weights for queries and keys, and what is added under the root.
     """
 
     @staticmethod
-    def execute[HEAD: Int, BIASED: Bool, NORMED: Bool](
+    def execute[HEAD: Int, BIASED: Bool, NORMED: Bool, VALUES: Bool](
         q: Some[Output & Tensor],
         qkv: Some[Input & Tensor],
         kv: Some[MutableInput & Tensor],
@@ -136,7 +137,7 @@ struct AttentionTurn:
             fits = fits and Int(extra_t.dim[0]()) == 2 * HEAD + 1
         if not fits:
             raise Error("attention.turn: shapes do not fit")
-        ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED]](
+        ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED, VALUES]](
             q_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
             kv_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
             qkv_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),

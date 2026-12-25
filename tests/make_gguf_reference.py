@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[0] = str(ROOT)
-from support.llama_server import LlamaServer, limits
+from support.llama_server import LlamaServer, limits, room_for
 
 ARGS = "-ngl all -cmoe --moe-cache-mib 3713 -lm none -b 2048 -ub 2048 --ctx-size {} --parallel 1 --jinja --no-webui"
 
@@ -88,7 +88,7 @@ def main():
     new = int(sys.argv[3]) if len(sys.argv) > 3 else 128
     kind = "".join(sys.argv[4:])
     args = ARGS.format(32768 if kind == "longest" else 4096).split()
-    with LlamaServer(gguf, args, limits(6, "20g"), name="llama-reference", port=18098) as server:
+    with LlamaServer(gguf, args, limits(6, room_for(gguf)), name="llama-reference", port=18098) as server:
         if kind:
             prompts = {"long": long_prompts, "longest": longest_prompts}[kind](server)
         else:

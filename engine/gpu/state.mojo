@@ -3,7 +3,7 @@
 All zero means an empty cache. N is MAX_EXPERTS.
 """
 
-comptime MAX_EXPERTS = 128
+comptime MAX_EXPERTS = 256
 """Most experts, and most slots, per layer. Also the resolve kernel's thread count."""
 
 comptime OWNER = 0  # [N] expert held by each slot, plus one; 0 = empty

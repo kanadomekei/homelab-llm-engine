@@ -5,6 +5,10 @@ A token's keys and values depend only on the tokens up to it, so whatever two co
 
 Layers that see only the last `window` tokens keep little more than those, in a circle. To go back further, the engine leaves return
 points: the window before a position, saved to RAM just before new tokens would overwrite it.
+
+Layers with linear attention have a memory of fixed size that every token changes: a window of 0 positions. They go on only from where
+they are, or from a return point. The next question often begins a little before the end of the last one (the template's words that start
+an answer are not repeated), so the engine makes a stop there, `tail` tokens before the end, and leaves one.
 """
 
 from dataclasses import dataclass, replace
@@ -13,9 +17,11 @@ from math import prod
 import numpy as np
 
 from engine.cache import pinned
-from engine.layers import BF
 
 SLACK = 32  # the next question may write the last one's end differently, so a return point reaches back a little further
+TAIL = (
+    4  # tokens that start an answer and may be missing or different later, for layers with linear attention
+)
 LEAST = 256  # a conversation that would lose fewer tokens than this is not worth a move
 
 
@@ -50,19 +56,24 @@ class Kept:
 
 
 def size(buffers):
-    return sum(2 * prod(b.shape) for b in buffers)
+    return sum(b.dtype.size_in_bytes * prod(b.shape) for b in buffers)
 
 
 class Conversations:
-    """`held` is the engine's list of the tokens in VRAM, `memory` the layers' keys and values [2, positions, heads, head_dim]."""
+    """`held` is the engine's list of the tokens in VRAM, `memory` the layers' keys and values [2, positions, heads, head_dim], or
+    one row of numbers for linear attention. `near`: which layers have a window (or a memory of fixed size, then `window` is 0)."""
 
     def __init__(self, dev, held, memory, near, window, limit):
         self.dev, self.held, self.memory, self.window = dev, held, memory, window
         self.limit = limit  # bytes of RAM; 0 keeps nothing
         self.near = [l for l in range(len(memory)) if near[l]]
         self.far = [l for l in range(len(memory)) if not near[l]]
-        self.circle = min((memory[l].shape[1] for l in self.near), default=0)
-        window_size = size([memory[l] for l in self.near]) * window // max(self.circle, 1)
+        self.fixed = bool(self.near) and memory[self.near[0]].rank == 1
+        self.tail = TAIL if self.fixed and limit else 0
+        self.circle = 0 if self.fixed else min((memory[l].shape[1] for l in self.near), default=0)
+        window_size = size([memory[l] for l in self.near])
+        if not self.fixed:
+            window_size = window_size * window // max(self.circle, 1)
         self.sparse = 1 + 32 * window_size // max(
             limit, 1
         )  # long prompts get a return point every so many reads
@@ -79,6 +90,9 @@ class Conversations:
     def copy(self, l, first, end, host, skip=0, back=False):
         """Layer l's positions from `first` to `end`, to or from `host`'s positions from `skip` on."""
         kv = self.memory[l]
+        if kv.rank == 1:
+            kv.inplace_copy_from(host) if back else host.inplace_copy_from(kv)
+            return
         while first < end:
             at = first % kv.shape[1]
             n = min(end - first, kv.shape[1] - at)
@@ -89,9 +103,10 @@ class Conversations:
 
     def save(self, layers, first, end):
         """New buffers in RAM with these layers' positions. Makes room first."""
-        shapes = {l: [2, end - first, *self.memory[l].shape[2:]] for l in layers}
-        self.make_room(sum(2 * prod(s) for s in shapes.values()))
-        hosts = {l: pinned(self.dev, BF, s) for l, s in shapes.items()}
+        held = lambda b: b.shape if b.rank == 1 else [2, end - first, *b.shape[2:]]
+        kinds = {l: (self.memory[l].dtype, held(self.memory[l])) for l in layers}
+        self.make_room(sum(dtype.size_in_bytes * prod(shape) for dtype, shape in kinds.values()))
+        hosts = {l: pinned(self.dev, *kind) for l, kind in kinds.items()}
         for l, host in hosts.items():
             self.copy(l, first, end, host)
         return hosts
@@ -172,10 +187,11 @@ class Conversations:
     def keep(self):
         """Saves the conversation in VRAM to RAM."""
         n, tokens = len(self.held), np.array(self.held)
-        each = {l: size([self.memory[l]]) // self.memory[l].shape[1] for l in range(len(self.memory))}
+        far = sum(size([self.memory[l]]) // self.memory[l].shape[1] for l in self.far)
+        near = size([self.memory[l] for l in self.near])
         back = self.asked if self.asked <= n and self.can_return_to(self.asked) else n
         first = max(back - self.window - SLACK, self.oldest, 0)
-        if n * sum(each[l] for l in self.far) + (n - first) * sum(each[l] for l in self.near) > self.limit:
+        if n * far + (near if self.fixed else (n - first) * near // max(self.circle, 1)) > self.limit:
             return
         self.kept = [
             k for k in self.kept if common(k.tokens, tokens) < len(k.tokens)
@@ -193,6 +209,7 @@ class Conversations:
 
     def overwrite(self, start, end):
         """Called before the positions from `start` to `end` are written."""
+        assert not self.fixed or start in (0, self.oldest), "linear attention cannot go on from there"
         if start == 0:
             self.oldest = 0
         self.wishes = {p for p in self.wishes if p <= start}

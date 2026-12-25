@@ -9,7 +9,8 @@ from engine.gguf import GGUF
 from engine.tokenizer import tokenizer
 
 meta = GGUF(sys.argv[1]).meta
-tok, harmony = tokenizer(meta), meta["general.architecture"] == "gpt-oss"
+tok, kind = tokenizer(meta), meta["general.architecture"]
+harmony, qwen = kind == "gpt-oss", kind == "qwen35moe"
 failed = 0
 
 
@@ -19,9 +20,9 @@ def check(name, got, want):
     print("OK  " if got == want else f"FAIL {got!r}\n     instead of {want!r}\n    ", name, flush=True)
 
 
-def sort(text, prompt=()):
+def sort(text, prompt=(), tools=None):
     """The pieces of an answer, those of one kind joined."""
-    reader, out = tok.reader(prompt), []
+    reader, out = tok.reader(prompt, tools), []
     for kind, piece in [
         *(p for t in (tok.encode(text) if isinstance(text, str) else text) for p in reader.add(t)),
         *reader.end(),
@@ -92,6 +93,41 @@ if harmony:
         "two calls in one message",
         [text.count(call_text), text.index('"sunny"') < text.rindex(call_text) < text.index('"rain"')],
         [2, True],
+    )
+elif qwen:
+    tags = "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k, v in arguments.items())
+    call_text = f"<tool_call>\n<function=weather>\n{tags}</function>\n</tool_call>"
+    called = [["call", "weather"], ["arguments", json.dumps(arguments, ensure_ascii=False)]]
+    check(
+        "a call and its result in the prompt",
+        f"<think>\nI look.\n</think>\n\n{call_text}<|im_end|>\n<|im_start|>user\n<tool_response>\nsunny\n</tool_response>"
+        in text,
+        True,
+    )
+    check("the prompt opens a thought", text.endswith("<|im_start|>assistant\n<think>\n"), True)
+    check("its marks are single tokens", len(tok.encode("<think></think><tool_call></tool_call>")), 4)
+    answer = "考える😀\n\nそして\n</think>\n\n晴れ😀です\n\n- a\n<|im_end|>"
+    check(
+        "thoughts and an answer",
+        sort(answer, prompt),
+        [["thinking", "考える😀\n\nそして"], ["answer", "晴れ😀です\n\n- a\n"]],
+    )
+    check(
+        "a call", sort(f"hm\n</think>\n\n{call_text}<|im_end|>", prompt, tools), [["thinking", "hm"], *called]
+    )
+    check("two calls", sort(f"</think>\n\n{call_text}\n{call_text}", prompt, tools), called * 2)
+    plain = tok.chat(talk[:2], tools, "none")
+    check("no thought", tok.decode_all(plain).endswith("assistant\n<think>\n\n</think>\n\n"), True)
+    check("an answer", sort("晴れ😀です<|im_end|>", plain), [["answer", "晴れ😀です"]])
+    end = tok.encode("<parameter=city>\n3\n</parameter>\n</function>\n</tool_call>")
+    for name, before in ("a call on demand", plain), ("a call on demand instead of a thought", prompt):
+        got = sort([*tok.begin_call("weather", before), *end], before, tools)
+        check(name, got, [["call", "weather"], ["arguments", '{"city": "3"}']])
+    lines = "<tool_call><function=f>\n<parameter=a>\n\n  x\n\n</parameter>\n<parameter=b>\n[1, 2]\n</parameter></function></tool_call>"
+    check(
+        "lines in an argument, and no types",
+        json.loads(sort(lines, plain)[1][1]),
+        {"a": "\n  x\n", "b": [1, 2]},
     )
 else:
     written = '{city:<|"|>京都 "<b>"<|"|>,days:3}'

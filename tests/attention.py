@@ -95,7 +95,7 @@ def check_attention(cases, heads, kv_heads, d, positions, window, scaled, spread
     return worst
 
 
-def check_turn(heads, kv_heads, d, same, normed, circle):
+def check_turn(heads, kv_heads, d, same, normed, circle, norm_values=True):
     """Queries, keys and values as the attention gets them: with a bias, or with norms (and then perhaps values made from the keys)."""
     columns, held, eps, worst = (heads + (1 if same else 2) * kv_heads) * d, 100, 1e-6, 0
     freq, size = rope_frequencies(10000.0, d), 1.0 if normed else 1.3
@@ -108,7 +108,9 @@ def check_turn(heads, kv_heads, d, same, normed, circle):
 
     def build(x, kv, extra, start):
         kind = {"norms" if normed else "bias": extra.tensor}
-        return turn(x.tensor, kv.buffer, start.tensor, heads, freq, 60 * circle, size, **kind)
+        return turn(
+            x.tensor, kv.buffer, start.tensor, heads, freq, 60 * circle, size, **kind, norm_values=norm_values
+        )
 
     model = r.load(graph_of("turn", types, build))
     for start, n in (0, 1), (0, 40), (57, 1), (60, 40), *([(990, 25)] if circle else []):
@@ -123,10 +125,11 @@ def check_turn(heads, kv_heads, d, same, normed, circle):
 
         a = from_bf16(x).astype(np.float64)
         a = (a if normed else a + extra).reshape(n, -1, d)
+        plain = a
         if normed:
-            a /= np.sqrt((a**2).mean(-1, keepdims=True) + eps)
+            a = a / np.sqrt((a**2).mean(-1, keepdims=True) + eps)
         q, k = a[:, :heads], a[:, heads : heads + kv_heads]
-        v = k if same else a[:, heads + kv_heads :]
+        v = k if same else (a if norm_values else plain)[:, heads + kv_heads :]
         if normed:
             q, k = q * extra[:d], k * extra[d : 2 * d]
         angle = np.exp(1j * at[:, None, None] * freq)
@@ -189,6 +192,7 @@ worst = max(
 )
 say(f"right for 10 cases with a memory that goes round, largest error {worst:.2%}")
 kinds = (64, 8, 64, False, False, True), (16, 8, 256, False, True, True), (16, 2, 512, True, True, False)
+kinds += ((16, 2, 256, False, True, False, False),)
 say(
     f"queries, keys and values right for {len(kinds)} models, largest error {max(check_turn(*k) for k in kinds):.2%}"
 )

@@ -1,5 +1,7 @@
-"""Reads tensors from a GGUF file with NumPy. Only what Gemma 4's Q4_0 file and gpt-oss's MXFP4 file need."""
+"""Reads tensors from a GGUF file with NumPy. Only the forms of weights that our models' files have."""
 
+import mmap
+import os
 import struct
 
 import numpy as np
@@ -10,6 +12,7 @@ TYPES = {
     1: ("f16", 1, 2),
     2: ("q4_0", 32, 18),
     8: ("q8_0", 32, 34),
+    12: ("q4_k", 256, 144),
     30: ("bf16", 1, 2),
     39: ("mxfp4", 32, 17),
 }  # name, values and bytes per block
@@ -41,6 +44,7 @@ class GGUF:
                 self.at[name] = shape, one("I"), one("Q")  # rows first, as in NumPy
             step = self.meta.get("general.alignment", 32)
             base = -(-f.tell() // step) * step
+        self.path, self.base = path, base
         self.data = np.memmap(path, np.uint8, "r", offset=base)
 
     def raw(self, name):
@@ -51,13 +55,24 @@ class GGUF:
         size = int(np.prod(shape[:-1], dtype=np.int64)) * row
         return self.data[at : at + size].reshape(*shape[:-1], row), kind
 
+    def done_with(self, name):
+        """Lets go of what the system keeps in RAM of a tensor that has been copied, so that a large file does not take the room twice."""
+        shape, kind, at = self.at[name]
+        _, block, size = TYPES[kind]
+        first = (self.base + at) // mmap.PAGESIZE * mmap.PAGESIZE
+        length = self.base + at + int(np.prod(shape, dtype=np.int64)) // block * size - first
+        whole = self.data._mmap  # it begins at the last multiple of ALLOCATIONGRANULARITY before `base`
+        begin = self.base // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
+        whole.madvise(mmap.MADV_DONTNEED, max(first - begin, 0), length)
+        with open(self.path, "rb") as f:
+            os.posix_fadvise(f.fileno(), first, length, os.POSIX_FADV_DONTNEED)
+
     def floats(self, name):
         raw, kind = self.raw(name)
         raw = np.array(raw)
         if kind == "f32":
             return raw.view(np.float32)
-        assert kind in ("q4_0", "q8_0"), (name, kind)
-        return unpack(*split(raw)) if kind == "q4_0" else unpack_8(raw)
+        return {"q4_0": lambda raw: unpack(*split(raw)), "q8_0": unpack_8, "q4_k": unpack_k}[kind](raw)
 
 
 def split(raw):
@@ -120,4 +135,29 @@ def pack_mx(raw, into=None):
     small = scales.astype(np.float16)
     assert np.array_equal(small, scales) or not (codes[small != scales]).any(), "a scale does not fit float16"
     flat[16 * len(b) :] = small.view(np.uint8)
+    return into
+
+
+def unpack_k(raw):
+    """Q4_K blocks of 256 weights: two float16 units, eight 6-bit scales and eight 6-bit numbers to take away, then the weights from 0 to 15."""
+    b = raw.reshape(*raw.shape[:-1], -1, 144)
+    units = np.ascontiguousarray(b[..., :4]).view(np.float16).astype(np.float32)
+    first, both = b[..., 4:12].reshape(*b.shape[:-1], 2, 4), b[..., 12:16]
+    rest = (first >> 2 & 48) | np.stack([both & 15, both >> 4], -2)
+    scale, less = np.moveaxis(np.concatenate([first & 63, rest], -1) * units[..., None], -2, 0)
+    q = b[..., 16:].reshape(*b.shape[:-1], 4, 1, 32)
+    q = np.concatenate([q & 15, q >> 4], -2).reshape(*scale.shape, 32)
+    return (q * scale[..., None] - less[..., None]).reshape(*raw.shape[:-1], -1)
+
+
+def pack_k(raw, into=None):
+    """`pack` for one Q4_K matrix: all weights, laid out as Q4_0's, then the first 16 bytes of every block."""
+    into = np.empty_like(raw) if into is None else into
+    b, flat = raw.reshape(-1, 144), into.reshape(-1)
+    # 64 weights lie in 32 bytes: 32 in the low halves, the next 32 in the high ones
+    w = b[:, 16:].reshape(-1, 2, 16)
+    out = flat[: 128 * len(b)].reshape(-1, 2, 16)
+    out[:, 0] = (w[:, 0] & 15) | w[:, 1] << 4
+    out[:, 1] = w[:, 0] >> 4 | (w[:, 1] & 240)
+    flat[128 * len(b) :] = b[:, :16].reshape(-1)
     return into

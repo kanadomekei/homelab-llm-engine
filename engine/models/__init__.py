@@ -18,13 +18,17 @@ def model_class(path):
         from engine.models.gpt_oss import GptOss
 
         return GptOss
+    if kind == "qwen35moe":
+        from engine.models.qwen36 import Qwen36
+
+        return Qwen36
     raise SystemExit(f"no engine for {kind!r} yet")
 
 
 def open_model(path, bits=None, log=print, chat=None):
     """The engine and its tokenizer.
 
-    `path` is OLMoE's folder with 8 or 16 bits, or a GGUF file with 4. `chat` (length, VRAM in MiB or None, RAM in MiB) makes
+    `path` is OLMoE's folder with 8 or 16 bits, or a GGUF file with 4. `chat` (length, VRAM and RAM in MiB or None) makes
     room for a conversation of that length, gives the experts what is left, and keeps other conversations in RAM.
     """
     if path.endswith(".gguf"):
@@ -34,7 +38,14 @@ def open_model(path, bits=None, log=print, chat=None):
             e = Engine(path, log=log)
         else:
             length, vram, keep = chat
-            e = Engine(path, log=log, max_len=length, slots="fit", vram=vram and vram << 20, keep=keep << 20)
+            e = Engine(
+                path,
+                log=log,
+                max_len=length,
+                slots="fit",
+                vram=vram and vram << 20,
+                keep=None if keep is None else keep << 20,
+            )
             with timed(log, "warmed up"):
                 e.warm_up()
         return e, tokenizer(e.file.meta)
@@ -52,5 +63,9 @@ def settings(about):
     say.add_argument(
         "--vram", type=int, help="the most VRAM to use, in MiB (without it: what is free, less 300)"
     )
-    say.add_argument("--keep", type=int, default=2048, help="RAM for other conversations, in MiB (2048)")
+    say.add_argument(
+        "--keep",
+        type=int,
+        help="RAM for other conversations, in MiB (without it: up to 2048, if the PC has it)",
+    )
     return say

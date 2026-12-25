@@ -9,7 +9,7 @@ from max.graph import BufferValue, TensorValue
 from max.nn import Module
 from max.tensor import Tensor
 
-from engine.layers import BF, F16, F32, I8, U8, dense_4, linear_4, linear_8, moe_while_copying
+from engine.layers import BF, F16, F32, I8, MXFP4, Q4_0, U8, dense_4, linear_4, linear_8, moe_while_copying
 
 
 def packed(rows, columns):
@@ -56,12 +56,12 @@ def cached_experts(
     c,
     out,
     act,
-    mx,
+    form,
 ):
     pools, hosts, index = [pool_a, pool_b], [host_a, host_b], index.cast(DType.int32)
     extra = [extra_a, extra_b]
     y = moe_while_copying(
-        x.cast(BF), weight.cast(F32), index, l, state, pools, hosts, extra, c, act=act, mx=mx
+        x.cast(BF), weight.cast(F32), index, l, state, pools, hosts, extra, c, act=act, form=form
     )
     return y.cast(out)
 
@@ -119,28 +119,28 @@ class Dense4(Module):
 class CachedExperts(Module):
     """For a mixture of experts: its router and norm (if it has one), our cache."""
 
-    def __init__(self, old, l, c, places, out, act, mx=False):
+    def __init__(self, old, l, c, places, out, act, form=Q4_0):
         """`places[l]` is layer l's part of the cache; the model fills it in before its layers run.
 
-        `act` is the experts' activation. `mx`: their weights are MXFP4, and both matrices have biases.
+        `act` is the experts' activation. `form`: that of their weights. With MXFP4, both matrices have biases.
         """
         super().__init__()
         self.gate = old.gate
         if hasattr(old, "pre_expert_norm"):
             self.pre_expert_norm = old.pre_expert_norm
         self.place = lambda: places[l]
-        self.l, self.c, self.out, self.act, self.mx = l, c, out, act, mx
-        if mx:
+        self.l, self.c, self.out, self.act, self.form = l, c, out, act, form
+        if form == MXFP4:
             self.gate_up_bias = Tensor.zeros([c.experts, 2 * c.ffn], dtype=F32)
             self.down_bias = Tensor.zeros([c.experts, c.dim], dtype=F32)
 
     def forward(self, x):
         index, weight = self.gate(x)
         *place, one = self.place()
-        extra = (self.gate_up_bias, self.down_bias) if self.mx else (one, one)
+        extra = (self.gate_up_bias, self.down_bias) if self.form == MXFP4 else (one, one)
         if hasattr(self, "pre_expert_norm"):
             x = self.pre_expert_norm(x)
-        return cached_experts(x, weight, index, *place, *extra, self.l, self.c, self.out, self.act, self.mx)
+        return cached_experts(x, weight, index, *place, *extra, self.l, self.c, self.out, self.act, self.form)
 
 
 class Conversation:

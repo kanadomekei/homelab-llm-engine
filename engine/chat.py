@@ -17,7 +17,9 @@ except ImportError:
 from engine.models import open_model, settings
 from engine.sampling import sampler
 
-HELP = "/new 新しい会話   /bye 終わる   /help この説明   答えの途中で Ctrl+C を押すと止まる"
+HELP = """/new 新しい会話   /bye 終わる   /help この説明   答えの途中で Ctrl+C を押すと止まる
+/think off 考えずにすぐ答える   /think on 考えてから答える"""
+EFFORT = {"on": "medium", "off": "none"}  # what /think and --think say -> as in OpenAI's API
 
 
 def say(*a, end="\n"):
@@ -43,13 +45,25 @@ class Stop:
         signal.signal(signal.SIGINT, self.before)
 
 
-def fit(e, tok, messages):
+def about_thinking(tok, wanted):
+    """What the model will do after /think on or off, since not every model can do both."""
+    settings = getattr(tok, "settings", lambda effort: {})
+    if settings("medium") == settings("none"):
+        return "このモデルでは、考えるかどうかを選べません。"
+    if wanted == "on":
+        return "考えてから答えます。"
+    if settings("low") == settings("none"):
+        return "このモデルは考えるのをやめられないので、少しだけ考えて答えます。"
+    return "考えずに、すぐ答えます。"
+
+
+def fit(e, tok, messages, effort):
     """The conversation's tokens. Forgets the oldest questions and answers, in `messages` too, if there is no room for an answer."""
     forgotten = 0
     room = min(512, e.max_len // 2)  # tokens kept free for the answer
-    if len(tok.chat(messages[-1:])) > e.max_len - room:
+    if len(tok.chat(messages[-1:], effort=effort)) > e.max_len - room:
         return None  # the new question alone is too long
-    while len(ids := tok.chat(messages)) > e.max_len - room:
+    while len(ids := tok.chat(messages, effort=effort)) > e.max_len - room:
         del messages[:2]
         forgotten += 1
     if forgotten:
@@ -85,10 +99,12 @@ def answer(e, tok, ids, choose):
     return shown
 
 
-def main(model, bits, length, vram, keep, temperature):
+def main(model, bits, length, vram, keep, temperature, think):
     e, tok = open_model(model, bits, say, chat=(length, vram, keep))
     choose = sampler(**tok.usual | ({} if temperature is None else {"temperature": temperature}))
     say(HELP)
+    if think:
+        say(about_thinking(tok, think))
     messages = []
     while True:
         try:
@@ -104,11 +120,14 @@ def main(model, bits, length, vram, keep, temperature):
         if text == "/new":
             messages.clear()
             say("新しい会話を始めます。")
+        elif text.split()[0] == "/think" and text.split()[1:] in (["on"], ["off"]):
+            think = text.split()[1]
+            say(about_thinking(tok, think))
         elif text.startswith("/"):
             say(HELP)
         elif text:
             messages.append({"role": "user", "content": text})
-            ids = fit(e, tok, messages)
+            ids = fit(e, tok, messages, EFFORT.get(think))
             if ids is None:
                 say("長すぎて読めません。短くしてください。")
                 messages.pop()
@@ -128,5 +147,10 @@ if __name__ == "__main__":
         "--temperature",
         type=float,
         help="0: always the likeliest word; without it, as the model's makers say",
+    )
+    say_how.add_argument(
+        "--think",
+        choices=EFFORT,
+        help="whether to think before an answer; without it, as the model usually does",
     )
     main(**vars(say_how.parse_args()))

@@ -11,6 +11,8 @@ import hmac
 import json
 import os
 import queue
+import select
+import socket
 import sys
 import threading
 import time
@@ -226,7 +228,7 @@ class Job:
         )
         if must:
             self.choose, self.form = (
-                beginning_with([tok.begin_call(name) for name in must], self.choose),
+                beginning_with([tok.begin_call(name, self.ids) for name in must], self.choose),
                 None,
             )
         self.tools = tools
@@ -240,7 +242,7 @@ class Job:
         """In the engine's thread: writes the answer into `pieces`."""
         start, reused = time.perf_counter(), e.in_memory(self.ids)
         first, count, reason, calls, thought = start, 0, "length", [], []
-        reader, stop, choose = tok.reader(self.ids), StopText(self.stop), self.choose
+        reader, stop, choose = tok.reader(self.ids, self.tools), StopText(self.stop), self.choose
         if self.form:
             choose = Formed(self.form, tok, reader, choose, *tok.instead_of_answer(bool(self.tools)))
 
@@ -358,10 +360,18 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:  # the client has gone
             job.cancelled = self.close_connection = True
 
+    def left(self):
+        """Whether the client has closed the connection, although its answer is not finished."""
+        return select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK)
+
     def whole(self, job, _):
-        texts, calls = {"thinking": "", "answer": ""}, []
+        texts, calls, look = {"thinking": "", "answer": ""}, [], 0
         while (piece := job.pieces.get())[0]:
             kind, text = piece
+            if time.time() > look:  # a stream notices by itself, as it cannot write any more
+                look = time.time() + 0.5
+                if self.left():
+                    raise ConnectionAbortedError
             if kind == "call":
                 calls.append(
                     {"id": text[0], "type": "function", "function": {"name": text[1], "arguments": ""}}

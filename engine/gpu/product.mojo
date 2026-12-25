@@ -1,13 +1,14 @@
 """Matrix products with bfloat16, 8-bit or 4-bit weights, as parts of a kernel: each block makes some output columns.
 
 - `_gemv_block`: in floats. For one token, and for weights with one scale for each row.
-- `_gemv_whole`: in 8-bit whole numbers, for one token and MXFP4 weights. `_round` prepares its input.
+- `_gemv_whole`: in 8-bit whole numbers, for one token and MXFP4 or Q4_K weights. `_round` prepares its input.
 - For many tokens there is `_product_tile` in tiles.mojo, with the same input.
 
 4-bit weights are laid out as in engine/gguf.py's `pack`, from GGUF's Q4_0: a matrix is [n, k / 2] bytes, the first 16 of
 32 weights in the low halves, then [n, k / 32] float16 scales. The dtype is uint8.
-MXFP4 weights (`MX`) are 4-bit floats: a sign and one of 0, 1, 2, 3, 4, 6, 8, 12. They are laid out by `pack_mx`: the same, but
-with the weights in order, two in each byte.
+MXFP4 weights are 4-bit floats: a sign and one of 0, 1, 2, 3, 4, 6, 8, 12. They are laid out by `pack_mx`: the same, but
+with the weights in order, two in each byte. Q4_K weights are laid out by `pack_k`: like Q4_0's, but [n, k / 256] blocks of
+16 bytes take the place of the scales (`_scale_and_less` in numbers.mojo).
 
 The product follows `max/kernels/src/linalg/grouped_gemv.mojo` in modular/modular, Copyright (c) 2026, Modular Inc.,
 licensed under the Apache License v2.0 with LLVM Exceptions. This file is under the same license; see LICENSE.
@@ -22,7 +23,7 @@ from std.sys import inlined_assembly
 from std.sys.info import size_of
 from std.utils import StaticTuple
 
-from .numbers import SILU, _rounded, _swiglu, _write_rounded
+from .numbers import MXFP4, Q4_0, Q4_K, SILU, _rounded, _scale_and_less, _swiglu, _write_rounded
 from .state import MISSES
 
 comptime MOE_THREADS = 128
@@ -194,7 +195,7 @@ def _mx4(codes: UInt32) -> UInt32:
 
 @always_inline
 def _gemv_whole[
-    dtype: DType, //, MX: Bool, SHUFFLED: Int = 0
+    dtype: DType, //, FORM: Int, SHUFFLED: Int = 0
 ](
     dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     src: ImmPointer[UInt8, ImmUntrackedOrigin],
@@ -208,10 +209,10 @@ def _gemv_whole[
     bias: ImmPointer[Float32, ImmUntrackedOrigin],
     order: ImmPointer[UInt32, ImmUntrackedOrigin],
 ):
-    """`_gemv_block` for one token and 4-bit weights, in whole numbers. `src` comes from `_round_kernel`, `stride` bytes a row.
+    """`_gemv_block` for one token and 4-bit weights of the given FORM, in whole numbers. `src` comes from `_round_kernel`, `stride` bytes a row.
 
     One instruction multiplies four pairs, where floats take one for each.
-    With MX, `bias` holds a number to add to each output column. It is not read otherwise.
+    With MXFP4, `bias` holds a number to add to each output column. It is not read otherwise.
     """
     comptime assert MOE_COLUMNS == 8, "one thread of eight ends with each result"
     var tid = Int(thread_idx.x)
@@ -234,14 +235,19 @@ def _gemv_whole[
                 var words = matrix.unsafe_offset((n0 + j) * k // 2 + part * 16).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
                 var dot = Int32(0)
                 comptime for i in range(4):
-                    comptime if MX:
+                    comptime if FORM == MXFP4:
                         dot = _dot4(x[2 * i], _mx4(words[i]), dot)
                         dot = _dot4(x[2 * i + 1], _mx4(words[i] >> 16), dot)
                     else:  # the low halves hold the first 16 weights, the high halves the others
                         dot = _dot4(x[i], words[i] & 0x0F0F0F0F, dot)
                         dot = _dot4(x[4 + i], (words[i] >> 4) & 0x0F0F0F0F, dot)
-                var s = scales[unsafe_offset=(n0 + j) * (k // 32) + part].cast[DType.float32]()
-                acc[j] = Float32(dot - Int32(2 if MX else 1) * sum).fma(scale * s, acc[j])  # the weights are stored plus 8, or plus 16
+                comptime if FORM == Q4_K:
+                    var four = scales.unsafe_bitcast[UInt32]().unsafe_offset(((n0 + j) * (k // 256) + part // 8) * 4).unsafe_load[width=4, alignment=16]()
+                    var two = _scale_and_less(four, part)
+                    acc[j] = scale.fma(Float32(dot) * two[0] - Float32(sum) / 8 * two[1], acc[j])
+                else:  # the weights are stored plus 8, or plus 16
+                    var s = scales[unsafe_offset=(n0 + j) * (k // 32) + part].cast[DType.float32]()
+                    acc[j] = Float32(dot - Int32(2 if FORM == MXFP4 else 1) * sum).fma(scale * s, acc[j])
         # Adds up the 32 threads' parts of the results. Pairs of threads swap halves, so each step leaves half as many; at last each has one.
         comptime for step in range(3):
             comptime HALF = MOE_COLUMNS >> (step + 1)
@@ -253,7 +259,7 @@ def _gemv_whole[
         acc[0] += warp.shuffle_xor(acc[0], UInt32(8))  # four groups of 8 threads still have parts of the same results
         acc[0] += warp.shuffle_xor(acc[0], UInt32(16))
         if lane < MOE_COLUMNS:
-            comptime if MX:
+            comptime if FORM == MXFP4:
                 acc[0] += bias[unsafe_offset=n0 + lane]
             dst[unsafe_offset=at * n + n0 + lane] = acc[0].cast[dtype]()
 

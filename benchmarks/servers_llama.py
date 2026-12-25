@@ -12,14 +12,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[0] = str(ROOT)
-from support.llama_server import LlamaServer, limits, vram_used
+from support.llama_server import LlamaServer, limits, room_for, vram_used
 
 gguf, room, rounds, out, *more = [*sys.argv[1:], *["3", "/dev/null"][len(sys.argv) - 3 :]]
 args = (
     f"-ngl all -cmoe --moe-cache-mib {room} -fit off -c 32768 -np 1 -b 2048 -ub 2048 -t 8 --no-webui --jinja"
 )
 before = vram_used()
-with LlamaServer(gguf, [*args.split(), *more], limits(8, "22g")) as server:
+with LlamaServer(gguf, [*args.split(), *more], limits(8, room_for(Path(gguf)))) as server:
     print(f"ready in {server.ready_in:.0f} s", flush=True)
     url = f"http://127.0.0.1:{server.port}/v1"
     subprocess.run(

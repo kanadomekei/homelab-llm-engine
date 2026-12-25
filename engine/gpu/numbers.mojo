@@ -1,7 +1,12 @@
-"""Small steps between the products: the experts' activations, and rounding a product's input to 8 bits."""
+"""Small steps around the products: the forms of 4-bit weights, the experts' activations, and rounding a product's input to 8 bits."""
 
 from std.math import exp, round
 from std.memory import bitcast
+
+# The forms of 4-bit weights. All take 9 bytes for 16 weights, and are laid out by engine/gguf.py.
+comptime Q4_0 = 0  # weights stored plus 8, with one scale for every 32
+comptime MXFP4 = 1  # small floats, with one scale for every 32
+comptime Q4_K = 2  # weights from 0 to 15; every 32 have a scale and a number to take away, and both are packed for 256 weights
 
 # An expert multiplies its two halves after one of these.
 comptime SILU = 0
@@ -17,6 +22,24 @@ def _swiglu[ACT: Int](x: SIMD[DType.float32, 8], up: SIMD[DType.float32, 8]) -> 
     comptime if ACT == GELU:  # tanh(a) = 1 - 2 / (exp(2a) + 1)
         return x * (1 - 1 / (exp(1.5957691216057308 * (x + 0.044715 * x * x * x)) + 1)) * up
     return x / (1 + exp(-x)) * up
+
+
+@always_inline
+def _scale_and_less(four: SIMD[DType.uint32, 4], group: Int) -> SIMD[DType.float32, 2]:
+    """Group `group` % 8 of a Q4_K block of 256 weights: what its weights are multiplied by, and what is then taken away.
+
+    `four`: two float16 for the whole block, then eight pairs of 6-bit numbers as in GGUF. The first four pairs take the lower
+    6 bits of the first eight bytes; the others have their lower 4 bits in the last four bytes and the rest above the first pairs.
+    """
+    var at = UInt32(8 * (group % 4))
+    var scale = four[1] >> at
+    var less = four[2] >> at
+    if group % 8 >= 4:
+        var both = four[3] >> at
+        scale = (scale >> 2 & 48) | (both & 15)
+        less = (less >> 2 & 48) | (both >> 4 & 15)
+    var units = bitcast[DType.float16, 2](four[0]).cast[DType.float32]()
+    return units * SIMD[DType.float32, 2](Float32(scale & 63), Float32(less & 63))
 
 
 @always_inline

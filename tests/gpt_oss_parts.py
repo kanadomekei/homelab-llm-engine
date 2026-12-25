@@ -17,7 +17,7 @@ from engine.bf16 import from_bf16, to_bf16
 from engine.cache import OVERFLOW, TOTAL_MISS, TOTAL_NEED, WIDTH, new_state, pinned
 from engine.engine import Runtime, to_host
 from engine.gguf import GGUF, pack_mx, unpack_mx
-from engine.layers import BF, CLAMPED, F32, GPU, KERNELS, U8, attend, moe_while_copying
+from engine.layers import BF, CLAMPED, F32, GPU, KERNELS, MXFP4, U8, attend, moe_while_copying
 from engine.modules import expert_shapes
 from support.checks import cache_contents, relative_error
 
@@ -64,7 +64,7 @@ def expert_graph():
                 *(x.tensor, weight.tensor, index.tensor, 0, state.buffer),
                 *([a.buffer, b.buffer], rest[:2], rest[2:], c),
                 act=CLAMPED,
-                mx=True,
+                form=MXFP4,
             )
         )
     return g

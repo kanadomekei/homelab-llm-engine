@@ -33,9 +33,13 @@ class Text:
 
 
 class Reader:
-    """For a model without marks: everything is the answer. `ids`: the prompt, for models whose prompt can end inside a thought."""
+    """For a model without marks: everything is the answer.
 
-    def __init__(self, tok, ids=()):
+    `ids`: the prompt, for models whose prompt can end inside a thought. `tools`: their descriptions, for models that do not write
+    of what type an argument is.
+    """
+
+    def __init__(self, tok, ids=(), tools=None):
         self.tok, self.kind = tok, "answer"
         self.text = self.new_text()
 
@@ -62,7 +66,7 @@ class HarmonyReader(Reader):
 
     CHANNELS = {"analysis": "thinking", "final": "answer", "commentary": "answer"}
 
-    def __init__(self, tok, ids=()):
+    def __init__(self, tok, ids=(), tools=None):
         super().__init__(tok)
         mark = lambda text: tok.encode(text)[0]
         self.message, self.start = mark("<|message|>"), mark("<|start|>")
@@ -95,7 +99,7 @@ class HarmonyReader(Reader):
 class GemmaReader(Reader):
     """Gemma 4: <|channel>thought\\n...<channel|> and <|tool_call>call:name{...}<tool_call|>, with arguments in a form of its own."""
 
-    def __init__(self, tok, ids=()):
+    def __init__(self, tok, ids=(), tools=None):
         super().__init__(tok)
         mark = lambda text: tok.encode(text)[0]
         self.think, self.thought = mark("<|channel>"), mark("<channel|>")
@@ -212,3 +216,80 @@ def gemma_arguments(text):
         return json.dumps(read, ensure_ascii=False)
     except (ValueError, IndexError):
         return text
+
+
+class QwenReader(Reader):
+    """Qwen3.5 and 3.6: <think>...</think> before the answer, and <tool_call> with its name and arguments in tags. The prompt opens the thought."""
+
+    def __init__(self, tok, ids=(), tools=None):
+        super().__init__(tok)
+        marks = (tok.encode(text)[0] for text in ("<think>", "</think>", "<tool_call>", "</tool_call>"))
+        self.think, self.thought, self.call, self.called = marks
+        self.types = {
+            t["function"]["name"]: t["function"].get("parameters", {}).get("properties", {})
+            for t in tools or ()
+        }
+        self.inside = None  # the tokens of a call that is being written
+        self.first = False  # whether empty lines still belong to the mark before
+        self.lines = ""  # line ends in a thought, held back as the last ones belong to the mark after it
+        last = lambda token: max((i for i, t in enumerate(ids) if t == token), default=-1)
+        if last(self.think) > last(self.thought):
+            for token in ids[last(self.think) :]:
+                self.add(token)
+
+    @property
+    def answering(self):
+        return self.inside is None and self.kind == "answer"
+
+    def add(self, token):
+        if self.inside is not None:
+            if token != self.called:
+                self.inside.append(token)
+                return []
+            made, self.inside = self.made(), None
+            return made
+        if token in (self.think, self.thought, self.call):
+            left = self.end()
+            self.text, self.lines, self.first = self.new_text(), "", True
+            self.kind = "thinking" if token == self.think else "answer"
+            self.inside = [] if token == self.call else None
+            return left
+        return super().add(token)
+
+    def pieces(self, text):
+        if self.first:
+            text = text.lstrip("\n")
+            self.first = not text
+        if self.kind == "thinking":
+            text = self.lines + text
+            shown = text.rstrip("\n")
+            text, self.lines = shown, text[len(shown) :]
+        return super().pieces(text)
+
+    def end(self):
+        if self.inside is not None:  # a call that was cut off
+            made, self.inside = self.made(), None
+            return made
+        return super().end()
+
+    def made(self):
+        text = self.tok.decode_all(self.inside)
+        name = re.search(r"<function=([^>\n]+)>", text)
+        if not name:
+            return []
+        types, arguments = self.types.get(name[1], {}), {}
+        for key, value in re.findall(r"<parameter=([^>\n]+)>\n?(.*?)\n?</parameter>", text, re.S):
+            arguments[key] = typed(value, types.get(key, {}))
+        return [("call", name[1]), ("arguments", json.dumps(arguments, ensure_ascii=False))]
+
+
+def typed(text, schema):
+    """An argument written without quotes, as the type its tool asks for. Without one, a number, list or object is what it looks like."""
+    kinds = schema.get("type", []) if isinstance(schema, dict) else []
+    kinds = [kinds] if isinstance(kinds, str) else kinds
+    if "string" in kinds and (len(kinds) == 1 or text != "null"):
+        return text
+    try:
+        return json.loads(text)
+    except ValueError:
+        return {"True": True, "False": False, "None": None}.get(text, text)

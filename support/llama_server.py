@@ -23,6 +23,11 @@ def limits(cpus, memory):
     )
 
 
+def room_for(gguf):
+    """Enough memory for all of a model's experts and what llama.cpp needs besides."""
+    return f"{max(22, gguf.stat().st_size // 10**9 + 4)}g"
+
+
 def memory_limit(memory):
     return ["--memory", memory, "--memory-swap", memory]
 
