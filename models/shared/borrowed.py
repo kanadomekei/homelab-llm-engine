@@ -4,6 +4,7 @@ What a new model has to add to `Borrowed`: its sizes, its name for every weight,
 """
 
 import mmap
+import os
 
 import numpy as np
 from max import functional as F
@@ -19,6 +20,8 @@ from models.shared.modules import Conversation, expert_shapes
 
 CHUNK = 2048  # the most tokens read at once
 BUILT_FOR = 32768  # MAX's models want a length to be built; ours can be longer
+FP8 = DType.float8_e4m3fn
+KV_FP8 = os.environ.get("KV_FP8") == "1"  # store attention KV caches in FP8 (e4m3fn), halving KV VRAM
 
 
 def kv_shape(c, l, max_len, spare=None):
@@ -32,7 +35,7 @@ def memory_of(c, l, max_len, spare=None):
     """What memory l keeps of the conversation, as (type, shape). Layer l has memory l; there can be more after the layers'."""
     if c.fixed[l]:
         return F32, [c.fixed_size[l]]
-    return BF, kv_shape(c, l, max_len, spare)
+    return FP8 if KV_FP8 and l < c.layers else BF, kv_shape(c, l, max_len, spare)
 
 
 class Whole(Module):

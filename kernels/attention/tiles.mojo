@@ -65,14 +65,14 @@ def _add_product[
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_threads(MANY))))
-@__name(t"attention_step_{HEAD}_{MANY}")
+@__name(t"attention_step_{HEAD}_{MANY}_{KV}")
 def _kernel[
-    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool, MANY: Bool
+    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool, MANY: Bool, KV: DType = DType.bfloat16
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     pieces: MutPointer[Float32, MutUntrackedOrigin],
     q: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    kv: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    kv: ImmPointer[Scalar[KV], ImmUntrackedOrigin],
     tokens_arg: Int32,
     heads_arg: Int32,
     kv_heads_arg: Int32,
@@ -150,15 +150,16 @@ def _kernel[
             total = SIMD[DType.float32, EIGHTS](1)
 
     @always_inline
-    def fetch(source: ImmPointer[BFloat16, ImmUntrackedOrigin], p0: Int, d0: Int) {imm} -> SIMD[DType.bfloat16, 8 * EACH]:
+    def fetch(source: ImmPointer[Scalar[KV], ImmUntrackedOrigin], p0: Int, d0: Int) {imm} -> SIMD[DType.bfloat16, 8 * EACH]:
         """This thread's pieces of DIMS numbers of the keys or values at SPAN positions."""
+        comptime ALIGN = 16 if KV == DType.bfloat16 else 8
         var out = SIMD[DType.bfloat16, 8 * EACH](0)
         var turned = p0 % held  # a division of 64-bit numbers is slow: only one, not one for each piece
         comptime for e in range(EACH):
             var piece = tid * EACH + e
             var on = piece // PIECES
             if p0 + on < end:
-                var a = source.unsafe_offset((turned + on - (held if turned + on >= held else 0)) * stride + d0 + 8 * (piece % PIECES)).unsafe_load[width=8, alignment=16]()
+                var a = source.unsafe_offset((turned + on - (held if turned + on >= held else 0)) * stride + d0 + 8 * (piece % PIECES)).unsafe_load[width=8, alignment=ALIGN]().cast[DType.bfloat16]()
                 comptime for i in range(8):
                     out[8 * e + i] = a[i]
         return out

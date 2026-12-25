@@ -32,8 +32,10 @@ def _attend[
     comptime assert conforms_to(type_of(q), TileTensorable)
     comptime assert conforms_to(type_of(kv), TileTensorable)
     comptime assert conforms_to(type_of(start), TileTensorable)
+    comptime KV = type_of(kv).dtype
+    comptime assert KV == DType.bfloat16 or KV == DType.float8_e4m3fn, "kv must be bfloat16 or float8_e4m3fn"
     var q_t = q.to_tile_tensor[.bfloat16]()
-    var kv_t = kv.to_tile_tensor[.bfloat16]()
+    var kv_t = kv.to_tile_tensor[KV]()
     var tokens = Int(q_t.dim[0]())
     var heads = Int(q_t.dim[1]())
     var held = Int(kv_t.dim[1]())
@@ -50,7 +52,7 @@ def _attend[
     var at = start.to_tile_tensor[.int64]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
 
     def send[MANY: Bool]() raises {imm}:
-        ctx.enqueue_function[_kernel[HEAD, SHARE, SCALED, SINKS, CHOSEN, MANY]](
+        ctx.enqueue_function[_kernel[HEAD, SHARE, SCALED, SINKS, CHOSEN, MANY, KV]](
             y_t, pieces_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
             q_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
             kv_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),

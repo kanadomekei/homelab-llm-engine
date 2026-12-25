@@ -32,13 +32,15 @@ struct Tensor(Copyable, Movable):
 
 
 struct Memory(Copyable, Movable):
-    """What one layer remembers of a conversation: keys and values [2, positions, heads, numbers of a head] in bfloat16, or a fixed
-    number of float32 for linear attention."""
+    """What one layer remembers of a conversation: keys and values [2, positions, heads, numbers of a head] in bfloat16 or float8_e4m3fn,
+    or a fixed number of float32 for linear attention."""
 
     var shape: List[Int]
+    var bytes: Int  # bytes per element for KV cache (2 for BF16, 1 for FP8)
 
-    def __init__(out self, var shape: List[Int]):
+    def __init__(out self, var shape: List[Int], bytes: Int = 2):
         self.shape = shape^
+        self.bytes = bytes
 
     def fixed(self) -> Bool:
         return len(self.shape) == 1
@@ -48,7 +50,7 @@ struct Memory(Copyable, Movable):
 
     def row(self) -> Int:
         """Bytes of one position's keys, and of its values."""
-        return self.shape[2] * self.shape[3] * 2
+        return self.shape[2] * self.shape[3] * self.bytes
 
     def size(self) -> Int:
         return self.shape[0] * NUMBER if self.fixed() else 2 * self.positions() * self.row()
@@ -145,11 +147,12 @@ struct Model(Movable):
         self.vocab = v["vocab"].number
         self.experts = v["experts"].number
         self.window = v["window"].number
+        var kv_fp8 = v.get("kv_fp8").true()
         self.near = List[Bool]()
         self.memories = List[Memory]()
         for m in range(len(v["memories"])):
             self.near.append(v["near"][m].true())
-            self.memories.append(Memory(numbers_of(v["memories"][m])))
+            self.memories.append(Memory(numbers_of(v["memories"][m]), 1 if kv_fp8 and m < self.layers else 2))
         self.expert_shapes = List[List[Int]]()
         self.expert_files = List[List[List[Tensor]]]()
         for l in range(self.layers):

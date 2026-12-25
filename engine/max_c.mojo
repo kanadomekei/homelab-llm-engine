@@ -4,8 +4,9 @@ from std.ffi import OwnedDLHandle
 
 from system import *
 
-comptime F32 = Int32(81)  # M_Dtype
+comptime FP8 = Int32(75)  # M_FLOAT8_E4M3FN
 comptime BF16 = Int32(80)
+comptime F32 = Int32(81)  # M_Dtype
 comptime U8 = Int32(134)
 comptime U32 = Int32(138)
 comptime I32 = Int32(139)

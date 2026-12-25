@@ -150,7 +150,8 @@ struct Engine(Movable):
         for m in about.memories:
             memory.append(self.gpu.enqueue_create_buffer[DType.uint8](m.size()))
             memory[len(memory) - 1].enqueue_fill(0)
-            self.staying.append(Lent(Int(memory[len(memory) - 1].unsafe_ptr()), m.shape.copy(), F32 if m.fixed() else BF16))
+            var dtype = F32 if m.fixed() else (FP8 if m.bytes == 1 else BF16)
+            self.staying.append(Lent(Int(memory[len(memory) - 1].unsafe_ptr()), m.shape.copy(), dtype))
         self.state = self.gpu.enqueue_create_buffer[DType.int32](about.layers * STATE_WIDTH)
         self.state.enqueue_fill(0)
         self.staying.append(Lent(Int(self.state.unsafe_ptr()), [about.layers, STATE_WIDTH], I32))

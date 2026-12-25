@@ -15,12 +15,12 @@ comptime THREADS = 128
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(THREADS)))
-@__name(t"attention_turn_{HEAD}")
+@__name(t"attention_turn_{HEAD}_{KV}")
 def _turn_kernel[
-    HEAD: Int, BIASED: Bool, NORMED: Bool, VALUES: Bool
+    HEAD: Int, BIASED: Bool, NORMED: Bool, VALUES: Bool, KV: DType
 ](
     q: MutPointer[BFloat16, MutUntrackedOrigin],
-    kv: MutPointer[BFloat16, MutUntrackedOrigin],
+    kv: MutPointer[Scalar[KV], MutUntrackedOrigin],
     qkv: ImmPointer[BFloat16, ImmUntrackedOrigin],
     extra: ImmPointer[Float32, ImmUntrackedOrigin],
     speed: ImmPointer[Float32, ImmUntrackedOrigin],
@@ -73,12 +73,13 @@ def _turn_kernel[
         var head = part - heads if is_key else part - heads - kv_heads
         if not is_key or parts == heads + kv_heads:
             comptime for p in range(PAIRS):
-                kv[unsafe_offset=value + head * HEAD + 32 * p] = a[p].cast[DType.bfloat16]()
-                kv[unsafe_offset=value + head * HEAD + 32 * p + HALF] = b[p].cast[DType.bfloat16]()
+                kv[unsafe_offset=value + head * HEAD + 32 * p] = a[p].cast[KV]()
+                kv[unsafe_offset=value + head * HEAD + 32 * p + HALF] = b[p].cast[KV]()
         if not is_key:
             return
     var size = speed[unsafe_offset=HALF]
-    var to = q.unsafe_offset((token * heads + part) * HEAD) if is_query else kv.unsafe_offset((row * kv_heads + part - heads) * HEAD)
+    var to_q = q.unsafe_offset((token * heads + part) * HEAD)
+    var to_k = kv.unsafe_offset((row * kv_heads + part - heads) * HEAD)
     comptime for p in range(PAIRS):
         var i = lane + 32 * p
         comptime if NORMED:
@@ -88,8 +89,14 @@ def _turn_kernel[
         var angle = Float32(place) * speed[unsafe_offset=i]
         var c = cos(angle)
         var s = sin(angle)
-        to[unsafe_offset=i] = (size * (a[p] * c - b[p] * s)).cast[DType.bfloat16]()
-        to[unsafe_offset=i + HALF] = (size * (b[p] * c + a[p] * s)).cast[DType.bfloat16]()
+        var x0 = size * (a[p] * c - b[p] * s)
+        var x1 = size * (b[p] * c + a[p] * s)
+        if is_query:
+            to_q[unsafe_offset=i] = x0.cast[DType.bfloat16]()
+            to_q[unsafe_offset=i + HALF] = x1.cast[DType.bfloat16]()
+        else:
+            to_k[unsafe_offset=i] = x0.cast[KV]()
+            to_k[unsafe_offset=i + HALF] = x1.cast[KV]()
 
 
 @extensibility.register("attention.turn")
@@ -119,10 +126,12 @@ struct AttentionTurn:
         comptime assert conforms_to(type_of(extra), TileTensorable)
         comptime assert conforms_to(type_of(speed), TileTensorable)
         comptime assert conforms_to(type_of(start), TileTensorable)
+        comptime KV = type_of(kv).dtype
+        comptime assert KV == DType.bfloat16 or KV == DType.float8_e4m3fn, "kv must be bfloat16 or float8_e4m3fn"
         comptime assert HEAD % 64 == 0, "each of 32 threads takes whole pairs"
         var q_t = q.to_tile_tensor[.bfloat16]()
         var qkv_t = qkv.to_tile_tensor[.bfloat16]()
-        var kv_t = kv.to_tile_tensor[.bfloat16]()
+        var kv_t = kv.to_tile_tensor[KV]()
         var extra_t = extra.to_tile_tensor[.float32]()
         var speed_t = speed.to_tile_tensor[.float32]()
         var tokens = Int(qkv_t.dim[0]())
@@ -137,7 +146,7 @@ struct AttentionTurn:
             fits = fits and Int(extra_t.dim[0]()) == 2 * HEAD + 1
         if not fits:
             raise Error("attention.turn: shapes do not fit")
-        ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED, VALUES]](
+        ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED, VALUES, KV]](
             q_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
             kv_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
             qkv_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
