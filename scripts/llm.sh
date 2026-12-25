@@ -1,18 +1,30 @@
 #!/usr/bin/env bash
 # Runs the engine: compiles it if its code has changed, prepares the model if that was never done, and starts. Usage, through pixi:
 #   pixi run chat    MODEL [settings]             a chat in the terminal
-#   pixi run serve   MODEL [settings]             answers OpenAI-compatible requests at 127.0.0.1:8090 (--port); with ENGINE_API_KEY set, only with that key
+#   pixi run serve   [settings]                   answers OpenAI-compatible requests at 127.0.0.1:8090 (--port), and starts and stops the engine as needed
+#   pixi run serve   MODEL [settings]             the same with one model that stays; with ENGINE_API_KEY set, both answer only with that key
 #   pixi run say     MODEL [settings] TEXT...     answers once, and shows where the time goes
 #   pixi run prepare MODEL                        done by itself the first time; again after a change in models/ or kernels/
 # MODEL is a GGUF file or a part of its name (scripts/model.sh). Without one it lists the settings.
 set -euo pipefail
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; BIN="$R/data/bin/llm"; LIMITED="$R/scripts/limited.sh"; mkdir -p "$R/data/bin" "$R/data/prepared"
-if [ ! -e "$BIN" ] || [ -n "$(find "$R/engine" -name '*.mojo' -newer "$BIN" -print -quit)" ]; then
+if [ ! -e "$BIN" ] || [ -n "$(find "$R/engine" "$R/kernels/experts/state.mojo" -name '*.mojo' -newer "$BIN" -print -quit)" ]; then
   echo "compiling the engine" >&2
-  "$LIMITED" mojo build "$R/engine/main.mojo" -o "$BIN.new" >&2 </dev/null
+  "$LIMITED" mojo build -I "$R" "$R/engine/main.mojo" -o "$BIN.new" >&2 </dev/null
   mv "$BIN.new" "$BIN"
 fi
 DO="$1"
+if [ "$DO" = serve ] && [[ "${2:---}" == --* ]]; then
+  SERVER="$R/data/bin/server"
+  if [ ! -e "$SERVER" ] || [ -n "$(find "$R/server" -type f -newer "$SERVER" -print -quit)" ]; then
+    echo "compiling the server" >&2
+    NET=1 "$LIMITED" cargo build --release --locked --manifest-path "$R/server/Cargo.toml" >&2 </dev/null
+    cp "$CARGO_TARGET_DIR/release/server" "$SERVER.new"
+    mv "$SERVER.new" "$SERVER"
+  fi
+  [ "${2:-}" != --build ] || exit 0  # for the tests
+  exec "$SERVER" "$R" "${@:2}"
+fi
 if [ -z "${2:-}" ]; then exec "$LIMITED" "$BIN"; fi
 FILE="$("$R/scripts/model.sh" find "$2")"; READY="$R/data/prepared/$(basename "$FILE" .gguf)"
 if [ "$DO" = prepare ] || [ ! -e "$READY/model.json" ]; then

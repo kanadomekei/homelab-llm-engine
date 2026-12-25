@@ -1,6 +1,6 @@
 """Asks a running server through OpenAI's own Python library, as other programs would.
 
-Usage: pixi run serve MODEL    and then, in another terminal,    pixi run test-server [PORT] [KEY]
+Usage: pixi run serve    and then, in another terminal,    pixi run test-server [PORT] [KEY] [MODEL]
 """
 
 import http.client
@@ -14,7 +14,8 @@ import openai
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8090
 key = sys.argv[2] if len(sys.argv) > 2 else "none"
 client = openai.OpenAI(base_url=f"http://127.0.0.1:{port}/v1", api_key=key, max_retries=0, timeout=120)
-model = client.models.list().data[0].id
+wanted = sys.argv[3] if len(sys.argv) > 3 else ""
+model = next(m.id for m in client.models.list().data if wanted.lower() in m.id.lower())
 # Qwen thinks for thousands of tokens where the others need few
 brief = {"reasoning_effort": "none"} if "qwen" in model.lower() else {}
 failed = 0

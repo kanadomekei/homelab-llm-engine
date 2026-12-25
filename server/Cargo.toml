@@ -1,0 +1,17 @@
+[package]
+name = "server"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Starts the engine when somebody asks, changes its model, and stops it when nobody does"
+
+[dependencies]
+http-body-util = "0.1"  # reading and passing on what requests and answers contain
+hyper = { version = "1", features = ["client", "http1", "server"] }  # HTTP
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"  # so that the engine ends when the server is killed
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }  # many things at a time
+
+[profile.release]
+strip = true

@@ -7,7 +7,7 @@
 set -euo pipefail
 [ -n "${MODULAR_HOME:-}" ] || { echo "start this with pixi run" >&2; exit 1; }
 KEEP=()
-for V in PATH CONDA_PREFIX MODULAR_HOME MODULAR_MAX_CACHE_DIR MAX_SERVE_DISABLE_TELEMETRY OTEL_SDK_DISABLED PYTHONPATH PYTHONSAFEPATH PYTHONDONTWRITEBYTECODE ENGINE_API_KEY; do
+for V in PATH CONDA_PREFIX MODULAR_HOME MODULAR_MAX_CACHE_DIR MAX_SERVE_DISABLE_TELEMETRY OTEL_SDK_DISABLED PYTHONPATH PYTHONSAFEPATH PYTHONDONTWRITEBYTECODE CARGO_TARGET_DIR ENGINE_API_KEY; do
   if [ -n "${!V:-}" ]; then KEEP+=(--setenv="$V"); fi
 done
 ASK=(--user --wait --collect --quiet --unit="llm-$$" --working-directory="$PWD" "${KEEP[@]}"
@@ -19,7 +19,7 @@ trap 'stop; exit 130' INT TERM HUP
 systemd-run "${ASK[@]}" "$@" <&0 & RUN=$!
 while [ -n "${WATCH:-}" ] && kill -0 $RUN 2>/dev/null; do
   FREE=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo); FULL=$(awk -F'[= .]' '/some/ { print $3 }' /proc/pressure/memory)
-  if [ "$FREE" -lt 4000 ] || [ "$FULL" -gt 35 ]; then echo "stopped: the PC has only $FREE MiB of RAM left (pressure $FULL)" >&2; stop; break; fi
+  if [ "$FREE" -lt 4000 ] || [ "$FULL" -gt 35 ]; then echo "stopped: the PC has only $FREE MiB of RAM left (pressure $FULL)" >&2; stop; wait $RUN || true; exit 1; fi
   sleep 1 & wait $! || true
 done
 wait $RUN
