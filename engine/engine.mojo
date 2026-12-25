@@ -41,9 +41,23 @@ struct Counters(Copyable, Movable):
         self.copied = 0
 
 
-struct Recorded(Movable):
-    """The step for a single token, recorded once. Its inputs and outputs are always at the same places in VRAM."""
+def capture_slot(n: Int) -> Int:
+    """Slot index for CUDA Graph capture/replay (1, 2, 4, 8 tokens), or -1."""
+    if n == 1:
+        return 0
+    if n == 2:
+        return 1
+    if n == 4:
+        return 2
+    if n == 8:
+        return 3
+    return -1
 
+
+struct Recorded(Movable):
+    """A step for `n` tokens, recorded once as a CUDA Graph. Its inputs and outputs stay at fixed VRAM addresses."""
+
+    var n: Int
     var row: DeviceBuffer[DType.float32]
     var ends: DeviceBuffer[DType.uint32]
     var start: DeviceBuffer[DType.int64]
@@ -52,22 +66,23 @@ struct Recorded(Movable):
     var logits: Int
     var token: Int
 
-    def __init__(out self, e: Engine) raises:
-        self.row = e.gpu.enqueue_create_buffer[DType.float32](e.about.row_width())
+    def __init__(out self, e: Engine, n: Int) raises:
+        self.n = n
+        self.row = e.gpu.enqueue_create_buffer[DType.float32](n * e.about.row_width())
         self.ends = e.gpu.enqueue_create_buffer[DType.uint32](2)
         self.start = e.gpu.enqueue_create_buffer[DType.int64](1)
-        var ends: List[UInt32] = [0, 1]
+        var ends: List[UInt32] = [0, UInt32(n)]
         self.ends.enqueue_copy_from(Span(ends))
         e.gpu.synchronize()
         _ = ends^
         self.inputs = Inputs(e.max)
-        self.inputs.lend(e.max, Int(self.row.unsafe_ptr()), [1, e.about.row_width()], F32)
+        self.inputs.lend(e.max, Int(self.row.unsafe_ptr()), [n, e.about.row_width()], F32)
         self.inputs.lend(e.max, Int(self.ends.unsafe_ptr()), [2], U32)
         self.inputs.lend(e.max, Int(self.start.unsafe_ptr()), [1], I64)
         for x in e.staying:
             self.inputs.lend(e.max, x.address, x.shape.copy(), x.dtype, x.on_host)
         self.given = self.inputs.tensors(e.max)
-        var key: List[UInt64] = [1]
+        var key: List[UInt64] = [UInt64(n)]
         var count: List[Int] = [0]
         ref m = e.max
         var outs = m.lib.call["M_captureModelSync", Int](
@@ -97,7 +112,7 @@ struct Engine(Movable):
     var one: DeviceBuffer[DType.float32]
     var staying: List[Lent]
     var past: Conversations
-    var recorded: Optional[ArcPointer[Recorded]]
+    var recorded: List[Optional[ArcPointer[Recorded]]]
     var rows: HostBuffer[DType.float32]  # on their way to VRAM
     var start: HostBuffer[DType.int64]
     var logits: HostBuffer[DType.float32]  # of the last token read, once `finish` has been called
@@ -169,7 +184,7 @@ struct Engine(Movable):
         print(t"experts loaded in {tenths(seconds() - t)} s")
         var room = keep if keep >= 0 else spare_ram()
         self.past = Conversations(self.gpu, memory^, about.memories.copy(), about.near, about.window, room)
-        self.recorded = None
+        self.recorded = [None, None, None, None]
         self.about = about^
 
     # One step
@@ -253,10 +268,11 @@ struct Engine(Movable):
         self.past.overwrite(start, start + len(ids))
         self.look_up(ids, start)
         self.start[0] = Int64(start)
-        if len(ids) > 1:
-            self.many(len(ids), logits)
+        var slot = capture_slot(len(ids))
+        if slot >= 0:
+            self.replay(slot, len(ids), logits)
         else:
-            self.single(logits)
+            self.many(len(ids), logits)
         if follows:
             self.past.held.extend(ids)
 
@@ -281,15 +297,15 @@ struct Engine(Movable):
         m.lib.call["M_freeAsyncTensorMap"](out)
         inputs.free(m)
 
-    def single(mut self, logits: Bool) raises:
-        if not self.recorded:
-            self.recorded = ArcPointer(Recorded(self))
-        var r = self.recorded.value()
-        r[].row.enqueue_copy_from(self.rows.create_sub_buffer[DType.float32](0, self.about.row_width()))
+    def replay(mut self, slot: Int, n: Int, logits: Bool) raises:
+        if not self.recorded[slot]:
+            self.recorded[slot] = ArcPointer(Recorded(self, n))
+        var r = self.recorded[slot].value()
+        r[].row.enqueue_copy_from(self.rows.create_sub_buffer[DType.float32](0, n * self.about.row_width()))
         r[].start.enqueue_copy_from(self.start.create_sub_buffer[DType.int64](0, 1))
         self.gpu.synchronize()
         ref m = self.max
-        var key: List[UInt64] = [1]
+        var key: List[UInt64] = [UInt64(n)]
         m.lib.call["M_replayModelSync"](m.ctx, self.graph, Int(key.unsafe_ptr()), 1, Int(r[].given.unsafe_ptr()), len(r[].given), m.status)
         _ = key^
         m.check("writing")

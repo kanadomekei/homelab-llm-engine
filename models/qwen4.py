@@ -22,7 +22,7 @@ from models import qwen36
 from models.qwen36 import Experts, LinearAttention, linear_extra
 from models.shared.borrowed import Borrowed, Whole
 from models.shared.gguf import pack_k, to_8
-from models.shared.layers import BF, F32, attend, choose, turn
+from models.shared.layers import BF, F32, attend, choose, mixer_up_mix, turn
 from models.shared.modules import Linear8
 
 SHORT = 128  # numbers in a short key, as in kernels/attention/chosen.mojo
@@ -78,10 +78,8 @@ def normed(x: TensorValue, weight: TensorValue, rows, eps):
 
 
 @F.functional
-def mixture(x: TensorValue, gate: TensorValue, rows):
-    """One row for each token: the mean of its rows, of which the gate lets a part through."""
-    y = ops.reshape(x * ops.sigmoid(gate), [x.shape[0], rows, int(x.shape[1]) // rows])
-    return ops.squeeze(ops.mean(y, axis=1), 1)
+def up_mix(x: TensorValue, down: TensorValue, weight: TensorValue, scale: TensorValue, rows):
+    return mixer_up_mix(x, down, weight, scale, rows)
 
 
 @F.functional
@@ -159,7 +157,7 @@ class Mixer(Module):
 
     def forward(self, x):
         x = normed(x, self.weight, self.rows, self.eps)
-        one = mixture(x, self.up(F.silu(self.down(x) / self.rows)), self.rows)
+        one = up_mix(x, self.down(x), self.up.weight, self.up.scale, self.rows)
         return one, None if self.inject is None else x @ self.inject
 
 

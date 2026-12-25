@@ -157,6 +157,18 @@ def delta(x, memory, mix, extra, start, sigmoid=False):
     )[0].tensor
 
 
+def mixer_up_mix(normed, down, weight, scale, rows):
+    """Fused Mixer epilogue: silu(down / rows) -> up projection -> sigmoid -> weighted mean over `rows`."""
+    n, dim = normed.shape[0], int(normed.shape[1]) // rows
+    return ops.custom(
+        "mixer.up_mix",
+        device=GPU,
+        values=[normed, down, weight, scale],
+        parameters={"ROWS": rows},
+        out_types=[TensorType(F32, [n, dim], GPU)],
+    )[0].tensor
+
+
 # Experts
 
 
