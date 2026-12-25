@@ -51,9 +51,8 @@ class GgufTokenizer:
         self.bos = words[m("ggml.bos_token_id")]
         self.ends = {m("ggml.eos_token_id"), meta.get("tokenizer.ggml.eot_token_id", m("ggml.eos_token_id"))}
 
-    def chat(self, text, think=False):
-        """The tokens of one user message, ready for the answer."""
-        messages = [{"role": "user", "content": text}]
+    def chat(self, messages, think=False):
+        """The tokens of a conversation [{"role": "user" or "assistant", "content": text}...], ready for the next answer."""
         return self.encode(
             self.template.render(
                 messages=messages, add_generation_prompt=True, bos_token=self.bos, enable_thinking=think
@@ -65,6 +64,10 @@ class GgufTokenizer:
 
     def decode(self, ids):
         return self.tok.decode(ids, skip_special_tokens=True)
+
+    def answer(self, ids):
+        """The text of an answer, without what the model thought before it."""
+        return self.decode(ids)
 
 
 class GemmaTokenizer(GgufTokenizer):
@@ -85,3 +88,9 @@ class Gpt4oTokenizer(GgufTokenizer):
         tok.pre_tokenizer = pre_tokenizers.Sequence([cut, as_bytes])
         tok.decoder = decoders.ByteLevel()
         return tok
+
+    def answer(self, ids):
+        """gpt-oss thinks first and then marks its answer. Empty if it did not get that far."""
+        mark = self.encode("<|channel|>final<|message|>")
+        at = [i for i in range(len(ids)) if ids[i : i + len(mark)] == mark]
+        return self.decode(ids[at[-1] + len(mark) :]) if at else ""

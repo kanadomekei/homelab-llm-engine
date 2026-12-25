@@ -1,4 +1,6 @@
-"""Generates text with the expert cache and shows where the time goes. Usage: generate.py MODEL BITS PROMPT...
+"""Generates text with the expert cache and shows where the time goes. Usage: generate.py MODEL BITS MESSAGE...
+
+Several messages are one conversation: each is sent after the answer to the one before.
 
 MODEL is OLMoE's folder with BITS 8 or 16, or the GGUF file of Gemma 4 or gpt-oss with BITS 4. Always takes the likeliest token.
 """
@@ -11,36 +13,11 @@ sys.path[0] = str(Path(__file__).resolve().parents[1])
 import numpy as np
 
 from engine.engine import to_host
+from engine.models import open_model
 
 
 def say(*a):
     print(*a, flush=True)
-
-
-def open_gguf(path, bits):
-    """The engine, a prompt's text to tokens, tokens to text, and the tokens that end an answer."""
-    from engine.models import model_class
-    from engine.tokenizer import tokenizer
-
-    assert bits == 4, "this file has 4-bit weights"
-    e = model_class(path)(path, log=say)
-    tok = tokenizer(e.file.meta)
-    return e, tok.chat, tok.decode, tok.ends
-
-
-def open_olmoe(folder, bits):
-    from transformers import AutoTokenizer
-
-    from engine.models.olmoe import Olmoe
-
-    e = Olmoe(folder, log=say, bits=bits)
-    tok = AutoTokenizer.from_pretrained(folder)
-
-    def encode(text):
-        messages = [{"role": "user", "content": text}]
-        return tok.apply_chat_template(messages, add_generation_prompt=True, return_dict=True)["input_ids"]
-
-    return e, encode, lambda ids: tok.decode(ids, skip_special_tokens=True), {tok.eos_token_id}
 
 
 def all_hits(e):
@@ -53,17 +30,24 @@ def all_hits(e):
     return np.median(ms[50:])
 
 
-def main(model, bits, prompts):
-    e, encode, decode, ends = (open_gguf if model.endswith(".gguf") else open_olmoe)(model, bits)
+def main(model, bits, texts):
+    e, encode, decode, ends = open_model(model, bits, say)
     say(f"computing alone (all hits): {all_hits(e):.1f} ms per token")
-    for text in prompts:
-        ids = encode(text)
-        r = e.write(ids, 300, ends)
+    messages = []
+    for text in texts:
+        messages.append({"role": "user", "content": text})
+        ids = encode(messages)
+        if len(ids) >= e.max_len:
+            raise SystemExit(f"the conversation has {len(ids)} tokens, and there is room for {e.max_len}")
+        r = e.write(ids, 1000, ends)
+        read = len(ids) - r.reused
         say(
-            f"--- {len(ids)} prompt tokens in {r.read_ms * len(ids) / 1e3:.2f} s, then {len(r.tokens)} tokens "
-            f"at {r.write_ms:.1f} ms ({1e3 / r.write_ms:.0f} per second), hit rate {r.hit_rate:.1%}"
+            f"--- {len(ids)} prompt tokens, {r.reused} still in memory, the other {read} read in {r.read_ms * read / 1e3:.2f} s; "
+            f"then {len(r.tokens)} tokens at {r.write_ms:.1f} ms ({1e3 / r.write_ms:.0f} per second), hit rate {r.hit_rate:.1%}"
         )
-        say(decode(r.tokens))
+        answer = decode([t for t in r.tokens if t not in ends])
+        say(answer or "(it was still thinking when the room for its answer ran out)")
+        messages.append({"role": "assistant", "content": answer})
 
 
 main(sys.argv[1], int(sys.argv[2]), sys.argv[3:])

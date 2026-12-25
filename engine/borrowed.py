@@ -46,6 +46,7 @@ class Borrowed(Engine):
 
     Config = None
     slots = None  # experts of each layer in VRAM
+    for_chat = {}  # a longer conversation, with fewer slots to make room for it
     words_scale = 1  # what the word table's rows are multiplied by
     pack = staticmethod(pack)  # the experts' weights from the file's layout to the kernels'
 

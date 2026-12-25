@@ -61,7 +61,8 @@ class Counters(NamedTuple):
 
 class Written(NamedTuple):
     tokens: list
-    read_ms: float  # milliseconds to read one token of the prompt
+    reused: int  # tokens at the prompt's beginning that were still in memory and not read again
+    read_ms: float  # milliseconds to read one of the other tokens
     write_ms: float  # milliseconds to write one token, the first excepted
     hit_rate: float  # while writing
 
@@ -74,12 +75,14 @@ class Engine(Runtime):
     """
 
     replays = True  # False: always hand the GPU its work anew
+    reuses = True  # False: `write` always reads the whole prompt
     recorded = None  # the buffers of the recorded step, once there is one
 
     def __init__(self, config, slots, max_len, chunk):
         super().__init__()
         self.c, self.slots, self.max_len = config, slots, max_len
         self.chunk = chunk  # the most tokens read at once
+        self.held = []  # the tokens whose keys and values are in memory, from position 0 on
 
     def new_inputs(self, ids, start):
         """The graph's inputs that change with every step: here the tokens, and the position of the first."""
@@ -92,6 +95,14 @@ class Engine(Runtime):
         A replay repeats whatever the CPU decided, so all that changes (the token, the position, the cache's state) must be in GPU memory.
         """
         assert 0 < len(ids) <= self.chunk and start + len(ids) <= self.max_len
+        follows = start <= len(self.held)  # else there is a gap, and what comes after it cannot be reused
+        del self.held[start:]  # these are overwritten
+        out = self.run(ids, start)
+        if follows:
+            self.held.extend(ids)
+        return out
+
+    def run(self, ids, start):
         new = [Buffer.from_numpy(a) for a in self.new_inputs(ids, start)]
         if len(ids) > 1 or not self.replays:
             return self.model.execute(*(b.to(self.dev) for b in new), *self.inputs)
@@ -113,18 +124,37 @@ class Engine(Runtime):
             rows.append(to_host(logits))
         return token, np.concatenate(rows)
 
+    def in_memory(self, ids):
+        """How many tokens at the beginning of `ids` need not be read again. Never all: the last one gives the next token.
+
+        A token's keys and values depend only on the tokens up to it, so they stay right as long as those are the same.
+        """
+        most = min(len(self.held), len(ids) - 1)
+        return next((i for i in range(most) if self.held[i] != ids[i]), most)
+
+    def stream(self, prompt, new, ends=()):
+        """Yields the tokens of the answer as they come: up to `new`, always the likeliest one, until one of `ends`."""
+        reused = self.in_memory(prompt) if self.reuses else 0
+        token = to_host(self.prefill(prompt[reused:], reused)[0]).item()
+        yield token
+        for at in range(len(prompt), min(len(prompt) + new - 1, self.max_len)):
+            if token in ends:
+                return
+            token = to_host(self.step([token], at)[1]).item()
+            yield token
+
     def write(self, prompt, new, ends=()):
-        """Answers a prompt with up to `new` tokens, always the likeliest one, until one of `ends`."""
-        t = time.perf_counter()
-        out = [to_host(self.prefill(prompt)[0]).item()]
+        """The whole answer at once, with what it took."""
+        reused, t = self.in_memory(prompt) if self.reuses else 0, time.perf_counter()
+        answer = self.stream(prompt, new, ends)
+        out = [next(answer)]
         read = time.perf_counter() - t
         before, t = self.counters(), time.perf_counter()
-        while len(out) < new and out[-1] not in ends and len(prompt) + len(out) < self.max_len:
-            out.append(to_host(self.step(out[-1:], len(prompt) + len(out) - 1)[1]).item())
+        out += answer
         ms = (time.perf_counter() - t) * 1e3 / max(len(out) - 1, 1)
         after = self.counters()
         hit = float(after.hit_rate(before)) if len(out) > 1 else float("nan")
-        return Written(out, read * 1e3 / len(prompt), ms, hit)
+        return Written(out, reused, read * 1e3 / (len(prompt) - reused), ms, hit)
 
     def counters(self):
         s = to_host(self.state)

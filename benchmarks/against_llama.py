@@ -37,6 +37,7 @@ def ours_inside(gguf, new):
     from engine.models import model_class
 
     e = model_class(gguf)(gguf, SLOTS, LEN, log=lambda *a: None)
+    e.reuses = False  # as llama.cpp here
     out = []
     for r in rows:
         w = e.write(r["prompt"], new)

@@ -205,6 +205,7 @@ def model(c, max_len, dev):
 class Gemma4(Borrowed):
     Config = Config
     slots = 76
+    for_chat = {"slots": 72, "max_len": 4096}
 
     def build(self):
         self.words_scale = self.c.dim**0.5

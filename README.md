@@ -91,7 +91,7 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 **メモリ**: GPU全体で、16bitは最大10.2GB、8bitは9.3GB（どちらもチャットの1.9GBを含む）。RAMの固定分は、16bitが約13GB、8bitが約6.4GB。
 
 ### 今の制限
-- 入力と出力を合わせて、OLMoEは512トークン、Gemma 4とgpt-ossは2,048トークンまで。同時に扱える会話は1つ。
+- 入力と出力を合わせて、OLMoEは512トークン、Gemma 4とgpt-ossは2,048トークンまで（`chat.py` では4,096）。同時に扱える会話は1つ。
 - 入力は、Gemma 4とgpt-ossは512トークンずつ、OLMoEは64トークンずつ処理する。置き場に入りきらないエキスパートは、入れ替えながら分けて計算する。
 - 起動時の重みの読み込みに70〜170秒（HDD）。起動後の最初の入力は4〜10秒かかった（原因は未調査）。
 - 動くのはOLMoE、Gemma 4 26B-A4B、gpt-oss-20bだけ。Gemma 4は文章だけで、画像は扱えない。
@@ -102,7 +102,8 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 |---|---|
 | `run.sh` | MAXのコンテナで実行する（ネットワークなし、メモリ上限18GB、チャットは止めない） |
 | **`engine/`** | **エンジン本体** |
-| 　`generate.py` | 文章を作る（ここから動かす） |
+| 　`chat.py` | ターミナルで会話する |
+| 　`generate.py` | 渡した文章に答え、速さを表示する |
 | 　`engine.py` | どのモデルにも共通の部分。1回分の計算を実行し、文章を書き、置き場の成績を数える |
 | 　`models/olmoe.py` | OLMoEの大きさ、計算の順番、重みの読み込み。重みの取得は `download_olmoe.sh` |
 | 　`models/gemma4.py`、`models/gpt_oss.py` | 同じくGemma 4とgpt-oss。層の組み立てはMAXのモデル集から借りる |
@@ -152,6 +153,16 @@ RTX 4070 12GB、i7-13700F、RAM 31GB。モデルは OLMoE-1B-7B-0924-Instruct（
 
 `8` は重みのビット数です。`16` にすると、元の重みと置き場を使います。
 
+答えを見ながら会話を続けるには、`chat.py` を使います（`/new` で新しい会話、`/bye` で終わる、答えの途中の Ctrl+C で止める）:
+
+```bash
+MEM=20g MODELS=フォルダ ./run.sh engine/chat.py /models/gpt-oss-20b-MXFP4.gguf
+```
+
+Gemma 4のGGUFや、OLMoEのフォルダ（`data/models/olmoe`）でも同じです。会話はGemma 4とgpt-ossで4,096トークンまでで、入りきらなくなると古いやり取りから忘れます。いつも最有力の言葉を選ぶので、同じ会話には同じ答えが返ります。
+
+文章をいくつか並べると、1つの会話になります（前の答えを受けて、次の文章を送る）。2つ目からは新しい部分だけを読むので、すぐに答え始めます。
+
 Gemma 4の場合は、GGUFのあるフォルダを `MODELS` で渡します（RAMの空きが約15GB、VRAMの空きが約10GB必要）:
 
 ```bash
@@ -199,6 +210,8 @@ systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 .venv/bin/python 
 | `MODELS=フォルダ ./run.sh tests/gguf_model.py /models/Gemma4のGGUF data/gemma4/reference.json` | Gemma 4の答えが llama.cpp と一致するか | 4分 |
 | `.venv/bin/python tests/make_gguf_reference.py Gemma4のGGUF data/gemma4/reference_long.json 64 long` | （準備）同じく、789〜2,981トークンの5つの文章。上の試験で使うときは、最後に置き場の数72を付ける | 2〜3分 |
 | `MODELS=フォルダ ./run.sh tests/gpt_oss_parts.py /models/gpt-ossのGGUF` | gpt-ossだけの計算（エキスパートと注意機構）が正しいか | 1分 |
+| `MODELS=フォルダ ./run.sh tests/reuse.py /models/GGUF data/gpt_oss/reference_long.json 23`（Gemma 4は `data/gemma4/…` と72） | 会話の新しい部分だけを読んでも答えが同じか、縮んだ時間 | 1〜2分 |
+| `MODELS=フォルダ ./run.sh benchmarks/reading.py /models/gpt-ossのGGUF data/gpt_oss/reference_long.json parts`（`copies`、`whole` も） | gpt-ossで長い入力を読む時間の内訳 | 各1〜2分 |
 | `MODELS=フォルダ ./run.sh benchmarks/gemma4_breakdown.py /models/Gemma4のGGUF` | Gemma 4の時間の内訳 | 4分（ほとんどコンパイル） |
 | `MODELS=フォルダ ./run.sh benchmarks/replay.py /models/Gemma4のGGUF data/gemma4/reference.json` | 仕事を記録して再生する効果と、答えが同じか | 4分 |
 | `.venv/bin/python benchmarks/against_llama.py Gemma4のGGUF 3` | Gemma 4の速さを llama.cpp と比べる（長い入力は、後ろに `64 data/gemma4/reference_long.json`） | 15〜30分 |

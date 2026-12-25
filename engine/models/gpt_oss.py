@@ -145,6 +145,7 @@ def run(model, rows, conversation, offsets):
 class GptOss(Borrowed):
     Config = Config
     slots = 24
+    for_chat = {"slots": 23, "max_len": 4096}
     pack = staticmethod(pack_mx)
 
     def build(self):
