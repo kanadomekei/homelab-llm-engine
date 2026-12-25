@@ -298,6 +298,8 @@ struct Reading(Movable):
         var end = min(self.at + e.about.chunk, n)
         if self.at < stop:
             end = min(end, stop)
+        if self.at < e.past.shared:
+            end = min(end, e.past.shared)
         if self.at > self.reused and (self.pieces % e.past.sparse == 0 or self.at == stop):
             e.past.wish(self.at)
         e.step(Span(self.ids)[self.at : end], self.at)
@@ -305,6 +307,8 @@ struct Reading(Movable):
         self.pieces += 1
         if end == n:
             e.past.wish(stop)
+        if end == e.past.shared:
+            e.past.wish(end)
         return end == n
 
 

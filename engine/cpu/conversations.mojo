@@ -9,6 +9,9 @@ points: the window before a position, saved to RAM just before new tokens would 
 Layers with linear attention have a memory of fixed size that every token changes: a window of 0 positions. They go on only from where
 they are, or from a return point. The next question often begins a little before the end of the last one (the template's words that start
 an answer are not repeated), so the engine makes a stop there, `tail` tokens before the end, and leaves one.
+
+Programs begin every conversation with the same long instructions. Where those end shows only when a second conversation parts from the
+first: if there is no way back to that place, it is read once more, and gets a return point this time (`shared`).
 """
 
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
@@ -102,6 +105,7 @@ struct Conversations(Movable):
     var sparse: Int  # long prompts get a return point every so many reads
     var oldest: Int  # the first position that the layers with a window still have
     var asked: Int  # where the last question ended
+    var shared: Int  # where this conversation parts from another one, if that needs a return point; else 0
     var wishes: List[Int]  # positions worth going back to
     var points: List[Point]  # this conversation's return points
     var kept: List[Kept]  # the other conversations, the last used at the end
@@ -132,6 +136,7 @@ struct Conversations(Movable):
         self.sparse = 1 + 32 * window_size // max(limit, 1)
         self.oldest = 0
         self.asked = 0
+        self.shared = 0
         self.wishes = List[Int]()
         self.points = List[Point]()
         self.kept = List[Kept]()
@@ -219,6 +224,7 @@ struct Conversations(Movable):
         self.kept.clear()
         self.wishes.clear()
         self.asked = 0
+        self.shared = 0
 
     # Going back
 
@@ -247,6 +253,10 @@ struct Conversations(Movable):
         var found = self.find(ids)
         var at = found.tokens
         var same = common(self.held, ids)
+        var known = same
+        for k in self.kept:
+            known = max(known, common(k.tokens, ids))
+        known = min(known, len(ids) - 1)
         var kept = self.kept[found.kept].copy() if found.kept >= 0 else Kept([], [], [])
         var point = Point(0, 0, [], -1)
         if found.point >= 0:
@@ -272,6 +282,10 @@ struct Conversations(Movable):
             for i in range(len(self.near)):
                 self.copy(self.near[i], first, at, point.saved[i], first - point.first, back=True)
             self.oldest = first
+        if self.limit and known >= at + LEAST:
+            self.shared = min(known, len(ids) - self.tail)
+        else:  # the next question may write the last one's end differently: then a little before that is right
+            self.shared = 0 if found.kept >= 0 else min(self.shared, at)
         self.asked = len(ids)
         self.gpu.synchronize()  # `kept` and `point` may be the last to hold what is being copied
         _ = kept^
@@ -297,6 +311,15 @@ struct Conversations(Movable):
         var points = self.points.copy()
         if len(self.near):
             var near_ones = self.near.copy()
+            var place = self.shared if self.shared <= n and self.can_return_to(self.shared) else 0
+            for p in points:
+                if p.back_to(place, self.window) == place:
+                    place = 0
+            if place and not self.fixed and place < first + self.window:
+                var begin = max(place - self.window - SLACK, self.oldest, 0)
+                var saved = self.save(near_ones, begin, place)
+                self.numbers += 1
+                points.append(Point(begin, place, saved^, self.numbers))
             var saved = self.save(near_ones, first, n)
             self.numbers += 1
             points.append(Point(first, n, saved^, self.numbers))

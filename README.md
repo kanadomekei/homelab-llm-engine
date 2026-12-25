@@ -29,7 +29,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 | 会話の続きに答え始める | **0.10秒** | 0.18秒 | **0.13秒** | 0.33秒 |
 
 - 自分のVRAMは10,900MiBまで（Strataは10,980MiB）。交互に2回ずつ起動して測った。Strataが勧める、先読みの層が付いた別のファイルは試していない。条件と細かい数字は [docs/comparison.md](docs/comparison.md)。
-- コーディングツールの OpenCode から使い、プログラムの誤りを直してテストを通す仕事ができた。
+- コーディングツールの OpenCode から使い、プログラムの誤りを直す、仕様書から作る、機能を足す仕事ができた（[結果](docs/comparison.md)）。
 - 普段の実行はMojoとMAXだけで、Pythonは要らない。起動は約7〜18秒。上の表はPythonで書いた前の版の数字だが、読む速さと書く速さは同じ（[docs/mojo-only.md](docs/mojo-only.md)）。
 - MojoとMAXの特徴をどう活かしているかは [docs/design.md](docs/design.md)。
 
@@ -175,7 +175,7 @@ gpt-oss-20bは [ggml-org/gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-o
 
 | コマンド | 確かめること | 目安 |
 |---|---|---|
-| `tests/cpu/run.sh フォルダ/モデル.gguf`（先に `./llm prepare` で準備する） | **Mojoのエンジンが、Pythonの版と同じ答えを出すか。** 言葉の選び方、JSONの形、文字の変換、計算の結果の数字、会話の使い回し | 2〜4分 |
+| `tests/cpu/run.sh フォルダ/モデル.gguf`（先に `./llm prepare` で準備する） | **Mojoのエンジンが、Pythonの版と同じ答えを出すか。** 言葉の選び方、JSONの形、文字の変換、計算の結果の数字、会話の使い回し | 3〜5分 |
 | `python3 tests/cpu/growth.py 8090 鍵 コンテナの名前 5`（窓口を起動しておく） | 使い続けてもメモリが増えないか | 2分 |
 | `tests/cpu/without_python.sh フォルダ/モデル.gguf` | PythonもMAXの道具も入っていないUbuntuで動くか | 30秒 |
 | `.venv/bin/python research/hit_rate/simulate.py data/traces` | 置き場の数ごとのヒット率 | 12秒 |

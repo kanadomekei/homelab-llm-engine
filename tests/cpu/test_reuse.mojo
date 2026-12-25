@@ -50,9 +50,14 @@ struct Followed(Movable):
         self.seconds = 0
 
 
-def follow(mut e: Engine, t: Talk, again: Bool, keep: Bool = True) raises -> Followed:
+def follow(mut e: Engine, t: Talk, again: Bool, keep: Bool = True, cuts: List[Int] = []) raises -> Followed:
+    """`cuts`: reads up to each of these first, then the rest."""
     if again:
         e.forget()
+    for cut in cuts:
+        var begin = Reading(e, List[Int](Span(t.prompt)[:cut]))
+        while not begin.next(e):
+            pass
     var out = Followed()
     var r = Reading(e, t.prompt.copy())
     var start = seconds()
@@ -134,9 +139,9 @@ def main() raises:
     e.about.chunk = CHUNK
     print(t"to compare with, all read again but 300 at once: same top token {usual[0]}, log-probabilities off by {usual[1]}")
 
-    def check(name: String, first: List[Talk], ids: List[Int], answer: List[Int], to_read: Int, exact: Bool = False) raises {mut e, mut bad, imm usual}:
+    def check(name: String, first: List[Talk], ids: List[Int], answer: List[Int], to_read: Int, exact: Bool = False, cuts: List[Int] = []) raises {mut e, mut bad, imm usual}:
         var one = Talk(ids.copy(), answer.copy())
-        var whole = follow(e, one, again=True)
+        var whole = follow(e, one, again=True, cuts=cuts)
         e.forget()
         for t in first:
             _ = follow(e, t, again=False, keep=False)
@@ -175,6 +180,31 @@ def main() raises:
     check("that, in two conversations", [Talk(prompt.copy(), thought.copy()), talk_2.copy()], plus(prompt, question), more, left)
     var other_end = plus(List[Int](Span(prompt)[: len(prompt) - 4]), question)
     check("its question ends differently", [Talk(prompt.copy(), thought.copy()), talk_2.copy()], other_end, more, len(question))
+    # a program begins every conversation with the same instructions; the second time shows where they end, the third need not read them
+    var same = List[Int](Span(prompt)[:2400])
+    var small = Talk(List[Int](Span(talk_2.prompt)[:300]), [])
+    var second = List[Int](Span(talk_2.prompt)[400:500])
+    var other = List[Int](Span(prompt)[2600:2700])
+    var ones: List[Talk] = [Talk(plus(same, question), thought.copy()), small.copy(), Talk(plus(same, second), thought.copy()), small.copy()]
+    var known = common(plus(same, question), plus(same, second))
+    # to be the same bit for bit, all of it must be read in the same pieces: the second one's begin where it left the others
+    e.forget()
+    var cuts = List[Int]()
+    for i in range(3):
+        var read = follow(e, ones[i], again=False, keep=False).read
+        cuts = [(len(ones[i].prompt) - read) % CHUNK, known]
+    if cuts[0] == 0:
+        _ = cuts.pop(0)
+    if e.past.fixed:  # it also stops shortly before the end of what it is given
+        cuts.clear()
+    check("a third one with the same beginning", ones, plus(same, other), more, len(same) + len(other) - known, exact=not e.past.fixed, cuts=cuts)
+    print("     read in pieces up to", String(cuts))
+    # its next question drops the words that began the answer, and the window has moved on when the second conversation begins
+    var one_turn = Talk(prompt.copy(), short.copy())
+    var next_turn = Talk(plus(List[Int](Span(prompt)[: len(prompt) - 3]), question), short.copy())
+    var another_turn = Talk(plus(List[Int](Span(prompt)[: len(prompt) - 3]), second), short.copy())
+    var twice: List[Talk] = [one_turn.copy(), next_turn.copy(), small.copy(), one_turn.copy(), another_turn.copy(), small.copy()]
+    check("the same question in a third one", twice, prompt, more, max(tail, 3))
     print(e.past.used() // 1_000_000, "MB of conversations in RAM")
     print("OK" if bad == 0 else "FAIL")
     if bad:
