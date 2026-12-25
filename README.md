@@ -1,12 +1,12 @@
 # homelab-llm-engine
 
 Running a mixture-of-experts model larger than VRAM on one home GPU: every expert stays in pinned RAM, and an LRU cache
-keeps the recently used ones in VRAM. The models come from Modular MAX's own library, the GPU's work is written in Mojo, and an
-OpenAI-compatible server makes it usable. With the three models below it is faster than llama.cpp at the same VRAM. A learning project; the docs are in Japanese.
+keeps the recently used ones in VRAM. The models come from Modular MAX's own library, the engine and the GPU's work are written in Mojo, and an
+OpenAI-compatible server makes it usable. Python only prepares a model, once. With the three models below it is faster than llama.cpp at the same VRAM. A learning project; the docs are in Japanese.
 
 VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジンです。
 エキスパート（MoEの計算部品）は全部RAMに置き、最近使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。
-モデルの組み立ては [Modular MAX](https://docs.modular.com/max) から借り、GPUの処理はMojoで書いています。MAX本体は改造していません。学習・研究用です。
+モデルの組み立ては [Modular MAX](https://docs.modular.com/max) から借り、エンジンとGPUの処理はMojoで書いています。Pythonは、モデルを最初に1回準備するときだけ使います。MAX本体は改造していません。学習・研究用です。
 
 ## 結果（2026-12-25）
 
@@ -30,6 +30,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 
 - 自分のVRAMは10,900MiBまで（Strataは10,980MiB）。交互に2回ずつ起動して測った。Strataが勧める、先読みの層が付いた別のファイルは試していない。条件と細かい数字は [docs/comparison.md](docs/comparison.md)。
 - コーディングツールの OpenCode から使い、プログラムの誤りを直してテストを通す仕事ができた。
+- 普段の実行はMojoとMAXだけで、Pythonは要らない。起動は約7〜18秒。上の表はPythonで書いた前の版の数字だが、読む速さと書く速さは同じ（[docs/mojo-only.md](docs/mojo-only.md)）。
 - MojoとMAXの特徴をどう活かしているかは [docs/design.md](docs/design.md)。
 
 ### 今の制限
@@ -37,15 +38,20 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 - 動くのは、Qwen3.6-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4B、OLMoEの4つだけ。扱えるのは文章だけで、画像は扱えない。
 - NVIDIAのGPUだけ。試したのはRTX 4070だけ。
 - 質問には1つずつ順番に答える。
-- 起動に約30秒、Qwen3.6は約30〜80秒かかる（llama.cpp は3〜18秒）。モデルを初めて動かすときは、コンパイルに数分かかる。
-- エキスパートを全部RAMに固定するので、RAMを14〜17GB、Qwen3.6では約21GB使う。
+- 起動は、gpt-ossが約7秒、Gemma 4が約9秒、Qwen3.6が約17秒（llama.cpp は3〜18秒）。モデルを初めて使うときは、準備に数分かかり、ディスクを1.3〜2.1GB使う。
+- エキスパートを全部RAMに固定するので、RAMを13〜17GB、Qwen3.6では約20GB使う。
 
 ## 構成
 
 | 場所 | 内容 |
 |---|---|
-| `run.sh` | MAXのコンテナで実行する（窓口のほかはネットワークなし、メモリ上限はモデルの大きさに合わせて18GB以上、チャットは止めない） |
+| **`llm`** | **普段使う命令。** 会話、窓口、準備。必要ならエンジンのコンパイルとモデルの準備も自動で行う |
+| `run.sh` | 検証と測定、Python版を、MAXのコンテナで実行する（窓口のほかはネットワークなし、メモリ上限はモデルの大きさに合わせて18GB以上、チャットは止めない） |
 | **`engine/`** | **エンジン本体** |
+| 　**`cpu/`** | **普段の実行の全部（Mojo）。** 下の表 |
+| 　`gpu/` | GPUで動く処理（Mojo）。下の表 |
+| 　`prepare.py` | モデルを1回だけ準備する。設計図と重みを、`cpu/` が読む形で保存する |
+| | **ここから下はPython。** モデルの組み立て（準備で使う）と、Mojoに移す前の実行部分（検査の見本として残している） |
 | 　`chat.py` | ターミナルで会話する |
 | 　`server.py` | OpenAI互換の窓口 |
 | 　`generate.py` | 渡した文章に答え、速さを表示する |
@@ -62,9 +68,8 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 | 　`sampling.py`、`forms.py` | 次の言葉を確率で選ぶ、決まった形（JSON）に合う言葉だけを選ぶ |
 | 　`cache.py` | 置き場の状態の並び方と、GPUから読めるRAMの確保 |
 | 　`weights.py`、`gguf.py`、`bf16.py` | 重みを読む、8bitに丸める、16bitの形式を変換する |
-| 　`gpu/` | GPUで動く処理（Mojo）。下の表 |
 | `support/` | 検証と測定で共通に使う部品（答えの比べ方、llama.cpp の起動、置き場だけを動かす版、手書きで組み立てたGemma 4、NumPyだけで書いたQwen3.6） |
-| `tests/` | 答えが正しいかの検証。`make_traces.py` と `make_reference.py` は正解データを作る |
+| `tests/` | 答えが正しいかの検証。`make_traces.py` と `make_reference.py` は正解データを作る。`cpu/` は、MojoのエンジンがPythonの版と同じ答えを出すかの検証 |
 | `benchmarks/` | 速さの測定と、llama.cpp との比較。`chat/` は実用のチャット用モデルどうしの比較 |
 | `research/` | 作る前の調べもの。エンジンからは使っていない |
 | 　`hit_rate/` | 置き場の数とヒット率 |
@@ -72,8 +77,23 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 | 　`fewer_bits/` | 重みを8bitや4bitにしたときの正確さと速さ |
 | 　`cpu_and_gpu/` | CPUとGPUを同時に働かせる |
 | 　`guessing_ahead/` | 予想して先に進める |
+| 　`mojo_only/` | 保存した設計図を、PythonなしでMojoから動かす |
 | `docs/` | 分かったことの記録（下の表） |
-| `data/` | 重み、記録、正解データ。Gitに含めない（下の手順で作り直せる） |
+| `data/` | 重み、記録、正解データ、準備したモデル（`prepared/`）、コンパイルしたエンジン（`bin/`）。Gitに含めない（下の手順で作り直せる） |
+
+| `engine/cpu/` | 内容 |
+|---|---|
+| `main.mojo` | 命令の入り口（会話、窓口、1回だけ答える） |
+| `engine.mojo` | **エンジンの本体**。1回分の計算、記録と再生、GGUFからエキスパートをRAMに置く |
+| `conversations.mojo` | 会話を覚え、前に読んだ分を使い回す |
+| `max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える |
+| `tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語の分け方とUnicodeの正規化 |
+| `template.mojo` | モデルに付いてくる会話の形（Jinja）を実行する |
+| `readers.mojo`、`answering.mojo` | 考え、答え、道具の呼び出しに分ける、1つの答えを書き進める |
+| `picking.mojo`、`forms.mojo` | 次の言葉を選ぶ、決まった形（JSON）に合う言葉だけを選ぶ |
+| `server.mojo`、`requests.mojo`、`json.mojo` | OpenAI互換の窓口、依頼の確認、JSON |
+| `chat.mojo`、`terminal.mojo` | ターミナルの会話、行の入力 |
+| `system.mojo` | ファイル、空いているRAMとVRAM |
 
 | `engine/gpu/` | 内容 |
 |---|---|
@@ -100,6 +120,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 | [chat-models.md](docs/chat-models.md) | チャット用モデルの比較 |
 | [mojo-max.md](docs/mojo-max.md) | MojoとMAXの調査と、この実装の方針 |
 | [mojo-max-features.md](docs/mojo-max-features.md) | 使えそうなMojoとMAXの機能の一覧と優先順位 |
+| [mojo-only.md](docs/mojo-only.md) | **普段の実行をPythonからMojoへ移した記録** |
 | [max-model.md](docs/max-model.md) | MAXのモデルの定義に自作の部品を入れる試験と、エンジンを移した記録 |
 | [max.md](docs/max.md) | 測定の注意と、MAXについて分かったこと |
 
@@ -107,20 +128,22 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 
 ## 使い方
 
-必要なもの: Docker、NVIDIA GPU、`modular/max-nvidia-full:26.8.0` イメージ、[uv](https://docs.astral.sh/uv/)、空きディスク約25GB（Qwen3.6はモデルだけで21GB）。
+必要なもの: Docker、NVIDIA GPU、`modular/max-nvidia-full:26.8.0` イメージ、空きディスク約25GB（Qwen3.6はモデルだけで21GB）。検証と測定の一部には [uv](https://docs.astral.sh/uv/) も要ります。
 
-gpt-oss-20bは [ggml-org/gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF) の `gpt-oss-20b-MXFP4.gguf`、Gemma 4は `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf`、Qwen3.6は [ggml-org/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF) の `Qwen3.6-35B-A3B-Q4_K_M.gguf`（RAM 32GBが必要）を使います。GGUFのあるフォルダを `MODELS` で渡します。
+gpt-oss-20bは [ggml-org/gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF) の `gpt-oss-20b-MXFP4.gguf`、Gemma 4は `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf`、Qwen3.6は [ggml-org/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF) の `Qwen3.6-35B-A3B-Q4_K_M.gguf`（RAM 32GBが必要）を使います。
 
 **ターミナルで会話する**（`/new` で新しい会話、`/bye` で終わる、答えの途中の Ctrl+C で止める、`/think off` で考えずにすぐ答える、`/think on` で考えてから答える）:
 
 ```bash
-MODELS=フォルダ ./run.sh engine/chat.py /models/gpt-oss-20b-MXFP4.gguf
+./llm chat フォルダ/gpt-oss-20b-MXFP4.gguf
 ```
 
-**OpenAI互換の窓口**（OpenAIのAPI向けに作られたプログラムから使う）:
+最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。`engine/models/` や `engine/gpu/` を変えたときは、`./llm prepare フォルダ/モデル.gguf` で準備し直します。
+
+**OpenAI互換の窓口**（OpenAIのAPI向けに作られたプログラムから使う。番号は環境変数 `PORT` で変えられる）:
 
 ```bash
-SERVE=8090 MODELS=フォルダ ./run.sh engine/server.py /models/gpt-oss-20b-MXFP4.gguf
+./llm serve フォルダ/gpt-oss-20b-MXFP4.gguf
 ```
 
 - 接続先は `http://127.0.0.1:8090/v1`。このPCの中からだけ使えます。環境変数 `ENGINE_API_KEY` を付けて起動すると、その鍵が必要になります。
@@ -141,8 +164,10 @@ SERVE=8090 MODELS=フォルダ ./run.sh engine/server.py /models/gpt-oss-20b-MXF
 **渡した文章に答え、速さを表示する**（文章をいくつか並べると、1つの会話になる）:
 
 ```bash
-MODELS=フォルダ ./run.sh engine/generate.py /models/gpt-oss-20b-MXFP4.gguf 4 "日本の四季を紹介してください。"
+./llm say フォルダ/gpt-oss-20b-MXFP4.gguf "日本の四季を紹介してください。"
 ```
+
+**Mojoに移す前のPythonの版**も、検査の見本として残してあります。`MODELS=フォルダ ./run.sh engine/chat.py /models/モデル.gguf`、`SERVE=8090 MODELS=フォルダ ./run.sh engine/server.py /models/モデル.gguf` で動きます。
 
 最初に作ったモデル、OLMoEの準備は [docs/olmoe.md](docs/olmoe.md) にあります。
 
@@ -150,6 +175,9 @@ MODELS=フォルダ ./run.sh engine/generate.py /models/gpt-oss-20b-MXFP4.gguf 4
 
 | コマンド | 確かめること | 目安 |
 |---|---|---|
+| `tests/cpu/run.sh フォルダ/モデル.gguf`（先に `./llm prepare` で準備する） | **Mojoのエンジンが、Pythonの版と同じ答えを出すか。** 言葉の選び方、JSONの形、文字の変換、計算の結果の数字、会話の使い回し | 2〜4分 |
+| `python3 tests/cpu/growth.py 8090 鍵 コンテナの名前 5`（窓口を起動しておく） | 使い続けてもメモリが増えないか | 2分 |
+| `tests/cpu/without_python.sh フォルダ/モデル.gguf` | PythonもMAXの道具も入っていないUbuntuで動くか | 30秒 |
 | `.venv/bin/python research/hit_rate/simulate.py data/traces` | 置き場の数ごとのヒット率 | 12秒 |
 | `./run.sh tests/cache.py traces`（`edge`、`full` も） | 探す・運ぶ処理が全バイト正しいか | 各1分以内 |
 | `./run.sh benchmarks/cache.py` | 転送の速度 | 1分 |
@@ -200,8 +228,8 @@ MODELS=フォルダ ./run.sh engine/generate.py /models/gpt-oss-20b-MXFP4.gguf 4
 
 - `engine/gpu/lookup.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分（`engine/gpu/product.mojo`）は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
 - `engine/gpu/tiles.mojo` と `attention_tiles.mojo` は、modular/modular の公開部品 `max/gpu/compute`（同じライセンス）を使っています。
-- `engine/tokenizer.py` のGPT-4oの単語の分け方（正規表現）は、OpenAIの [tiktoken](https://github.com/openai/tiktoken)（MIT License、Copyright (c) 2022 OpenAI, Shantanu Jain）のものです。
-- 同じファイルのQwenの単語の分け方は、[Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) の `tokenizer.json`（Apache License 2.0）のものです。
+- `engine/tokenizer.py` のGPT-4oの単語の分け方（正規表現）と、それをMojoで書き直した `engine/cpu/letters.mojo` は、OpenAIの [tiktoken](https://github.com/openai/tiktoken)（MIT License、Copyright (c) 2022 OpenAI, Shantanu Jain）のものです。
+- 同じ2つのファイルのQwenの単語の分け方は、[Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) の `tokenizer.json`（Apache License 2.0）のものです。
 - `engine/gpu/delta.mojo` の計算式は、Hugging Face [Transformers](https://github.com/huggingface/transformers)（Apache License 2.0）の `torch_recurrent_gated_delta_rule` と同じものです。
 - MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
 - 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。
