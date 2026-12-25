@@ -1,9 +1,8 @@
 """`expert_cache.moe`: one layer's experts, computed while the missing ones are copied into VRAM. What the engine uses.
 
 All expert weights live in pinned host memory. The GPU holds a pool with fewer slots per layer.
-One layer's experts are two matrices, each with its own pool. Their weights are bfloat16 like the tokens, or 8-bit whole
-numbers with one scale per output row (those scales are small, so all of them stay in VRAM), or 4 bits (see product.mojo),
-where weights and scales are copied together.
+One layer's experts are two matrices, each with its own pool. Their weights have 4 bits, in one of the forms of
+products/weights.mojo. Weights and scales are copied together.
 
 The CPU never waits for the GPU. If a call needs more distinct experts than there are slots, it works in passes: first the
 experts already in VRAM and as many new ones as fit, then the rest in their place.
@@ -14,38 +13,33 @@ from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
-from std.sys.info import size_of
 from std.utils import StaticTuple
 
+from ..products.many_tokens import TILE, _product_tile
+from ..products.numbers import SILU, _rounded
+from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
+from ..products.weights import FormOf, Weights, _packed
 from .lookup import COPY_BLOCK, COPY_GRID, _resolve
-from .numbers import MXFP4, Q4_0, Q4_K, SILU, _rounded
-from .product import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, SHARED_ROWS, _gemv_block, _gemv_whole, _matrix_bytes, _round
 from .state import *
-from .tiles import TILE, _product_tile
 
 comptime MOE_COPY_BLOCKS = COPY_GRID * COPY_BLOCK // MOE_THREADS  # as many reading threads as in lookup.mojo
-
-
-@always_inline
-def _columns[W: DType, ROWS: Int]() -> Int:
-    """How many output columns a block makes."""
-    return TILE if W == DType.uint8 and ROWS > 1 else MOE_TILE
+comptime Columns[MANY: Bool] = TILE if MANY else MOE_TILE  # how many output columns a block makes
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
-@__name(t"expert_cache_moe_{STAGE}_{ROWS}")
+@__name(t"expert_cache_moe_{STAGE}_{MANY}")
 def _moe_kernel[
-    dtype: DType, W: DType, STAGE: Int, ACT: Int, ROWS: Int, FORM: Int, K: Int
+    dtype: DType, STAGE: Int, ACT: Int, MANY: Bool, Form: Weights, K: Int
 ](
     y: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     h: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     x: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
     whole_x: ImmPointer[UInt8, ImmUntrackedOrigin],
     whole_h: MutPointer[UInt8, MutUntrackedOrigin],
-    pool_a: MutPointer[Scalar[W], MutUntrackedOrigin],
-    pool_b: MutPointer[Scalar[W], MutUntrackedOrigin],
-    scale_a: ImmPointer[Float32, ImmUntrackedOrigin],
-    scale_b: ImmPointer[Float32, ImmUntrackedOrigin],
+    pool_a: MutPointer[UInt8, MutUntrackedOrigin],
+    pool_b: MutPointer[UInt8, MutUntrackedOrigin],
+    bias_a: ImmPointer[Float32, ImmUntrackedOrigin],
+    bias_b: ImmPointer[Float32, ImmUntrackedOrigin],
     host: ImmPointer[UInt8, ImmUntrackedOrigin],
     state: ImmPointer[Int32, ImmUntrackedOrigin],
     order: ImmPointer[UInt32, ImmUntrackedOrigin],
@@ -62,8 +56,8 @@ def _moe_kernel[
     var block = Int(block_idx.x)
     comptime if STAGE < 2:
         if block < MOE_COPY_BLOCKS:
-            var pool = (pool_a if STAGE == 0 else pool_b).unsafe_bitcast[UInt8]()
-            var pieces = _matrix_bytes[W]((2 if STAGE == 0 else 1) * ffn * dim) // 16
+            var pool = pool_a if STAGE == 0 else pool_b
+            var pieces = _packed((2 if STAGE == 0 else 1) * ffn * dim) // 16
             var total = misses * pieces
             var piece = block * MOE_THREADS + Int(thread_idx.x)
             while piece < total:
@@ -77,18 +71,16 @@ def _moe_kernel[
             return
         block -= MOE_COPY_BLOCKS
 
-    comptime WHOLE = W == DType.uint8 and (ROWS > 1 or FORM != Q4_0)
     # The blocks take turns at the slots in use; there are at most `turns` of them. `up` makes h from x with the first matrix; otherwise y from h with the second.
-    var up_blocks = turns * (2 * ffn // _columns[W, ROWS]())
+    var up_blocks = turns * (2 * ffn // Columns[MANY])
     var up = STAGE == 0 or (STAGE == 1 and block < up_blocks)
     comptime if STAGE == 1:
         if not up:
             block -= up_blocks
     # Many tokens: one expert after the other, so that the blocks at work share its weights and its rows in the GPU's cache.
-    var tiles = (2 * ffn if up else dim) // _columns[W, ROWS]()
-    comptime TOGETHER = W == DType.uint8 and ROWS > 1
-    var turn = block // tiles if TOGETHER else block % turns
-    var tile = block % tiles if TOGETHER else block // turns
+    var tiles = (2 * ffn if up else dim) // Columns[MANY]
+    var turn = block // tiles if MANY else block % turns
+    var tile = block % tiles if MANY else block // turns
     if turn >= Int(state[unsafe_offset=USED]):
         return
     var slot = Int(state[unsafe_offset=USED_SLOT + turn])
@@ -102,52 +94,42 @@ def _moe_kernel[
     var expert = Int(state[unsafe_offset=OWNER + slot]) - 1
     var start = Int(starts[unsafe_offset=expert])
     var rows = Int(starts[unsafe_offset=expert + 1]) - start
-    var ready = unsafe_stack_allocation[1 if WHOLE else ROWS * MOE_MAX_FFN, Float32, address_space=.shared]().unsafe_origin_cast[MutUntrackedOrigin]()
+    comptime FLOATS = Form.FLOATS and not MANY
+    var ready = unsafe_stack_allocation[MOE_MAX_FFN if FLOATS else 1, Float32, address_space=.shared]().unsafe_origin_cast[MutUntrackedOrigin]()
     if up:
         comptime if STAGE < 2:
-            var matrix = pool_a.as_imm().unsafe_offset(slot * _matrix_bytes[W](2 * ffn * dim) // size_of[Scalar[W]]())
-            comptime if WHOLE and ROWS > 1:
-                var bytes = matrix.unsafe_bitcast[UInt8]()
-                _product_tile[4, FORM, K, True, ACT](whole_h, whole_x, _rounded(dim), bytes, bytes.unsafe_offset(ffn * dim).unsafe_bitcast[Float16](), start, rows, tile, 2 * ffn, dim, scale_a.unsafe_offset(expert * 2 * ffn if FORM == MXFP4 else 0), order)
-            elif WHOLE:
-                _gemv_whole[FORM, K](h, whole_x, _rounded(dim), matrix.unsafe_bitcast[UInt8](), start, rows, tile, 2 * ffn, dim, scale_a.unsafe_offset(expert * 2 * ffn if FORM == MXFP4 else 0), order)
-            elif W == DType.uint8:
-                _gemv_block[ROWS, False, SHUFFLED=K](h, x, matrix, matrix.unsafe_offset(ffn * dim).unsafe_bitcast[Float16](), start, rows, tile, 2 * ffn, dim, ready, order)
+            var matrix = pool_a.as_imm().unsafe_offset(slot * _packed(2 * ffn * dim))
+            var scales = matrix.unsafe_offset(ffn * dim).unsafe_bitcast[Float16]()
+            var bias = bias_a.unsafe_offset(expert * 2 * ffn if Form.BIASED else 0)
+            comptime if MANY:
+                _product_tile[Form, K, True, ACT](whole_h, whole_x, _rounded(dim), matrix, scales, start, rows, tile, 2 * ffn, dim, bias, order)
+            elif FLOATS:
+                _gemv_floats[Form, False, SHUFFLED=K](h, x, matrix, scales, start, rows, tile, 2 * ffn, dim, ready, order)
             else:
-                _gemv_block[ROWS, False, SHUFFLED=K](h, x, matrix, scale_a.unsafe_offset(expert * 2 * ffn), start, rows, tile, 2 * ffn, dim, ready, order)
+                _gemv_whole[Form, K](h, whole_x, _rounded(dim), matrix, start, rows, tile, 2 * ffn, dim, bias, order)
     else:
         comptime if STAGE > 0:
-            var matrix = pool_b.as_imm().unsafe_offset(slot * _matrix_bytes[W](dim * ffn) // size_of[Scalar[W]]())
-            comptime if WHOLE and ROWS > 1:
-                var bytes = matrix.unsafe_bitcast[UInt8]()
-                _product_tile[4, FORM](y, whole_h.as_imm(), _rounded(ffn), bytes, bytes.unsafe_offset(dim * ffn // 2).unsafe_bitcast[Float16](), start, rows, tile, dim, ffn, scale_b.unsafe_offset(expert * dim if FORM == MXFP4 else 0), order)
-            elif WHOLE:
-                _gemv_whole[FORM](y, whole_h.as_imm(), _rounded(ffn), matrix.unsafe_bitcast[UInt8](), start, rows, tile, dim, ffn, scale_b.unsafe_offset(expert * dim if FORM == MXFP4 else 0), order)
-            elif W == DType.uint8:
-                _gemv_block[ROWS, True, ACT](y, h.as_imm(), matrix, matrix.unsafe_offset(dim * ffn // 2).unsafe_bitcast[Float16](), start, rows, tile, dim, ffn, ready, order)
+            var matrix = pool_b.as_imm().unsafe_offset(slot * _packed(dim * ffn))
+            var scales = matrix.unsafe_offset(dim * ffn // 2).unsafe_bitcast[Float16]()
+            var bias = bias_b.unsafe_offset(expert * dim if Form.BIASED else 0)
+            comptime if MANY:
+                _product_tile[Form](y, whole_h.as_imm(), _rounded(ffn), matrix, scales, start, rows, tile, dim, ffn, bias, order)
+            elif FLOATS:
+                _gemv_floats[Form, True, ACT](y, h.as_imm(), matrix, scales, start, rows, tile, dim, ffn, ready, order)
             else:
-                _gemv_block[ROWS, True, ACT](y, h.as_imm(), matrix, scale_b.unsafe_offset(expert * dim), start, rows, tile, dim, ffn, ready, order)
+                _gemv_whole[Form](y, whole_h.as_imm(), _rounded(ffn), matrix, start, rows, tile, dim, ffn, bias, order)
 
 
-def _pool_bytes[
-    T: Tensor
-](pool: T, host: Some[Tensor], num_slots: Int, num_experts: Int) raises -> Int:
-    """Checks one pool against its host copy and returns the bytes per expert."""
-    comptime assert conforms_to(T, TileTensorable)
+def _check_pool(pool: Some[Tensor], host: Some[Tensor], num_slots: Int, num_experts: Int) raises:
+    """Whether a pool and its copy in RAM hold experts of the same size."""
+    comptime assert conforms_to(type_of(pool), TileTensorable)
     comptime assert conforms_to(type_of(host), TileTensorable)
-    comptime assert T.rank == 3 and type_of(host).rank == 3, "pool and host must be [slots or experts, out, in]"
-    comptime assert T.dtype == type_of(host).dtype, "pool and host must have the same dtype"
-    var p = pool.to_tile_tensor[T.dtype]()
-    var h = host.to_tile_tensor[T.dtype]()
-    var size = Int(p.dim[1]()) * Int(p.dim[2]()) * size_of[Scalar[T.dtype]]()
-    if (
-        Int(p.dim[0]()) != num_slots
-        or Int(h.dim[0]()) != num_experts
-        or Int(h.dim[1]()) != Int(p.dim[1]())
-        or Int(h.dim[2]()) != Int(p.dim[2]())
-    ):
+    comptime assert type_of(pool).rank == 3 and type_of(host).rank == 3, "pool and host must be [slots or experts, out, bytes]"
+    comptime assert type_of(pool).dtype == .uint8 and type_of(host).dtype == .uint8, "the experts must be packed 4-bit weights"
+    var p = pool.to_tile_tensor[.uint8]()
+    var h = host.to_tile_tensor[.uint8]()
+    if Int(p.dim[0]()) != num_slots or Int(h.dim[0]()) != num_experts or Int(h.dim[1]()) != Int(p.dim[1]()) or Int(h.dim[2]()) != Int(p.dim[2]()):
         raise Error("expert_cache: pool and host shapes do not match")
-    return size
 
 
 @extensibility.register("expert_cache.moe")
@@ -158,10 +140,10 @@ struct ExpertCacheMoe:
     and `starts` [experts + 1] says where each expert's begin. `y` is in that order.
     Takes as many passes as it needs when the experts do not all fit.
     `h`, `whole_x` and `whole_h` are working space: the first matrix's output, and both matrices' inputs in 8 bits, 5 / 4 bytes a number.
-    Only 4-bit weights use the last two, and for more than 8 rows not `h`. The new experts' weights arrive in `pool_a` and `pool_b`.
-    `scale_a` and `scale_b` are [experts, output rows]: scales for 8-bit weights, biases with MXFP4. They are not read otherwise.
-    ACT is the activation and FORM the form of 4-bit weights, both as in numbers.mojo.
-    With 4-bit weights the last dimension of the pools and hosts is in bytes, scales included: k * 9 / 16.
+    `h` has 8 rows and is not used for more. The new experts' weights arrive in `pool_a` and `pool_b`.
+    `bias_a` and `bias_b` are [experts, output rows], for the forms that have biases. They are not read otherwise.
+    ACT is the activation, as in products/numbers.mojo, and FORM the form of the weights, as in products/weights.mojo.
+    The last dimension of the pools and hosts is in bytes, scales included: k * 9 / 16.
     """
 
     @staticmethod
@@ -178,8 +160,8 @@ struct ExpertCacheMoe:
         pool_b: Some[MutableInput & Tensor],
         host_a: Some[Input & Tensor],
         host_b: Some[Input & Tensor],
-        scale_a: Some[Input & Tensor],
-        scale_b: Some[Input & Tensor],
+        bias_a: Some[Input & Tensor],
+        bias_b: Some[Input & Tensor],
         layer: UInt32,
         ctx: DeviceContext,
     ) raises:
@@ -195,34 +177,29 @@ struct ExpertCacheMoe:
         comptime assert conforms_to(type_of(pool_b), TileTensorable)
         comptime assert conforms_to(type_of(host_a), TileTensorable)
         comptime assert conforms_to(type_of(host_b), TileTensorable)
-        comptime assert conforms_to(type_of(scale_a), TileTensorable)
-        comptime assert conforms_to(type_of(scale_b), TileTensorable)
+        comptime assert conforms_to(type_of(bias_a), TileTensorable)
+        comptime assert conforms_to(type_of(bias_b), TileTensorable)
         comptime D = type_of(x).dtype
-        comptime W = type_of(pool_a).dtype
-        comptime assert W == D or W == DType.int8 or W == DType.uint8, "the weights must be like x, 8-bit whole numbers, or packed 4-bit ones"
-        var pa = pool_a.to_tile_tensor[W]()
-        var pb = pool_b.to_tile_tensor[W]()
+        comptime Form: Weights = FormOf[FORM]
+        var pa = pool_a.to_tile_tensor[.uint8]()
+        var pb = pool_b.to_tile_tensor[.uint8]()
         var num_slots = Int(pa.dim[0]())
-        var dim = Int(pa.dim[2]())
-        var ffn = Int(pb.dim[2]())
-        comptime if W == DType.uint8:
-            dim = dim // 9 * 16
-            ffn = ffn // 9 * 16
-        var num_experts = Int(host_a.to_tile_tensor[W]().dim[0]())
-        _ = _pool_bytes(pool_a, host_a, num_slots, num_experts)
-        _ = _pool_bytes(pool_b, host_b, num_slots, num_experts)
+        var dim = Int(pa.dim[2]()) // 9 * 16
+        var ffn = Int(pb.dim[2]()) // 9 * 16
+        var num_experts = Int(host_a.to_tile_tensor[.uint8]().dim[0]())
+        _check_pool(pool_a, host_a, num_slots, num_experts)
+        _check_pool(pool_b, host_b, num_slots, num_experts)
         if Int(pa.dim[1]()) != 2 * ffn or Int(pb.dim[1]()) != dim:
             raise Error("expert_cache: the pools must be [slots, 2 * ffn, dim] and [slots, dim, ffn]")
-        comptime assert W == DType.uint8 or FORM == Q4_0, "FORM is for 4-bit weights"
-        if ffn > MOE_MAX_FFN and FORM == Q4_0:
+        if dim % Form.BLOCK != 0 or ffn % Form.BLOCK != 0:
+            raise Error("expert_cache: with this form of weights dim and ffn must be multiples of ", Form.BLOCK)
+        if Form.FLOATS and ffn > MOE_MAX_FFN:
             raise Error("expert_cache: ffn must be at most ", MOE_MAX_FFN)
-        if dim % MOE_TILE != 0 or ffn % MOE_TILE != 0:
-            raise Error("expert_cache: dim and ffn must be multiples of ", MOE_TILE)
-        var sa = scale_a.to_tile_tensor[.float32]()
-        var sb = scale_b.to_tile_tensor[.float32]()
-        comptime if W == DType.int8 or FORM == MXFP4:
-            if Int(sa.dim[0]()) != num_experts or Int(sa.dim[1]()) != 2 * ffn or Int(sb.dim[0]()) != num_experts or Int(sb.dim[1]()) != dim:
-                raise Error("expert_cache: the scales or biases must be [experts, 2 * ffn] and [experts, dim]")
+        var ba = bias_a.to_tile_tensor[.float32]()
+        var bb = bias_b.to_tile_tensor[.float32]()
+        comptime if Form.BIASED:
+            if Int(ba.dim[0]()) != num_experts or Int(ba.dim[1]()) != 2 * ffn or Int(bb.dim[0]()) != num_experts or Int(bb.dim[1]()) != dim:
+                raise Error("expert_cache: the biases must be [experts, 2 * ffn] and [experts, dim]")
         var state_t = state.to_tile_tensor[.int32]()
         if Int(state_t.dim[1]()) != STATE_WIDTH or Int(layer) >= Int(state_t.dim[0]()):
             raise Error("expert_cache: bad state shape or layer")
@@ -239,30 +216,24 @@ struct ExpertCacheMoe:
         var whole_h_t = whole_h.to_tile_tensor[.uint8]()
         if rows != tokens * K:
             raise Error("expert_cache: `order` must have K rows for each token")
-        comptime if W == DType.uint8:
-            var fits = Int(whole_x_t.dim[0]()) == tokens and Int(whole_x_t.dim[1]()) == _rounded(dim) and Int(whole_h_t.dim[0]()) == rows and Int(whole_h_t.dim[1]()) == _rounded(ffn)
-            if dim % 64 != 0 or ffn % 64 != 0 or not fits:
-                raise Error("expert_cache: 4-bit weights need multiples of 64, and working space of 5 / 4 bytes a number")
-            if FORM == Q4_K and (dim % 256 != 0 or ffn % 256 != 0):
-                raise Error("expert_cache: Q4_K weights come in blocks of 256")
-        if Int(h.to_tile_tensor[D]().dim[0]()) < (min(rows, 8) if W == DType.uint8 else rows):
+        if Int(whole_x_t.dim[0]()) != tokens or Int(whole_x_t.dim[1]()) != _rounded(dim) or Int(whole_h_t.dim[0]()) != rows or Int(whole_h_t.dim[1]()) != _rounded(ffn) or Int(h.to_tile_tensor[D]().dim[0]()) < min(rows, 8):
             raise Error("expert_cache: too little working space")
 
-        def send[ROWS: Int]() raises {imm}:
-            var up_blocks = turns * (2 * ffn // _columns[W, ROWS]())
-            var down_blocks = turns * (dim // _columns[W, ROWS]())
+        def send[MANY: Bool]() raises {imm}:
+            var up_blocks = turns * (2 * ffn // Columns[MANY])
+            var down_blocks = turns * (dim // Columns[MANY])
             comptime for STAGE in range(3):
-                comptime if FORM != Q4_0 and ROWS == 1 and STAGE > 0:  # what the step before made becomes the second matrix's input
+                comptime if not Form.FLOATS and not MANY and STAGE > 0:  # what the step before made becomes the second matrix's input
                     _round[True, ACT](whole_h_t.unsafe_ptr(), h.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), rows, ffn, _rounded(ffn), STAGE - 1, ctx)
-                var host = (host_a.to_tile_tensor[W]().unsafe_ptr().as_imm().unsafe_bitcast[UInt8]().unsafe_origin_cast[ImmUntrackedOrigin]())
+                var host = host_a.to_tile_tensor[.uint8]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
                 comptime if STAGE == 1:
-                    host = host_b.to_tile_tensor[W]().unsafe_ptr().as_imm().unsafe_bitcast[UInt8]().unsafe_origin_cast[ImmUntrackedOrigin]()
+                    host = host_b.to_tile_tensor[.uint8]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
                 var grid = MOE_COPY_BLOCKS + up_blocks
                 comptime if STAGE == 1:
                     grid += down_blocks
                 comptime if STAGE == 2:
                     grid = down_blocks
-                ctx.enqueue_function[_moe_kernel[D, W, STAGE, ACT, ROWS, FORM, K]](
+                ctx.enqueue_function[_moe_kernel[D, STAGE, ACT, MANY, Form, K]](
                     y.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
                     h.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
                     x.to_tile_tensor[D]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
@@ -270,8 +241,8 @@ struct ExpertCacheMoe:
                     whole_h_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
                     pa.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
                     pb.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-                    sa.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                    sb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                    ba.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                    bb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
                     host,
                     state_row.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
                     order_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
@@ -283,12 +254,11 @@ struct ExpertCacheMoe:
                     block_dim=MOE_THREADS,
                 )
 
-        comptime if W == DType.uint8:
-            if most > 8 or FORM != Q4_0:
-                _round[False, SILU](whole_x_t.unsafe_ptr(), x.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), tokens, dim, _rounded(dim), 0, ctx)
+        if most > 8 or not Form.FLOATS:
+            _round[False, SILU](whole_x_t.unsafe_ptr(), x.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), tokens, dim, _rounded(dim), 0, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
             _resolve[PASSES=True](state_row, starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, 0, num_experts, num_slots, ctx, turn)
             if most <= 8:  # one token
-                send[1]()
+                send[False]()
             else:
-                send[SHARED_ROWS]()
+                send[True]()

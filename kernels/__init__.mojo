@@ -1,10 +1,9 @@
-"""Custom MAX operations for running MoE models larger than VRAM."""
+"""Custom MAX operations for running MoE models larger than VRAM. MAX finds here all that is registered in the folders."""
 
-from .attention import *
+from .attention.step import *
+from .attention.turn import *
 from .delta import DeltaStep
-from .dense import *
-from .experts import *
-from .join import *
-from .linear import *
-from .lookup import *
-from .turn import *
+from .experts.join import *
+from .experts.moe import *
+from .products.dense import *
+from .products.linear import *

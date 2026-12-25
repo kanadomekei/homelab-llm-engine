@@ -11,7 +11,7 @@ from system import *
 from weights import block, pack, packed_size, unpack
 
 comptime READERS = 4  # threads that read experts from the file
-# The layout of a layer's state, as in kernels/state.mojo
+# The layout of a layer's state, as in kernels/experts/state.mojo
 comptime CLOCK = 512
 comptime OVERFLOW = CLOCK + 2
 comptime TOTAL_NEED = CLOCK + 3

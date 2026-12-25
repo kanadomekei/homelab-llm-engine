@@ -11,9 +11,11 @@ ROOT = Path(__file__).resolve().parents[2]
 KERNELS = [ROOT / "kernels"]  # the custom GPU operations a graph must list
 BF, F16, F32, I8, U8 = DType.bfloat16, DType.float16, DType.float32, DType.int8, DType.uint8
 GPU = DeviceRef.GPU()
-STATE = 2 * 256 + 8 + 4 * 256  # numbers in one layer's state of the expert cache, as in kernels/state.mojo
-SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in kernels/numbers.mojo
-Q4_0, MXFP4, Q4_K = 0, 1, 2  # the forms of 4-bit weights, as there
+STATE = (
+    2 * 256 + 8 + 4 * 256
+)  # numbers in one layer's state of the expert cache, as in kernels/experts/state.mojo
+SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in kernels/products/numbers.mojo
+Q4_0, MXFP4, Q4_K = 0, 1, 2  # the forms of 4-bit weights, as in kernels/products/weights.mojo
 
 
 def number(value, dtype=DType.uint32):
@@ -30,7 +32,7 @@ def linear_8(x, whole, scale):
         TensorType(BF, [x.shape[0], whole.shape[0]], GPU),
         TensorType(U8, [x.shape[0], rounded_size(int(x.shape[1]))], GPU),
     ]
-    return ops.custom("expert_cache.linear", device=GPU, values=[x, whole, scale], out_types=out)[0].tensor
+    return ops.custom("product.linear", device=GPU, values=[x, whole, scale], out_types=out)[0].tensor
 
 
 def linear_4(x, packed):
@@ -40,14 +42,14 @@ def linear_4(x, packed):
         TensorType(BF, [x.shape[0], packed.shape[0]], GPU),
         TensorType(U8, [x.shape[0], rounded_size(int(x.shape[1]))], GPU),
     ]
-    return ops.custom("expert_cache.linear", device=GPU, values=[x, packed, unused], out_types=out)[0].tensor
+    return ops.custom("product.linear", device=GPU, values=[x, packed, unused], out_types=out)[0].tensor
 
 
 def dense_4(x, gate_up, down, act):
     """An MLP with a gate, with packed 4-bit weights: `gate_up` holds the gate's matrix above the other one."""
     n, dim, ffn = x.shape[0], int(x.shape[1]), int(gate_up.shape[0]) // 2
     return ops.custom(
-        "expert_cache.dense",
+        "product.dense",
         device=GPU,
         values=[x, gate_up, down],
         parameters={"ACT": act},
@@ -61,7 +63,7 @@ def dense_4(x, gate_up, down, act):
 
 
 def rounded_size(k):
-    """Bytes of k values in 8 bits with their scales and sums, as `_rounded` in kernels/product.mojo."""
+    """Bytes of k values in 8 bits with their scales and sums, as `_rounded` in kernels/products/numbers.mojo."""
     return k * 5 // 4
 
 
@@ -139,26 +141,25 @@ def delta(x, memory, mix, extra, start):
 # Experts
 
 
-def moe_while_copying(x, weight, index, l, state, pools, hosts, scales, c, act=SILU, form=Q4_0):
+def moe_while_copying(x, weight, index, l, state, pools, hosts, biases, c, act=SILU, form=Q4_0):
     """The experts of layer `l`: computes with those already in VRAM while the missing ones arrive.
 
     `index` and `weight` [tokens, k] say which experts each token uses, and how much. `pools` are the two matrices' slots in
     VRAM, `hosts` all their experts in RAM. `act` is what goes between an expert's matrices. `form` is that of 4-bit weights.
-    With MXFP4, `scales` are the two matrices' biases.
+    `biases` are the two matrices', and only read with MXFP4.
     """
     order, starts, restore, *_ = moe_create_indices(ops.reshape(index, [-1]), c.experts)
-    tokens, rows, four = x.shape[0], order.shape[0], pools[0].dtype == U8
-    space = lambda *shape: TensorType(U8, shape if four else [1, 1], GPU)
+    tokens, rows = x.shape[0], order.shape[0]
     y = ops.inplace_custom(
         "expert_cache.moe",
         device=GPU,
-        values=[x, order, starts, state, *pools, *hosts, *scales, number(l)],
+        values=[x, order, starts, state, *pools, *hosts, *biases, number(l)],
         parameters={"ACT": act, "FORM": form, "K": c.k},
         out_types=[
             TensorType(BF, [rows, c.dim], GPU),
-            TensorType(BF, [8 if four else rows, 2 * c.ffn], GPU),
-            space(tokens, rounded_size(c.dim)),
-            space(rows, rounded_size(c.ffn)),
+            TensorType(BF, [8, 2 * c.ffn], GPU),
+            TensorType(U8, [tokens, rounded_size(c.dim)], GPU),
+            TensorType(U8, [rows, rounded_size(c.ffn)], GPU),
         ],
     )[0].tensor
     return ops.custom(

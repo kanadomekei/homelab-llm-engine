@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Checks the engine with one prepared model. Usage: pixi run test MODEL [NAME...]        without names, all of them
+#   kernels    the products on the GPU, for every form of weights   against a plain calculation; and how long they take
 #   picking    whether words are chosen by chance as often as they should be
 #   forms      which texts fit a JSON schema            against tests/cases/forms.json
 #   text       tokens, chat templates, sorted answers   against tests/cases/MODEL.json
@@ -11,12 +12,12 @@ set -euo pipefail
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; FILE="$("$R/scripts/model.sh" find "${1:?which model?}")"; NAME="$(basename "$FILE" .gguf)"
 OUT="$R/data/tests"; CASES="$R/data/cases/$NAME"; READY="$R/data/prepared/$NAME"; mkdir -p "$OUT" "$CASES"
 MEM="$(($(stat -c %s "$FILE") / 1000000000 + 9))"; export MEM WATCH=1
-if [ $# -lt 2 ]; then set -- "$1" picking forms text answers reuse numbers; fi
+if [ $# -lt 2 ]; then set -- "$1" kernels picking forms text answers reuse numbers; fi
 for WHAT in "${@:2}"; do
   echo "== $WHAT"
-  "$R/scripts/limited.sh" mojo build -I "$R/engine" "$R/tests/test_$WHAT.mojo" -o "$OUT/test_$WHAT" </dev/null
+  "$R/scripts/limited.sh" mojo build -I "$R/engine" -I "$R" "$R/tests/test_$WHAT.mojo" -o "$OUT/test_$WHAT" </dev/null
   case "$WHAT" in
-    picking) GIVE=() ;;
+    kernels | picking) GIVE=() ;;
     forms) GIVE=("$R/tests/cases/forms.json") ;;
     text) GIVE=("$READY" "$R/tests/cases/$NAME.json") ;;
     answers) GIVE=("$READY" "$FILE" "$CASES/answers.json" "$CASES/answers_long.json") ;;

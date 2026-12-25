@@ -1,6 +1,6 @@
 """Matrix products for many tokens on the GPU's matrix units (Tensor Cores), in 8-bit whole numbers.
 
-One instruction multiplies 16 rows of 32 numbers by 8 columns of 32: 4,096 pairs for a warp, where `dp4a` in product.mojo does 128.
+One instruction multiplies 16 rows of 32 numbers by 8 columns of 32: 4,096 pairs for a warp, where `dp4a` in one_token.mojo does 128.
 Our weights and rounded inputs have one scale for every 32 numbers, so each instruction covers exactly one scale on either side.
 A block makes TILE rows by TILE columns of the result. It reads every weight once for all its rows, so memory is no longer what it waits for.
 
@@ -11,10 +11,11 @@ The layouts of the pieces each thread holds are those of `mma.sync.aligned.m16n8
 from max.gpu import thread_idx
 from max.gpu.compute.mma import ld_matrix
 from max.gpu.sync import barrier
-from std.memory import bitcast, unsafe_stack_allocation
+from std.memory import unsafe_stack_allocation
 from std.sys import _RegisterPackType, inlined_assembly
 
-from .numbers import MXFP4, Q4_0, Q4_K, _rounded, _scale_and_less, _swiglu, _write_rounded
+from .numbers import _rounded, _swiglu, _write_rounded
+from .weights import Group, Scales, Weights
 
 comptime TILE_ROWS = 64  # rows (tokens) and columns of a block's piece of the result
 comptime TILE = 64
@@ -40,26 +41,14 @@ def _multiply(a: SIMD[DType.uint32, 4], b: SIMD[DType.uint32, 2]) -> SIMD[DType.
 
 
 @always_inline
-def _mx_signed(codes: UInt32) -> UInt32:
-    """The four MXFP4 weights in the lower 16 bits as four signed bytes. See `_mx4` in product.mojo for the table."""
-    comptime LOOK_UP = "prmt.b32 $0, $1, $2, $3;"
-    var low = UInt32(0x03020100)
-    var high = UInt32(0x0C080604)
-    var plus = inlined_assembly[LOOK_UP, UInt32, constraints="=r,r,r,r", has_side_effect=False](low, high, codes)
-    var minus = inlined_assembly[LOOK_UP, UInt32, constraints="=r,r,r,r", has_side_effect=False](low, high, codes ^ 0x8888)
-    # Byte by byte plus - minus. The highest bit of each byte is kept out of the way of borrows.
-    return ((plus | 0x80808080) - minus) ^ 0x80808080
-
-
-@always_inline
 def _product_tile[
-    dtype: DType, //, BITS: Int, FORM: Int = Q4_0, SHUFFLED: Int = 0, GATED: Bool = False, ACT: Int = 0
+    dtype: DType, //, Form: Weights, SHUFFLED: Int = 0, GATED: Bool = False, ACT: Int = 0
 ](
     dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     src: ImmPointer[UInt8, ImmUntrackedOrigin],
     stride: Int,
     weights: ImmPointer[UInt8, ImmUntrackedOrigin],
-    scales: ImmPointer[Float16, ImmUntrackedOrigin],
+    scales: Scales,
     start: Int,
     rows: Int,
     tile: Int,
@@ -68,17 +57,16 @@ def _product_tile[
     bias: ImmPointer[Float32, ImmUntrackedOrigin],
     order: ImmPointer[UInt32, ImmUntrackedOrigin],
 ):
-    """Computes TILE output columns of `weights` ([n, k], in 4 or 8 BITS) times the `rows` tokens from `start`.
+    """Computes TILE output columns of `weights` ([n, k], in the given Form) times the `rows` tokens from `start`.
 
-    `src` comes from `_round_kernel` in product.mojo, `stride` bytes a row. `scales` is [n, k / 32]. `k` is a multiple of 64.
-    FORM is the form of 4-bit weights. With Q4_K, `scales` is [n, k / 256] blocks of 16 bytes, and `k` a multiple of 256.
-    With MXFP4, `bias` holds a number to add to each output column. It is not read otherwise.
+    `src` comes from `_round_kernel` in one_token.mojo, `stride` bytes a row. `k` is a multiple of 64, with Q4_K of 256.
+    `bias` holds a number to add to each output column, if Form is BIASED. It is not read otherwise.
     With SHUFFLED, row i of the result belongs to row `order[i] / SHUFFLED` of `src`. Otherwise `order` is not read.
     With GATED, the columns are half from the first and half from the second half of the `n`, and what is written is not the result
     but the input of the next product: ACT joins the halves (`_swiglu`), and the numbers are rounded as `_round_kernel` does.
     """
-    comptime assert BITS == 8 or BITS == 4
-    comptime LESS = BITS == 4 and FORM == Q4_K  # a weight is scale * number - less, so a product needs the inputs' sums too
+    comptime BITS = Form.BITS
+    comptime LESS = Form.LESS
     var tid = Int(thread_idx.x)
     var lane = tid % 32
     var warp_rows = tid // 32 // (TILE // WARP_COLUMNS) * WARP_ROWS  # the first of this warp's rows, and of its columns
@@ -138,13 +126,10 @@ def _product_tile[
                         var b = weights.unsafe_offset(column * k * BITS // 8 + g * 4 * BITS + h * HALF_GROUP).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
                         comptime for i in range(4):
                             w[8 * e + 4 * h + i] = b[i]
+                    var two = Form.scale(scales, groups, column, g)
+                    by_w[e] = two[0]
                     comptime if LESS:
-                        var four = scales.unsafe_bitcast[UInt32]().unsafe_offset((column * (groups // 8) + g // 8) * 4).unsafe_load[width=4, alignment=16]()
-                        var two = _scale_and_less(four, g)
-                        by_w[e] = two[0]
                         by_w[W_EACH + e] = two[1]
-                    else:
-                        by_w[e] = scales[unsafe_offset=column * groups + g].cast[DType.float32]()
             return x, w, by_x, by_w
 
         var next = carry(0)
@@ -160,21 +145,10 @@ def _product_tile[
                     x_sum[unsafe_offset=piece % DEPTH * TILE_ROWS + piece // DEPTH] = next[2][X_EACH + e]
             comptime for e in range(W_EACH):
                 var piece = tid * W_EACH + e
-                var w = SIMD[DType.uint32, 8](0)
-                comptime for i in range(4):
-                    var code = next[1][8 * e + i]
-                    comptime if BITS == 8:
-                        w[i] = code
-                        w[4 + i] = next[1][8 * e + 4 + i]
-                    elif FORM == MXFP4:  # in order, two in each byte
-                        w[2 * i] = _mx_signed(code)
-                        w[2 * i + 1] = _mx_signed(code >> 16)
-                    elif FORM == Q4_K:  # as below, but stored as they are
-                        w[i] = code & 0x0F0F0F0F
-                        w[4 + i] = (code >> 4) & 0x0F0F0F0F
-                    else:  # the low halves hold the first 16 weights, the high halves the others; stored plus 8
-                        w[i] = ((code & 0x0F0F0F0F) | 0x80808080) - 0x08080808 ^ 0x80808080
-                        w[4 + i] = (((code >> 4) & 0x0F0F0F0F) | 0x80808080) - 0x08080808 ^ 0x80808080
+                var codes = Group(0)
+                comptime for i in range(8):
+                    codes[i] = next[1][8 * e + i]
+                var w = Form.signed(codes)
                 comptime for h in range(2):
                     var at = ((2 * (piece % DEPTH) + h) * TILE + piece // DEPTH) * HALF_GROUP
                     ws.unsafe_offset(at).unsafe_bitcast[UInt32]().unsafe_store[width=4, alignment=16](0, SIMD[DType.uint32, 4](w[4 * h], w[4 * h + 1], w[4 * h + 2], w[4 * h + 3]))
@@ -236,7 +210,7 @@ def _product_tile[
                     comptime for j in range(WARP_COLUMNS // 8):
                         var c = warp_columns + 8 * j + lane % 4 * 2
                         var two = acc.slice[2, offset=m * WARP_COLUMNS // 2 + 4 * j + 2 * half]()
-                        comptime if FORM == MXFP4:
+                        comptime if Form.BIASED:
                             two[0] += bias[unsafe_offset=column_of(c)]
                             two[1] += bias[unsafe_offset=column_of(c + 1)]
                         comptime if GATED:

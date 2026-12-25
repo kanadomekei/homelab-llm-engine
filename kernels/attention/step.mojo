@@ -1,4 +1,4 @@
-"""Attention over the memory of a conversation, as operations of a MAX graph. How it is computed is in attention_tiles.mojo.
+"""Attention over the memory of a conversation, as operations of a MAX graph. How it is computed is in tiles.mojo.
 
 It reads the memory in place and only the positions in use. The standard ops first copy the whole memory, then score every
 position and hide the unused ones.
@@ -10,7 +10,7 @@ from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
-from .attention_tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from .tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
 
 
 def _attend[

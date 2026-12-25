@@ -37,7 +37,7 @@ prepare = { cmd = "scripts/llm.sh prepare", description = "Prepares a model agai
 models = { cmd = "scripts/model.sh list", description = "Shows the models: [the folder they are in, only the first time]" }
 
 # For development
-test = { cmd = "tests/run.sh", description = "Checks the engine: MODEL [picking forms text answers reuse numbers]" }
+test = { cmd = "tests/run.sh", description = "Checks the engine: MODEL [kernels picking forms text answers reuse numbers]" }
 test-server = { cmd = "python tests/server.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY]" }
 test-memory = { cmd = "python tests/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }
 test-alone = { cmd = "tests/without_python.sh", description = "Whether the engine runs in plain Ubuntu, without Python: MODEL" }

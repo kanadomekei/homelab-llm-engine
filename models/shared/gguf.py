@@ -89,7 +89,7 @@ def unpack(weights, scales):
 
 
 def pack(raw, into=None):
-    """One matrix as `expert_cache.moe` and `expert_cache.linear` read it: all weights, then all scales. [rows, bytes per row] like `raw`."""
+    """One matrix as `expert_cache.moe` and `product.linear` read it: all weights, then all scales. [rows, bytes per row] like `raw`."""
     into = np.empty_like(raw) if into is None else into
     w, s = split(raw)
     flat = into.reshape(-1)

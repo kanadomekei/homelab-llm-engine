@@ -7,7 +7,11 @@
 | 記録の中の名前 | 今の場所 |
 |---|---|
 | `engine/cpu/` | `engine/` |
-| `engine/gpu/` | `kernels/` |
+| `engine/gpu/` | `kernels/` の中の `experts/`、`products/`、`attention/` |
+| `experts.mojo`、`lookup.mojo`、`state.mojo`、`join.mojo` | `experts/`（`experts.mojo` は `moe.mojo`） |
+| `product.mojo`、`tiles.mojo` | `products/one_token.mojo`、`many_tokens.mojo` |
+| `attention.mojo`、`attention_tiles.mojo` | `attention/step.mojo`、`tiles.mojo` |
+| `expert_cache.linear`、`expert_cache.dense` | `product.linear`、`product.dense` |
 | `engine/prepare.py` | `models/__main__.py` |
 | `engine/models/` | `models/` |
 | `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/shared/` |
@@ -25,6 +29,7 @@ git show 0919d65:engine/engine.py
 | [mojo-only.md](mojo-only.md) | 普段の実行をPythonからMojoへ移した |
 | [gemma4.md](gemma4.md)、[gpt-oss.md](gpt-oss.md)、[qwen36.md](qwen36.md) | 3つのモデルを動かすまで |
 | [olmoe.md](olmoe.md) | 最初に作ったモデル。今のエンジンでは動かない |
+| [kernels.md](kernels.md) | GPUの計算を部品に分けた。数トークンずつ計算する費用と、先読みの見積もり |
 | [speed.md](speed.md) | エンジンを速くした |
 | [experiments.md](experiments.md) | 圧縮、CPUとの分担、予想を試した結果 |
 | [max-model.md](max-model.md) | MAXのモデルの定義に自作の部品を入れる試験 |

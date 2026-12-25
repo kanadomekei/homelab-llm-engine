@@ -4,7 +4,7 @@
    expert the least recently used slot that this call does not need.
 2. copy: reads each missing expert straight from pinned host memory into its slot.
 
-`expert_cache.moe` (experts.mojo) uses them. If a call needs more distinct experts than there are slots, it changes nothing, returns -1 for every slot,
+`expert_cache.moe` (moe.mojo) uses them. If a call needs more distinct experts than there are slots, it changes nothing, returns -1 for every slot,
 and counts the call in the state's OVERFLOW.
 
 The design follows `max/kernels/src/kv_cache/hisparse.mojo` in modular/modular, Copyright (c) 2026, Modular Inc.,
@@ -150,7 +150,7 @@ def _resolve_kernel[
             slots_out[unsafe_offset=i] = where_is[unsafe_offset=Int(experts[unsafe_offset=i])]
 
 
-# The copying itself is in experts.mojo, by this many threads
+# The copying itself is in moe.mojo, by this many threads
 comptime COPY_BLOCK = 256
 comptime COPY_GRID = 16
 """Blocks reading at once. More is slower: with 256, too many reads compete for the PCIe link."""

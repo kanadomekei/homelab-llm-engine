@@ -124,13 +124,14 @@ pixi.toml     道具の版と、命令の一覧
 
 | `kernels/` | 内容 |
 |---|---|
-| `lookup.mojo`、`state.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
-| `experts.mojo` | エキスパートを運びながら計算する |
-| `tiles.mojo`、`attention_tiles.mojo` | 行列専用の回路（Tensor Core）で、たくさんのトークンをまとめて計算する |
-| `product.mojo`、`linear.mojo`、`dense.mojo` | 1トークンの掛け算、エキスパート以外の行列、普通のMLP |
-| `attention.mojo`、`turn.mojo` | 注意機構と、その前の準備 |
+| `experts/lookup.mojo`、`state.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
+| `experts/moe.mojo`、`join.mojo` | エキスパートを運びながら計算する、その答えを足し合わせる |
+| `products/weights.mojo` | **重みの形式**（Q4_0、MXFP4、Q4_K、8bit）。32個ごとに目盛りを持つ4bitの形式なら、ここに部品を1つ足す |
+| `products/many_tokens.mojo` | 行列専用の回路（Tensor Core）で、たくさんのトークンをまとめて掛け算する |
+| `products/one_token.mojo` | 1トークンの掛け算 |
+| `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
+| `attention/step.mojo`、`tiles.mojo`、`turn.mojo` | 注意機構の入り口、その計算、その前の準備 |
 | `delta.mojo` | 線形の注意機構（Qwen3.6） |
-| `join.mojo`、`numbers.mojo` | エキスパートの答えの足し合わせ、活性化と丸め |
 
 | `models/` | 内容 |
 |---|---|
@@ -153,7 +154,7 @@ pixi.toml     道具の版と、命令の一覧
 
 | 命令 | すること | 目安 |
 |---|---|---|
-| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `picking forms text answers reuse numbers` のどれかを付けると、それだけ | 1〜3分 |
+| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms text answers reuse numbers` のどれかを付けると、それだけ | 1〜3分 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
 | `pixi run test-memory 8090 none 5` | 動いている窓口のメモリが、使い続けても増えないか | 2分 |
 | `pixi run test-alone gpt-oss` | PythonもMojoも入っていないUbuntuで動くか（Dockerが必要） | 30秒 |
@@ -167,6 +168,7 @@ pixi.toml     道具の版と、命令の一覧
 
 | 名前 | 確かめること | 比べる相手 |
 |---|---|---|
+| `kernels` | 重みの形式ごとに、GPUの掛け算が正しいか。かかる時間も出す | CPUで素直に計算した答え |
 | `picking` | 言葉を正しい割合で選ぶか | 計算した確率 |
 | `forms` | JSONの形に合う文章の判定 | `tests/cases/` に記録した例 |
 | `text` | 文字の変換、会話の形、答えの仕分け | `tests/cases/` に記録した例 |
@@ -179,8 +181,8 @@ llama.cpp を動かすには、`ghcr.io/mostlygeek/llama-swap:cuda` イメージ
 ## ライセンスと参考にしたもの
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
 
-- `kernels/lookup.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分（`kernels/product.mojo`）は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
-- `kernels/tiles.mojo` と `attention_tiles.mojo` は、modular/modular の公開部品 `max/gpu/compute`（同じライセンス）を使っています。
+- `kernels/experts/lookup.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分（`kernels/products/one_token.mojo`）は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
+- `kernels/products/many_tokens.mojo` と `kernels/attention/tiles.mojo` は、modular/modular の公開部品 `max/gpu/compute`（同じライセンス）を使っています。
 - `engine/letters.mojo` のGPT-4oの単語の分け方は、OpenAIの [tiktoken](https://github.com/openai/tiktoken)（MIT License、Copyright (c) 2022 OpenAI, Shantanu Jain）のものです。
 - 同じファイルのQwenの単語の分け方は、[Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) の `tokenizer.json`（Apache License 2.0）のものです。
 - `kernels/delta.mojo` の計算式は、Hugging Face [Transformers](https://github.com/huggingface/transformers)（Apache License 2.0）の `torch_recurrent_gated_delta_rule` と同じものです。
