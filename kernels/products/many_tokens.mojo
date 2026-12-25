@@ -8,12 +8,13 @@ The layouts of the pieces each thread holds are those of `mma.sync.aligned.m16n8
 `ld_matrix` and the way to write such an instruction come from MAX's open library (max/gpu/compute, Apache License v2.0 with LLVM Exceptions).
 """
 
+from layout import TileTensor, row_major
 from max.gpu import thread_idx
 from max.gpu.compute.mma import ld_matrix
 from max.gpu.sync import barrier
 from std.memory import unsafe_stack_allocation
-from std.sys import _RegisterPackType, inlined_assembly
 
+from .arch import mma_s8
 from .numbers import _rounded, _swiglu, _write_rounded
 from .weights import Group, Scales, Weights
 
@@ -31,13 +32,7 @@ comptime W_EACH = TILE * DEPTH // TILE_THREADS
 @always_inline
 def _multiply(a: SIMD[DType.uint32, 4], b: SIMD[DType.uint32, 2]) -> SIMD[DType.int32, 4]:
     """[16, 32] times [32, 8] in signed 8-bit whole numbers, by a whole warp. Each thread holds a piece of the two and of the result."""
-    var r = inlined_assembly[
-        "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {$0, $1, $2, $3}, {$4, $5, $6, $7}, {$8, $9}, {$10, $11, $12, $13};",
-        _RegisterPackType[Int32, Int32, Int32, Int32],
-        constraints="=r,=r,=r,=r,r,r,r,r,r,r,r,r,r,r",
-        has_side_effect=False,
-    ](a[0], a[1], a[2], a[3], b[0], b[1], Int32(0), Int32(0), Int32(0), Int32(0))
-    return SIMD[DType.int32, 4](r[0], r[1], r[2], r[3])
+    return mma_s8(a, b)
 
 
 @always_inline
@@ -85,10 +80,22 @@ def _product_tile[
     # In shared memory every half group of all rows lies together: then the 8 rows that `ld_matrix` reads at once are 128 bytes in a row.
     var xs = unsafe_stack_allocation[2 * DEPTH * (TILE_ROWS + TILE) * HALF_GROUP, UInt8, address_space=.shared, alignment=16]()
     var ws = xs.unsafe_offset(2 * DEPTH * TILE_ROWS * HALF_GROUP)
-    var x_scale = unsafe_stack_allocation[DEPTH * TILE_ROWS, Float32, address_space=.shared, alignment=16]()
-    var w_scale = unsafe_stack_allocation[DEPTH * TILE, Float32, address_space=.shared, alignment=16]()
-    var x_sum = unsafe_stack_allocation[DEPTH * TILE_ROWS if LESS else 1, Float32, address_space=.shared, alignment=16]()
-    var w_less = unsafe_stack_allocation[DEPTH * TILE if LESS else 1, Float32, address_space=.shared, alignment=16]()
+    var x_scale = TileTensor(
+        unsafe_stack_allocation[DEPTH * TILE_ROWS, Float32, address_space=.shared, alignment=16](),
+        row_major[DEPTH, TILE_ROWS](),
+    )
+    var w_scale = TileTensor(
+        unsafe_stack_allocation[DEPTH * TILE, Float32, address_space=.shared, alignment=16](),
+        row_major[DEPTH, TILE](),
+    )
+    var x_sum = TileTensor(
+        unsafe_stack_allocation[DEPTH * TILE_ROWS if LESS else 1, Float32, address_space=.shared, alignment=16](),
+        row_major[DEPTH if LESS else 1, TILE_ROWS if LESS else 1](),
+    )
+    var w_less = TileTensor(
+        unsafe_stack_allocation[DEPTH * TILE if LESS else 1, Float32, address_space=.shared, alignment=16](),
+        row_major[DEPTH if LESS else 1, TILE if LESS else 1](),
+    )
 
     for first in range(start, start + rows, TILE_ROWS):
         var left = start + rows - first  # when fewer than TILE_ROWS are left, the last one fills the rest and is not written
@@ -140,9 +147,9 @@ def _product_tile[
                 comptime for h in range(2):
                     var at = ((2 * (piece % DEPTH) + h) * TILE_ROWS + piece // DEPTH) * HALF_GROUP
                     xs.unsafe_offset(at).unsafe_bitcast[UInt32]().unsafe_store[width=4, alignment=16](0, SIMD[DType.uint32, 4](next[0][8 * e + 4 * h], next[0][8 * e + 4 * h + 1], next[0][8 * e + 4 * h + 2], next[0][8 * e + 4 * h + 3]))
-                x_scale[unsafe_offset=piece % DEPTH * TILE_ROWS + piece // DEPTH] = next[2][e]
+                x_scale[piece % DEPTH, piece // DEPTH] = next[2][e]
                 comptime if LESS:
-                    x_sum[unsafe_offset=piece % DEPTH * TILE_ROWS + piece // DEPTH] = next[2][X_EACH + e]
+                    x_sum[piece % DEPTH, piece // DEPTH] = next[2][X_EACH + e]
             comptime for e in range(W_EACH):
                 var piece = tid * W_EACH + e
                 var codes = Group(0)
@@ -152,9 +159,9 @@ def _product_tile[
                 comptime for h in range(2):
                     var at = ((2 * (piece % DEPTH) + h) * TILE + piece // DEPTH) * HALF_GROUP
                     ws.unsafe_offset(at).unsafe_bitcast[UInt32]().unsafe_store[width=4, alignment=16](0, SIMD[DType.uint32, 4](w[4 * h], w[4 * h + 1], w[4 * h + 2], w[4 * h + 3]))
-                w_scale[unsafe_offset=piece % DEPTH * TILE + piece // DEPTH] = next[3][e]
+                w_scale[piece % DEPTH, piece // DEPTH] = next[3][e]
                 comptime if LESS:
-                    w_less[unsafe_offset=piece % DEPTH * TILE + piece // DEPTH] = next[3][W_EACH + e]
+                    w_less[piece % DEPTH, piece // DEPTH] = next[3][W_EACH + e]
             barrier()
             if part + DEPTH < groups:  # on their way while the pieces here are multiplied
                 next = carry(part + DEPTH)
@@ -171,25 +178,23 @@ def _product_tile[
                         comptime for i in range(4):
                             b[4 * j + i] = piece[i]
                     comptime for j in range(WARP_COLUMNS // 8):
-                        var at = g * TILE + warp_columns + 8 * j + lane % 4 * 2
-                        var two = w_scale.unsafe_offset(at).unsafe_load[width=2, alignment=8]()
-                        by[2 * j] = two[0]
-                        by[2 * j + 1] = two[1]
+                        var col = warp_columns + 8 * j + lane % 4 * 2
+                        by[2 * j] = w_scale[g, col]
+                        by[2 * j + 1] = w_scale[g, col + 1]
                         comptime if LESS:
-                            two = w_less.unsafe_offset(at).unsafe_load[width=2, alignment=8]()
-                            less[2 * j] = two[0]
-                            less[2 * j + 1] = two[1]
+                            less[2 * j] = w_less[g, col]
+                            less[2 * j + 1] = w_less[g, col + 1]
                     comptime for m in range(WARP_ROWS // 16):
                         if warp_rows + 16 * m < left:
                             var at = (((2 * g + lane // 16) * TILE_ROWS) + warp_rows + 16 * m + lane // 8 % 2 * 8 + lane % 8) * HALF_GROUP
                             var a = ld_matrix[4](xs.unsafe_offset(at).unsafe_bitcast[UInt32]().as_imm())
-                            var upper = x_scale[unsafe_offset=g * TILE_ROWS + warp_rows + 16 * m + lane // 4]
-                            var lower = x_scale[unsafe_offset=g * TILE_ROWS + warp_rows + 16 * m + 8 + lane // 4]
+                            var upper = x_scale[g, warp_rows + 16 * m + lane // 4]
+                            var lower = x_scale[g, warp_rows + 16 * m + 8 + lane // 4]
                             var upper_sum = Float32(0)
                             var lower_sum = Float32(0)
                             comptime if LESS:
-                                upper_sum = x_sum[unsafe_offset=g * TILE_ROWS + warp_rows + 16 * m + lane // 4]
-                                lower_sum = x_sum[unsafe_offset=g * TILE_ROWS + warp_rows + 16 * m + 8 + lane // 4]
+                                upper_sum = x_sum[g, warp_rows + 16 * m + lane // 4]
+                                lower_sum = x_sum[g, warp_rows + 16 * m + 8 + lane // 4]
                             comptime for j in range(WARP_COLUMNS // 8):
                                 comptime to = m * WARP_COLUMNS // 2 + 4 * j
                                 var d = _multiply(a, SIMD[DType.uint32, 2](b[2 * j], b[2 * j + 1])).cast[DType.float32]()

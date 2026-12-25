@@ -8,7 +8,8 @@ And the experts' pools are made for 9 bytes for 16 weights (`_packed`).
 """
 
 from std.memory import bitcast
-from std.sys import inlined_assembly
+
+from .arch import prmt_mxfp4
 
 # The numbers by which models/shared/layers.py names the 4-bit forms.
 comptime Q4_0 = 0
@@ -201,11 +202,10 @@ def _look_up(codes: UInt32) -> SIMD[DType.uint32, 2]:
     `prmt` looks four codes up in a table of 8 bytes at once. A code's highest bit, here the sign, makes it give the table
     byte's own sign instead, which is 0 for all of these.
     """
-    comptime LOOK_UP = "prmt.b32 $0, $1, $2, $3;"
     var low = UInt32(0x03020100)
     var high = UInt32(0x0C080604)
-    var plus = inlined_assembly[LOOK_UP, UInt32, constraints="=r,r,r,r", has_side_effect=False](low, high, codes)
-    var minus = inlined_assembly[LOOK_UP, UInt32, constraints="=r,r,r,r", has_side_effect=False](low, high, codes ^ 0x8888)
+    var plus = prmt_mxfp4(low, high, codes)
+    var minus = prmt_mxfp4(low, high, codes ^ 0x8888)
     return SIMD[DType.uint32, 2](plus, minus)
 
 

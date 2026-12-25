@@ -14,10 +14,10 @@ from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
 from std.memory import bitcast
-from std.sys import inlined_assembly
 from std.utils import StaticTuple
 
 from ..experts.state import MISSES
+from .arch import dp4a_s8
 from .numbers import SILU, _rounded, _swiglu, _write_rounded
 from .weights import Group, Scales, Weights
 
@@ -146,7 +146,7 @@ def _round_kernel[
 @always_inline
 def _dot4(a: UInt32, b: UInt32, sum: Int32) -> Int32:
     """Multiplies four pairs of 8-bit whole numbers and adds them to `sum`, in one instruction."""
-    return inlined_assembly["dp4a.s32.s32 $0, $1, $2, $3;", Int32, constraints="=r,r,r,r", has_side_effect=False](a, b, sum)
+    return dp4a_s8(a, b, sum)
 
 
 @always_inline

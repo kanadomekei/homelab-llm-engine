@@ -26,6 +26,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [feasibility.md](feasibility.md) | ゼロベース改善案 6 件の実現可能性と実測（MAX 26.8 / Mojo 1.3 / RTX 4070） |
 | [mojo-only.md](mojo-only.md) | 普段の実行をPythonからMojoへ移した |
 | [server.md](server.md) | エンジンの起動、切り替え、停止をするサーバーをRustで作った。長時間の試験 |
 | [lfm25.md](lfm25.md) | 4つ目のモデル LFM2.5 と、モデルを足すための道具 |
