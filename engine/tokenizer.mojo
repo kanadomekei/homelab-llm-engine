@@ -73,7 +73,7 @@ struct Tokenizer(Movable):
     var letters: Dict[Int, Int]  # the token of a letter, for models that begin with letters
     var cutter: Optional[Cutter]
     var composer: Optional[Composer]
-    var style: String  # gpt-oss, gemma or qwen
+    var style: String  # gpt-oss, gemma, qwen or lfm
     var bos: String
     var ends: List[Int]  # tokens after which the model waits
     var answer_ends: List[Int]  # those of them that end an answer, not a call
@@ -233,7 +233,7 @@ struct Tokenizer(Movable):
         var t = Letters(made)
         var i = 0
         while i < len(t.all):
-            var end = self.cutter.value().cut(t, i, self.style == "qwen")
+            var end = self.cutter.value().cut(t, i, self.style)
             var piece = List[Int](capacity=t.begins[end] - t.begins[i])
             for b in Span(made)[t.begins[i] : t.begins[end]]:
                 piece.append(self.bytes[Int(b)])
@@ -298,6 +298,8 @@ struct Tokenizer(Movable):
             return (self.mark("<|channel>"), self.mark("<|tool_call>") if tools else -1)
         if self.style == "qwen":
             return (-1, self.mark("<tool_call>") if tools else -1)
+        if self.style == "lfm":
+            return (-1, self.mark("<|tool_call_start|>") if tools else -1)
         return (-1, -1)
 
     def begin_call(self, name: String, prompt: List[Int]) raises -> List[Int]:
@@ -307,6 +309,9 @@ struct Tokenizer(Movable):
         if self.style == "qwen":
             var thinking = AnswerReader(self, prompt, Value()).thinking()  # then the prompt has opened a thought
             return self.encode(("</think>\n\n" if thinking else "") + "<tool_call>\n<function=" + name + ">\n")
+        if self.style == "lfm":
+            var thinking = AnswerReader(self, prompt, Value()).thinking()
+            return self.encode(("</think>" if thinking else "") + "<|tool_call_start|>[" + name + "(")
         return self.encode("<|channel|>commentary to=functions." + name + " <|constrain|>json<|message|>")
 
 

@@ -11,9 +11,6 @@ ROOT = Path(__file__).resolve().parents[2]
 KERNELS = [ROOT / "kernels"]  # the custom GPU operations a graph must list
 BF, F16, F32, I8, U8 = DType.bfloat16, DType.float16, DType.float32, DType.int8, DType.uint8
 GPU = DeviceRef.GPU()
-STATE = (
-    2 * 256 + 8 + 4 * 256
-)  # numbers in one layer's state of the expert cache, as in kernels/experts/state.mojo
 SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in kernels/products/numbers.mojo
 Q4_0, MXFP4, Q4_K = 0, 1, 2  # the forms of 4-bit weights, as in kernels/products/weights.mojo
 

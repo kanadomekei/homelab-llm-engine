@@ -14,7 +14,7 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn import Module
 
 from models.shared.gguf import GGUF, pack
-from models.shared.layers import BF, DELTA_MEMORY, F32, GPU, KERNELS, STATE, U8
+from models.shared.layers import BF, F32, GPU, KERNELS, U8
 from models.shared.modules import Conversation, expert_shapes
 
 CHUNK = 2048  # the most tokens read at once
@@ -31,16 +31,18 @@ def kv_shape(c, l, max_len, spare=None):
 def memory_of(c, l, max_len, spare=None):
     """What layer l remembers of the conversation, as (type, shape)."""
     if c.fixed[l]:
-        return F32, [DELTA_MEMORY]
+        return F32, [c.fixed_size]
     return BF, kv_shape(c, l, max_len, spare)
 
 
 class Whole(Module):
     """MAX's model with every memory it needs as an input. Returns the logits and the likeliest token."""
 
-    def __init__(self, model, places, run):
-        """`run(model, rows, conversation, offsets)` calls MAX's model and gives the last token's logits."""
+    def __init__(self, model, places, run, without=0):
+        """`run(model, rows, conversation, offsets)` calls MAX's model and gives the last token's logits. The first `without` layers have
+        no experts."""
         super().__init__()
+        self.without = without
         self.model, self.run = model, run
         self.places = lambda: places  # hidden from Module, which looks for weights in its attributes
 
@@ -48,7 +50,8 @@ class Whole(Module):
         n = len(self.model.layers)
         conversation, (state, one, *experts) = Conversation(rest[:n], start), rest[n:]
         for l in range(n):
-            self.places()[l] = state, *experts[4 * l : 4 * l + 4], one
+            at = 4 * (l - self.without)
+            self.places()[l] = state, *experts[max(at, 0) : max(at + 4, 0)], one
         logits = self.run(self.model, rows, conversation, offsets)
         return logits, F.argmax(logits, axis=-1).reshape([1])
 
@@ -64,6 +67,9 @@ class Borrowed:
     # What stays open in a prepared graph has a name here instead of a number.
     slots = "slots"  # experts of each layer in VRAM
     length = "positions"  # of the memories that grow with the conversation
+    state = (
+        "state"  # numbers the expert cache keeps for each layer: only the kernels and the engine need to know
+    )
     max_len, spare = BUILT_FOR, CHUNK
 
     def open(self, path, layers=None):
@@ -73,8 +79,9 @@ class Borrowed:
         self.file = GGUF(path)
         self.c = self.Config(self.file)
         self.c.layers = layers or self.c.layers
-        # which layers have linear attention
+        # which layers have a memory of `fixed_size` numbers that does not grow, and how many at the beginning are without experts
         self.c.fixed = getattr(self.c, "fixed", [False] * self.c.layers)
+        self.c.without = getattr(self.c, "without", 0)
 
     def build(self):
         """MAX's model with our parts put in, as a `Whole`."""
@@ -85,7 +92,7 @@ class Borrowed:
         raise NotImplementedError
 
     def expert_files(self, l):
-        """The file's names of layer l's two expert matrices; the tensors of one matrix go one above the other."""
+        """The file's names of layer l's two expert matrices; the tensors of one matrix go one above the other. None in a layer without."""
         raise NotImplementedError
 
     def compile(self, weights):
@@ -129,7 +136,7 @@ class Borrowed:
             TensorType(DType.uint32, [2], GPU),
             TensorType(DType.int64, [1], GPU),
             *map(memory, range(c.layers)),
-            BufferType(DType.int32, [c.layers, STATE], GPU),
+            BufferType(DType.int32, [c.layers, self.state], GPU),
             TensorType(F32, [1, 1], GPU),
-            *experts * c.layers,
+            *experts * (c.layers - c.without),
         ]

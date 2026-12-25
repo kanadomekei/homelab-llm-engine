@@ -14,7 +14,7 @@ mapfile -t ALL < <(find "$(cat "$NOTE")" -maxdepth 2 -name '*.gguf' -type f | so
 if [ "$1" = list ]; then
   for F in "${ALL[@]}"; do if ready "$F"; then echo "ready  $(basename "$F" .gguf)"; fi; done
   for F in "${ALL[@]}"; do if ! ready "$F"; then echo "       $(basename "$F" .gguf)"; fi; done
-  echo "(\"ready\": prepared, starts at once. Of the others only gpt-oss, Gemma 4 26B-A4B and Qwen3.6-35B-A3B can be prepared.)"
+  echo "(\"ready\": prepared, starts at once. Of the others only gpt-oss, Gemma 4 26B-A4B, Qwen3.6-35B-A3B and LFM2.5-24B-A2B can be prepared, in the forms that models/ names.)"
   exit
 fi
 FOUND=(); READY=()

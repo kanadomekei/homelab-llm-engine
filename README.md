@@ -35,7 +35,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 
 ### 今の制限
 **この3つのモデル以外には、llama.cpp を勧めます。**
-- 動くのは、Qwen3.6-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4Bの3つだけ。扱えるのは文章だけで、画像は扱えない。
+- 普段使えるのは、Qwen3.6-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4Bの3つだけ。4つ目のLFM2.5-24B-A2Bは、試験用に作ったファイルで動いた段階（[記録](docs/log/lfm25.md)）。扱えるのは文章だけで、画像は扱えない。
 - NVIDIAのGPUだけ。試したのはRTX 4070だけ。
 - 質問には1つずつ順番に答える。
 - 起動は、gpt-ossが約7秒、Gemma 4が約9秒、Qwen3.6が約17秒（llama.cpp は3〜18秒）。モデルを初めて使うときは、準備に数分かかり、ディスクを1.3〜2.1GB使う。
@@ -67,11 +67,13 @@ pixi run chat gpt-oss
 **OpenAI互換の窓口**（OpenAIのAPI向けに作られたプログラムから使う）:
 
 ```bash
-pixi run serve gpt-oss
+pixi run serve
 ```
 
 - 接続先は `http://127.0.0.1:8090/v1`。このPCの中からだけ使えます。環境変数 `ENGINE_API_KEY` を付けて起動すると、その鍵が必要になります。
-- 使えるのは `/v1/models` と `/v1/chat/completions`（まとめて返す、少しずつ返す）。
+- **質問が来るまで、GPUもRAMも使いません。** 質問が来たら、書かれているモデル（`model`。名前の一部でもよい）でエンジンを起動します。別のモデルへの質問が来たら、書いている途中の答えを待ってから切り替えます。10分間質問がなければ、エンジンを止めてメモリを返します。
+- 使えるのは `/v1/models`（準備したモデルの一覧）と `/v1/chat/completions`（まとめて返す、少しずつ返す）。`/unload` にPOSTすると、すぐにエンジンを止めます。`/health` で、動いているモデルが分かります。
+- `pixi run serve gpt-oss` のようにモデルを書くと、そのモデルだけを動かし続けます。
 - **道具の呼び出し**（`tools`、`tool_choice`）と、**決まった形の答え**（`response_format` の `json_object` と `json_schema`）が使えます。JSONの形のうち、`pattern` や `minimum` などは未対応で、使うと理由を付けて断ります。
 - `max_tokens`、`stop`、`temperature`、`top_k`、`top_p`、`min_p`、`seed`、`reasoning_effort` に対応しています。指定しないと、モデルのファイルにある推奨値で選びます。`temperature` を0にすると、いつも最有力の言葉を選びます。
 - 考えは、答えと分けて `reasoning_content` に入れます。Gemma 4は、`reasoning_effort` を付けたときだけ考えます。Qwen3.6はいつも考え、`none` を付けたときだけ考えません。
@@ -82,6 +84,7 @@ pixi run serve gpt-oss
 |---|---|---|
 | `--length` | 1つの会話の長さの上限（トークン） | 32768 |
 | `--port`（窓口だけ） | 待ち受ける番号 | 8090 |
+| `--idle`（モデルを書かない窓口だけ） | 質問がないまま何分たったら、エンジンを止めるか | 10 |
 | `--vram` | 使うVRAMの上限（MiB） | 空いている分から300を引いた量 |
 | `--think`（チャットだけ） | `off` は考えずに答える、`on` は考えてから答える。gpt-ossは考えるのをやめられないので、`off` でも少し考える | モデルの普段どおり |
 | `--keep` | 離れている会話を覚えておくRAM（MiB） | 空いているRAMから自動（最大2048） |
@@ -97,6 +100,7 @@ pixi run say gpt-oss "日本の四季を紹介してください。"
 ## 構成
 
 ```
+server/       エンジンの起動、切り替え、停止（Rust）
 engine/       計算の実行、会話の記憶、窓口（Mojo）
 kernels/      GPUの計算（Mojo）
 models/       モデルの定義と準備（Python）。1モデル1ファイル、共通の部品は shared/
@@ -107,6 +111,13 @@ scripts/      pixi run の中で動くもの
 data/         準備したモデルなど。Gitに入れない
 pixi.toml     道具の版と、命令の一覧
 ```
+
+| `server/src/` | 内容 |
+|---|---|
+| `main.rs` | 命令の入り口、接続の受け付け、終わるときの後始末 |
+| `front.rs` | 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
+| `engine.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す |
+| `models.rs` | 準備したモデルを探す |
 
 | `engine/` | 内容 |
 |---|---|
@@ -136,7 +147,7 @@ pixi.toml     道具の版と、命令の一覧
 | `models/` | 内容 |
 |---|---|
 | `gemma4.py`、`gpt_oss.py` | そのモデルだけのもの。大きさ、重みの名前、差し替える部品。層の組み立てはMAXのモデル集から借りる |
-| `qwen36.py` | 同じくQwen3.6。設計図がないので、層の組み立ても自分で書いた |
+| `qwen36.py`、`lfm25.py` | 同じくQwen3.6とLFM2.5。設計図がないので、層の組み立ても自分で書いた |
 | `__main__.py` | 設計図と重みを、エンジンが読む形で保存する |
 | `shared/borrowed.py`、`modules.py`、`layers.py` | MAXのモデルを組み立てて自作の部品を差し込む、その部品、GPUの計算の呼び出し |
 | `shared/gguf.py`、`tokens.py` | GGUFを読む、文字の変換に要るものと会話の形を取り出す |
@@ -156,6 +167,11 @@ pixi.toml     道具の版と、命令の一覧
 |---|---|---|
 | `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms text answers reuse numbers` のどれかを付けると、それだけ | 1〜3分 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
+| `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 30秒 |
+| `pixi run test-server-code` | Rustのコードの検査 | 10秒 |
+| `pixi run test-hours 2` | 何時間も使い続ける。行儀の悪い使い方（途中で切る、長すぎる、壊れた質問）も混ぜる | 指定した時間 |
+| `pixi run layers MODEL` | 新しいモデルを、1層ずつ素直な計算と比べる（`tests/plain/`） | 1分 |
+| `pixi run cases MODEL.gguf TOKENIZER.json 名前` | 新しいモデルの文字の変換と会話の形の見本を、公開元のトークナイザーから作る | 1分 |
 | `pixi run test-memory 8090 none 5` | 動いている窓口のメモリが、使い続けても増えないか | 2分 |
 | `pixi run test-alone gpt-oss` | PythonもMojoも入っていないUbuntuで動くか（Dockerが必要） | 30秒 |
 | `pixi run reference gpt-oss` | 検査の見本にする llama.cpp の答えを記録する（Dockerが必要） | 数分 |
@@ -175,6 +191,7 @@ pixi.toml     道具の版と、命令の一覧
 | `answers` | 答えが正しいか、GPUに置いたエキスパートがRAMのものと同じか | llama.cpp の答え（先に `pixi run reference` で記録する） |
 | `reuse` | 会話の新しい部分だけを読んでも、答えが同じか | 全部読み直した答え |
 | `numbers` | 変更の前後で、計算の結果の数字が全部同じか | 最初に動かしたときの記録 |
+| `working` | 検査ではない。一度に読む1トークンあたりのVRAMを測り、`models/` に書く値を決める。名前を書いたときだけ動く | |
 
 llama.cpp を動かすには、`ghcr.io/mostlygeek/llama-swap:cuda` イメージが必要です（版は固定してあります。Docker以外で動かすときは、環境変数 `LLAMA_CONTAINER` にコマンドを書きます）。エンジンはVRAMを約7.5〜11GB使うので、GPUを使うものを同時に動かさないでください。
 

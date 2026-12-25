@@ -257,7 +257,7 @@ struct ExpertCacheMoe:
         if most > 8 or not Form.FLOATS:
             _round[False, SILU](whole_x_t.unsafe_ptr(), x.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), tokens, dim, _rounded(dim), 0, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
-            _resolve[PASSES=True](state_row, starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, 0, num_experts, num_slots, ctx, turn)
+            _resolve(starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, num_experts, num_slots, ctx, turn)
             if most <= 8:  # one token
                 send[False]()
             else:

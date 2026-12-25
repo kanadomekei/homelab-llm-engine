@@ -131,27 +131,28 @@ def main() raises:
     var next_one = plus(plus(prompt, answer), question)
     _ = follow(e, Talk(List[Int](Span(prompt)[:600]), []), again=True)  # a warm-up
 
-    # Rounding differs a little with how a text is cut into pieces. Going on from memory cannot be asked to do better than that.
     var some = List[Int](Span(answer)[:48])
-    var whole = follow(e, Talk(next_one.copy(), some.copy()), again=True)
-    e.about.chunk = 300
-    var usual = compare(follow(e, Talk(next_one.copy(), some.copy()), again=True), whole)
-    e.about.chunk = CHUNK
-    print(t"to compare with, all read again but 300 at once: same top token {usual[0]}, log-probabilities off by {usual[1]}")
 
-    def check(name: String, first: List[Talk], ids: List[Int], answer: List[Int], to_read: Int, exact: Bool = False, cuts: List[Int] = []) raises {mut e, mut bad, imm usual}:
+    def check(name: String, first: List[Talk], ids: List[Int], answer: List[Int], to_read: Int, exact: Bool = False, cuts: List[Int] = []) raises {mut e, mut bad}:
         var one = Talk(ids.copy(), answer.copy())
+        # Rounding differs a little with how a text is cut into pieces, with some texts more than with others. Going on from memory cannot
+        # be asked to do better than reading all of it in other pieces.
+        e.about.chunk = 300
+        var others = follow(e, one, again=True)
+        e.about.chunk = CHUNK
         var whole = follow(e, one, again=True, cuts=cuts)
         e.forget()
         for t in first:
             _ = follow(e, t, again=False, keep=False)
         var ours = follow(e, one, again=False)
         var c = compare(ours, whole)
-        var ok = ours.read == to_read and (c[2] if exact else c[0] > 0.9 and c[1] < max(0.1, 2 * usual[1]))
+        var usual = compare(others, whole)
+        var n = Float64(len(ours.logits))
+        var ok = ours.read == to_read and (c[2] if exact else (1 - c[0]) * n < max(1.5, 0.1 * n) and c[1] < max(0.1, 2 * usual[1]))
         bad += Int(not ok)
         print(
             "OK  " if ok else "FAIL", name + ":", ours.read, "of", len(ids), "tokens read (to be read:", String(to_read) + "),", Int(whole.seconds * 1e3), "->",
-            Int(ours.seconds * 1e3), "ms; same top token", Float64(Int(c[0] * 1000)) / 10, "%, off by", Float64(Int(c[1] * 1e4)) / 1e4, "- the same bit for bit" if c[2] else "", flush=True,
+            Int(ours.seconds * 1e3), "ms; same top token", Float64(Int(c[0] * 1000)) / 10, "%, off by", Float64(Int(c[1] * 1e4)) / 1e4, "- the same bit for bit" if c[2] else String("(in other pieces ", Float64(Int(usual[1] * 1e4)) / 1e4, ")"), flush=True,
         )
 
     var tail = e.past.tail

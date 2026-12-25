@@ -18,4 +18,8 @@ def model_class(path):
         from models.qwen36 import Qwen36
 
         return Qwen36
+    if kind == "lfm2moe":
+        from models.lfm25 import Lfm25
+
+        return Lfm25
     raise SystemExit(f"no engine for {kind!r} yet")

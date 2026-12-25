@@ -1,0 +1,113 @@
+"""Records how a model's own tokenizer and chat template turn texts and conversations into tokens, for test_text.mojo.
+
+Usage: pixi run cases MODEL.gguf TOKENIZER.json NAME      writes tests/cases/NAME.json, for all files whose names begin so
+
+TOKENIZER.json is the one that the model's makers have published with it. The texts and conversations are those of the other models'
+cases. How answers are sorted differs from family to family: those cases are written out here, as (what the model writes, the pieces).
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import jinja2
+import jinja2.sandbox
+from tokenizers import Tokenizer
+
+from models.shared.gguf import GGUF
+from models.shared.tokens import Generation, family
+
+CASES = Path(__file__).parent / "cases"
+SOURCE = CASES / "Qwen3.6-35B-A3B-Q4_K_M.json"
+
+THINK, ANSWER, CALL, ARGUMENTS = "thinking", "answer", "call", "arguments"
+READ = {
+    "lfm": [
+        ("Hm.</think>Yes.", [[THINK, "Hm."], [ANSWER, "Yes."]]),
+        ("\nHm.\n\nSo\n</think>\n\nYes.\n", [[THINK, "Hm.\n\nSo"], [ANSWER, "Yes.\n"]]),
+        ("Still thinking 天", [[THINK, "Still thinking 天"]]),
+        ("</think>天気🌧️です", [[ANSWER, "天気🌧️です"]]),
+        (
+            "a</think><|tool_call_start|>[weather(city='Oslo', days=3)]<|tool_call_end|>",
+            [[THINK, "a"], [CALL, "weather"], [ARGUMENTS, '{"city": "Oslo", "days": 3}']],
+        ),
+        (
+            '</think>One moment.<|tool_call_start|>[now(), weather(city="it\'s")]<|tool_call_end|>Done',
+            [
+                [ANSWER, "One moment."],
+                [CALL, "now"],
+                [ARGUMENTS, "{}"],
+                [CALL, "weather"],
+                [ARGUMENTS, '{"city": "it\'s"}'],
+                [ANSWER, "Done"],
+            ],
+        ),
+        (
+            "</think><|tool_call_start|>[f(a=True, b=None, c=-1.5, d=[1, 'x', {'k': False}], e={\"k\": [true, null]})]<|tool_call_end|>",
+            [
+                [CALL, "f"],
+                [
+                    ARGUMENTS,
+                    '{"a": true, "b": null, "c": -1.5, "d": [1, "x", {"k": false}], "e": {"k": [true, null]}}',
+                ],
+            ],
+        ),
+        (
+            "</think><|tool_call_start|>[f(a='x\\ny \\'q\\' \\\\ 天', b='(,)=]')]<|tool_call_end|>",
+            [[CALL, "f"], [ARGUMENTS, json.dumps({"a": "x\ny 'q' \\ 天", "b": "(,)=]"}, ensure_ascii=False)]],
+        ),
+        (  # cut off: what was complete stays
+            "</think><|tool_call_start|>[f(a=1, b='x",
+            [[CALL, "f"], [ARGUMENTS, '{"a": 1}']],
+        ),
+        ("</think><|tool_call_start|>nonsense<|tool_call_end|>ok", [[ANSWER, "ok"]]),
+    ]
+}
+BEGIN = {"lfm": "<|tool_call_start|>[weather("}
+
+
+def main(gguf, tokenizer, name):
+    meta = GGUF(gguf).meta
+    kind = family(meta)()
+    tok = Tokenizer.from_file(tokenizer)
+    assert [tok.id_to_token(i) for i in range(tok.get_vocab_size())] == meta["tokenizer.ggml.tokens"][
+        : tok.get_vocab_size()
+    ]
+    encode = lambda text: tok.encode(text, add_special_tokens=False).ids
+    environment = jinja2.sandbox.ImmutableSandboxedEnvironment(
+        trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols", Generation]
+    )
+    # as in Hugging Face's transformers: letters stay as they are, and keys in their order
+    environment.filters["tojson"] = lambda x, **more: json.dumps(x, ensure_ascii=False, **more)
+
+    def fail(problem):
+        raise jinja2.TemplateError(problem)
+
+    environment.globals["raise_exception"] = fail
+    template = environment.from_string(meta["tokenizer.chat_template"])
+    bos = meta["tokenizer.ggml.tokens"][meta["tokenizer.ggml.bos_token_id"]]
+    source = json.loads(SOURCE.read_text())
+
+    def chat(messages, tools, effort):
+        given = kind.settings(effort or None) | ({"tools": tools} if tools else {})
+        messages = [m | {"content": m.get("content") or ""} for m in messages]
+        try:
+            return encode(
+                template.render(messages=messages, add_generation_prompt=True, bos_token=bos, **given)
+            )
+        except jinja2.TemplateError as problem:
+            return str(problem)
+
+    prompt = chat([{"role": "user", "content": "x"}], None, None)
+    out = {
+        "encode": [[text, encode(text)] for text, _ in source["encode"]],
+        "chat": [[*case[:3], chat(*case[:3])] for case in source["chat"]],
+        "read": [[encode(text), prompt, [], pieces] for text, pieces in READ[kind.style]],
+        "begin": [[prompt, encode("</think>" + BEGIN[kind.style])]],
+    }
+    path = CASES / f"{name}.json"
+    path.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+    print(path, {k: len(v) for k, v in out.items()})
+
+
+main(*sys.argv[1:])

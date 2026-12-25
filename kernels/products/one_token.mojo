@@ -24,7 +24,7 @@ from .weights import Group, Scales, Weights
 comptime MOE_THREADS = 128
 comptime MOE_TILE = 32  # output columns per block
 comptime MOE_COLUMNS = MOE_TILE // (MOE_THREADS // 32)  # output columns per warp
-comptime MOE_MAX_FFN = 1024  # most values between an expert's two matrices, where floats are multiplied
+comptime MOE_MAX_FFN = 2048  # most values between an expert's two matrices, where floats are multiplied
 
 
 @always_inline

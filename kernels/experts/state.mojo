@@ -1,4 +1,4 @@
-"""The layout of the cache's state: one row of Int32 for each layer. The same as in engine/engine.mojo; its width also in models/shared/layers.py.
+"""The layout of the cache's state: one row of Int32 for each layer. The kernels and the engine both take it from here.
 
 All zero means an empty cache. N is MAX_EXPERTS.
 """
@@ -10,10 +10,9 @@ comptime OWNER = 0  # [N] expert held by each slot, plus one; 0 = empty
 comptime STAMP = MAX_EXPERTS  # [N] call number that last used each slot
 comptime CLOCK = 2 * MAX_EXPERTS  # calls so far
 comptime MISSES = CLOCK + 1  # misses queued by the last call
-comptime OVERFLOW = CLOCK + 2  # calls refused so far
-comptime TOTAL_NEED = CLOCK + 3  # distinct experts requested so far
-comptime TOTAL_MISS = CLOCK + 4  # misses so far
-comptime USED = CLOCK + 5  # how many slots the last call uses
+comptime TOTAL_NEED = CLOCK + 2  # distinct experts requested so far
+comptime TOTAL_MISS = CLOCK + 3  # misses so far
+comptime USED = CLOCK + 4  # how many slots the last call uses
 comptime MISS_SLOT = CLOCK + 8  # [N] slot filled by each miss
 comptime MISS_EXPERT = MISS_SLOT + MAX_EXPERTS  # [N] expert of each miss
 comptime USED_SLOT = MISS_EXPERT + MAX_EXPERTS  # [N] the slots the last call uses

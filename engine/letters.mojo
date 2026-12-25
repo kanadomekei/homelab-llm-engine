@@ -48,9 +48,13 @@ struct Cutter(Movable):
     def kind(self, t: Letters, i: Int) -> Int:
         return Int(self.kinds[t.all[i]]) if i < len(t.all) else 0
 
-    def cut(self, t: Letters, i: Int, qwen: Bool) -> Int:
+    def cut(self, t: Letters, i: Int, style: String) -> Int:
         """Where the piece that begins at letter `i` ends."""
-        return self.qwen(t, i) if qwen else self.gpt_4o(t, i)
+        if style == "gpt-oss":
+            return self.gpt_4o(t, i)
+        if style == "qwen":
+            return self.words(t, i, LETTER | MARK, 1)
+        return self.words(t, i, LETTER, 3)  # as Llama 3
 
     def ending(self, t: Letters, i: Int) -> Int:
         """'s 't 're 've 'm 'll 'd in either case, or nothing."""
@@ -121,7 +125,8 @@ struct Cutter(Movable):
             return j
         return self.signs_and_spaces(t, i, SPACE | LETTER | DIGIT, True)
 
-    def qwen(self, t: Letters, i: Int) -> Int:
+    def words(self, t: Letters, i: Int, letters: Int, digits: Int) -> Int:
+        """[^\\r\\n\\p{L}\\p{N}]?letters+|\\p{N}{1,digits}, after the endings and before the signs."""
         var n = len(t.all)
         var j = self.ending(t, i)
         if j > i:
@@ -130,13 +135,16 @@ struct Cutter(Movable):
         var may_lead = first & (LETTER | DIGIT) == 0 and not self.is_line_end(t, i)
         for lead in range(1 if may_lead else 0, -1, -1):
             j = i + lead
-            while j < n and self.kind(t, j) & (LETTER | MARK):
+            while j < n and self.kind(t, j) & letters:
                 j += 1
             if j > i + lead:
                 return j
         if first & DIGIT:
-            return i + 1
-        return self.signs_and_spaces(t, i, SPACE | LETTER | MARK | DIGIT, False)
+            j = i
+            while j < min(n, i + digits) and self.kind(t, j) & DIGIT:
+                j += 1
+            return j
+        return self.signs_and_spaces(t, i, SPACE | letters | DIGIT, False)
 
 
 # NFC, as in chapter 3.11 of the Unicode standard. Korean syllables follow a rule, all others come from tables

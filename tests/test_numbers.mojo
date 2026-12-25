@@ -65,7 +65,7 @@ def main() raises:
         sort(times)
         print(t"{len(times)} tokens at {times[len(times) // 2]} ms")
     var c = e.counters()
-    print("OK  " if bad == 0 else "FAIL", bad, "of", 2 * (len(ids) - READ + 1) * vocab, "numbers differ from the recorded ones;", c.copied, "of", c.needed, "experts copied,", c.refused, "refused")
+    print("OK  " if bad == 0 else "FAIL", bad, "of", 2 * (len(ids) - READ + 1) * vocab, "numbers differ from the recorded ones;", c.copied, "of", c.needed, "experts copied")
     _ = right^
     if bad:
         exit(1)

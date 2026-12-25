@@ -70,7 +70,22 @@ class Qwen(InBytes):
         return {"enable_thinking": effort != "none"} if effort else {}
 
 
-FAMILIES = {("gpt2", "gpt-4o"): GptOss, ("gpt2", "qwen35"): Qwen, ("gemma4", None): Gemma}
+class Lfm(InBytes):
+    """LFM2.5. It always thinks."""
+
+    style = "lfm"
+    END_MARKS = ()
+
+    def settings(self, effort):
+        return {}
+
+
+FAMILIES = {
+    ("gpt2", "gpt-4o"): GptOss,
+    ("gpt2", "qwen35"): Qwen,
+    ("gpt2", "lfm2"): Lfm,
+    ("gemma4", None): Gemma,
+}
 
 
 def family(meta):

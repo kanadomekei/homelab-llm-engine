@@ -74,7 +74,7 @@ struct Model(Movable):
     var words: Tensor
     var words_scale: Float32
     var expert_shapes: List[List[Int]]  # an expert's two matrices, in bytes
-    var expert_files: List[List[List[Tensor]]]  # for each layer and matrix: what lies one above the other
+    var expert_files: List[List[List[Tensor]]]  # for each layer that has experts, and matrix: what lies one above the other
     var weight_names: List[String]
     var weight_places: List[Int]  # in weights.bin
     var weight_bytes: Int
@@ -110,7 +110,8 @@ struct Model(Movable):
                 for i in range(len(names)):
                     files.append(Tensor(names[i]))
                 both.append(files^)
-            self.expert_files.append(both^)
+            if len(both[0]):
+                self.expert_files.append(both^)
         for part in range(2):
             self.expert_shapes.append(numbers_of(v["expert_shapes"][part]))
         self.working = v["working"].number

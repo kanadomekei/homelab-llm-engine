@@ -24,6 +24,7 @@ from models.shared.layers import (
     DELTA_HEADS,
     DELTA_IN,
     DELTA_KEYS,
+    DELTA_MEMORY,
     DELTA_MIXED,
     F32,
     Q4_K,
@@ -52,6 +53,7 @@ class Config:
         self.kv_heads = [m("attention.head_count_kv")] * self.layers
         self.head_dim = [m("attention.key_length")] * self.layers
         self.fixed = m("attention.recurrent_layers")  # these have linear attention
+        self.fixed_size = DELTA_MEMORY
         self.near, self.window = self.fixed, 0  # which is like a window of no positions (conversations.py)
         sizes = m("ssm.group_count"), m("ssm.time_step_rank"), m("ssm.state_size"), m("ssm.conv_kernel")
         assert sizes == (DELTA_KEYS, DELTA_HEADS, DELTA_HEAD, 4), "kernels/delta.mojo is made for other sizes"

@@ -19,7 +19,6 @@ from max.engine import InferenceSession
 from models import model_class
 from models.shared.borrowed import BUILT_FOR, CHUNK, memory_of
 from models.shared.gguf import pack_k, pack_mx
-from models.shared.layers import DELTA_MEMORY
 from models.shared.modules import expert_shapes
 from models.shared.tokens import save_tokens
 
@@ -95,7 +94,6 @@ def main(path, out):
         "experts": c.experts,
         "window": c.window,
         "near": [bool(n) for n in c.near[: c.layers]],
-        "fixed": DELTA_MEMORY if any(c.fixed) else 0,
         # [keys and values, positions, heads, numbers of a head], with 0 positions where they grow with the conversation
         "memories": [
             shape if len(shape) == 1 else [2, shape[1] if c.near[l] else 0, *shape[2:]]

@@ -8,6 +8,7 @@ from system import *
 comptime Q4_0 = 2  # GGUF's numbers of the forms
 comptime Q8_0 = 8
 comptime Q4_K = 12
+comptime Q6_K = 14
 comptime MXFP4 = 39
 comptime Line = SIMD[DType.uint8, 16]
 
@@ -20,6 +21,8 @@ def block(kind: Int) raises -> Tuple[Int, Int]:
         return (32, 34)
     if kind == Q4_K:
         return (256, 144)
+    if kind == Q6_K:
+        return (256, 210)
     if kind == MXFP4:
         return (32, 17)
     raise Error("weights of GGUF type ", kind, " are not known here")
@@ -106,6 +109,18 @@ def unpack(kind: Int, source: Int, blocks: Int, to: Int, by: Float32):
             var b = source + 34 * i
             var x = bitcast[DType.int8, 32](at(b + 2).unsafe_load[width=32, alignment=1](0))
             out.unsafe_store(32 * i, x.cast[DType.float32]() * half(b) * by)
+    elif kind == Q6_K:  # 256 weights' low 4 bits, their high 2 bits, a whole number as scale for every 16, and one float16 for all
+        for i in range(blocks):
+            var b = source + 210 * i
+            var unit = half(b + 208) * by
+            for part in range(8):
+                var low = at(b + 64 * (part // 4) + 32 * (part % 2)).unsafe_load[width=32, alignment=1](0)
+                var high = at(b + 128 + 32 * (part // 4)).unsafe_load[width=32, alignment=1](0) >> UInt8(2 * (part % 4)) & 3
+                low = low >> 4 if part % 4 > 1 else low & 15
+                var x = (low | high << 4).cast[DType.float32]() - 32
+                var scales = bitcast[DType.int8, 2](at(b + 192 + 2 * part).unsafe_load[width=2, alignment=1](0)).cast[DType.float32]() * unit
+                out.unsafe_store(256 * i + 32 * part, x.slice[16]() * scales[0])
+                out.unsafe_store(256 * i + 32 * part + 16, x.slice[16, offset=16]() * scales[1])
     else:  # Q4_K: two units, eight 6-bit scales and eight 6-bit numbers to take away, then weights from 0 to 15
         for i in range(blocks):
             var b = source + 144 * i

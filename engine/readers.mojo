@@ -52,8 +52,9 @@ struct AnswerReader(Movable):
     var types: Value  # of the tools' arguments: {tool: {argument: schema}}
     var inside: Optional[List[Int]]  # the tokens of a header, or of a call, that is being written
     var name: String  # what a thought of Gemma 4 begins with: its channel's name and a line's end
-    var first: Bool  # Qwen: whether empty lines still belong to the mark before
-    var lines: String  # Qwen: line ends in a thought, held back as the last ones belong to the mark after it
+    var trims: Bool  # Qwen, LFM: empty lines around the marks are not part of a text
+    var first: Bool  # then whether empty lines still belong to the mark before
+    var lines: String  # and line ends in a thought, held back as the last ones belong to the mark after it
     var open: Int  # the marks: a thought or a header begins
     var close: Int  # a thought or a header ends
     var call: Int  # a call begins
@@ -68,6 +69,7 @@ struct AnswerReader(Movable):
         self.types = new_object()
         self.inside = None
         self.name = ""
+        self.trims = self.style == "qwen" or self.style == "lfm"
         self.first = False
         self.lines = ""
         self.call = -1
@@ -87,8 +89,8 @@ struct AnswerReader(Movable):
         else:
             self.open = tok.mark("<think>")
             self.close = tok.mark("</think>")
-            self.call = tok.mark("<tool_call>")
-            self.called = tok.mark("</tool_call>")
+            self.call = tok.mark("<|tool_call_start|>" if self.style == "lfm" else "<tool_call>")
+            self.called = tok.mark("<|tool_call_end|>" if self.style == "lfm" else "</tool_call>")
             for i in range(len(tools)):
                 var f = tools[i]["function"]
                 self.types.put(f["name"].text, f.get("parameters").get("properties"))
@@ -119,7 +121,7 @@ struct AnswerReader(Movable):
             var left = self.end(tok)
             self.kind = THINKING if token == self.open else ANSWER
             self.name = "thought\n" if self.style == "gemma" and token == self.open else ""
-            self.first = self.style == "qwen"
+            self.first = self.trims
             self.lines = ""
             if token == self.call:
                 self.inside = List[Int]()
@@ -154,7 +156,7 @@ struct AnswerReader(Movable):
         if self.first:
             text = without_lines(text, begin=True)
             self.first = not text
-        if self.kind == THINKING and self.style == "qwen":
+        if self.kind == THINKING and self.trims:
             var all = self.lines + text
             var shown = without_lines(all, begin=False)
             self.lines = without(all, shown.byte_length())
@@ -211,6 +213,8 @@ struct AnswerReader(Movable):
             if not name:
                 return []
             return [Piece(CALL, name^), Piece(ARGUMENTS, gemma_arguments(rest))]
+        if self.style == "lfm":
+            return python_calls(text)
         var name = between(text, "<function=", ">", 0)
         if not name[0] or "\n" in name[0]:
             return []
@@ -364,3 +368,124 @@ struct GemmaArguments(Movable):
             return parse(word)
         except:
             return Value.of(word)
+
+
+# LFM2.5's calls: [weather(city='Oslo', days=3), now()], written like Python
+
+
+def python_calls(text: String) -> List[Piece]:
+    """What cannot be read of a call is left out; the calls before it stay."""
+    var out = List[Piece]()
+    var r = PythonCalls(text)
+    try:
+        r.expect(91)
+        while not r.takes(93):
+            var name = r.word(also=".-")
+            var all = new_object()
+            r.expect(40)
+            out.append(Piece(CALL, name^))
+            out.append(Piece(ARGUMENTS, "{}"))
+            while not r.takes(41):
+                var key = r.word()
+                r.expect(61)
+                var one = r.value(0)
+                all.put(key^, one^)
+                out[len(out) - 1].text = all.json()
+                if not r.takes(44) and not r.comes(41):
+                    raise Error("a comma expected")
+            if not r.takes(44) and not r.comes(93):
+                raise Error("a comma expected")
+    except:
+        pass
+    return out^
+
+
+struct PythonCalls(Movable):
+    var s: List[UInt8]
+    var at: Int
+
+    def __init__(out self, text: String):
+        self.s = List[UInt8](text.as_bytes())
+        self.at = 0
+
+    def comes(mut self, c: UInt8) -> Bool:
+        while self.at < len(self.s) and is_blank(self.s[self.at]):
+            self.at += 1
+        return self.at < len(self.s) and self.s[self.at] == c
+
+    def takes(mut self, c: UInt8) -> Bool:
+        var here = self.comes(c)
+        self.at += Int(here)
+        return here
+
+    def expect(mut self, c: UInt8) raises:
+        if not self.takes(c):
+            raise Error("something else expected")
+
+    def word(mut self, also: String = "") raises -> String:
+        _ = self.comes(0)
+        var from_ = self.at
+        while self.at < len(self.s) and (is_name(self.s[self.at]) or chr(Int(self.s[self.at])) in also):
+            self.at += 1
+        if self.at == from_:
+            raise Error("a name expected")
+        return text_of(Span(self.s)[from_ : self.at])
+
+    def quoted(mut self, quote: UInt8) raises -> String:
+        var out = List[UInt8]()
+        while True:
+            if self.at >= len(self.s):
+                raise Error("cut off")
+            var c = self.s[self.at]
+            self.at += 1
+            if c == quote:
+                return readable(out)
+            if c != 92 or self.at >= len(self.s):
+                out.append(c)
+                continue
+            c = self.s[self.at]
+            self.at += 1
+            if c == 110:  # \n, \r and \t
+                out.append(10)
+            elif c == 114:
+                out.append(13)
+            elif c == 116:
+                out.append(9)
+            elif c == 117 and self.at + 4 <= len(self.s):  # \u and four digits
+                add_letter(out, atol(text_of(Span(self.s)[self.at : self.at + 4]), 16))
+                self.at += 4
+            elif c == 92 or c == 39 or c == 34 or c == 47:
+                out.append(c)
+            else:  # not an escape in Python either
+                out.append(92)
+                out.append(c)
+
+    def value(mut self, depth: Int) raises -> Value:
+        if depth > DEEPEST:
+            raise Error("too deep")
+        for quote in [UInt8(39), UInt8(34)]:
+            if self.takes(quote):
+                return Value.of(self.quoted(quote))
+        if self.takes(91):
+            var v = Value(LIST)
+            while not self.takes(93):
+                v.append(self.value(depth + 1))
+                if not self.takes(44) and not self.comes(93):
+                    raise Error("a comma expected")
+            return v^
+        if self.takes(123):
+            var v = Value(OBJECT)
+            while not self.takes(125):
+                var key = self.value(depth + 1)
+                self.expect(58)
+                var one = self.value(depth + 1)
+                v.put(key.text if key.kind == TEXT else key.json(), one^)
+                if not self.takes(44) and not self.comes(125):
+                    raise Error("a comma expected")
+            return v^
+        var word = self.word(also="+-.")
+        if word == "True" or word == "False":
+            return Value.of(word == "True")
+        if word == "None":
+            return Value()
+        return parse(word)  # a number, or true, false and null as in JSON

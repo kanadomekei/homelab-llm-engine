@@ -13,6 +13,7 @@ TYPES = {
     2: ("q4_0", 32, 18),
     8: ("q8_0", 32, 34),
     12: ("q4_k", 256, 144),
+    14: ("q6_k", 256, 210),
     30: ("bf16", 1, 2),
     39: ("mxfp4", 32, 17),
 }  # name, values and bytes per block
@@ -41,6 +42,8 @@ class GGUF:
             for _ in range(tensors):
                 name = text()
                 shape = [one("Q") for _ in range(one("I"))][::-1]
+                while len(shape) > 1 and shape[0] == 1:  # some writers fill up to four dimensions
+                    shape.pop(0)
                 self.at[name] = shape, one("I"), one("Q")  # rows first, as in NumPy
             step = self.meta.get("general.alignment", 32)
             base = -(-f.tell() // step) * step
@@ -54,6 +57,10 @@ class GGUF:
         row = shape[-1] // block * size
         size = int(np.prod(shape[:-1], dtype=np.int64)) * row
         return self.data[at : at + size].reshape(*shape[:-1], row), kind
+
+    def kind(self, name):
+        """The name of its form."""
+        return TYPES[self.at[name][1]][0]
 
     def done_with(self, name):
         """Lets go of what the system keeps in RAM of a tensor that has been copied, so that a large file does not take the room twice."""
@@ -163,4 +170,49 @@ def pack_k(raw, into=None):
     return into
 
 
-UNPACK = {"q4_0": lambda raw: unpack(*split(raw)), "q8_0": unpack_8, "q4_k": unpack_k}  # to float32
+def unpack_q6(raw):
+    """Q6_K blocks of 256 weights: their low 4 bits, their high 2 bits, a whole number as scale for every 16, and one float16 for all."""
+    b = raw.reshape(*raw.shape[:-1], -1, 210)
+    low, high = (
+        b[..., :128].reshape(*b.shape[:-1], 2, 2, 32),
+        b[..., 128:192].reshape(*b.shape[:-1], 2, 1, 32),
+    )
+    low = np.concatenate([low & 15, low >> 4], -2)  # 4 times 32 weights in each half of the block
+    high = high >> np.array([0, 2, 4, 6], np.uint8)[:, None] & 3
+    weights = (low | high << 4).astype(np.float32).reshape(*b.shape[:-1], 16, 16) - 32
+    scales = np.ascontiguousarray(b[..., 192:208]).view(np.int8)[..., None]
+    unit = np.ascontiguousarray(b[..., 208:]).view(np.float16).astype(np.float32)[..., None]
+    return (weights * scales * unit).reshape(*raw.shape[:-1], -1)
+
+
+UNPACK = {
+    "q4_0": lambda raw: unpack(*split(raw)),
+    "q8_0": unpack_8,
+    "q4_k": unpack_k,
+    "q6_k": unpack_q6,
+}  # to float32
+
+
+def stacked(f, *names):
+    """Matrices one above the other, as what a Linear4 (Q4_0) or a Linear8 (Q8_0) needs."""
+    raw = np.concatenate([np.array(f.raw(n)[0]) for n in names])
+    if f.kind(names[0]) == "q4_0":
+        return {"weight": pack(raw)}
+    weight, scale = split_8(raw)
+    return {"weight": weight, "scale": scale}
+
+
+def to_8(f, name, rows=8192):
+    """A matrix in any form as what a Linear8 needs. From fewer bits, rounding again changes next to nothing."""
+    raw, kind = f.raw(name)
+    if kind == "q8_0":
+        return stacked(f, name)
+    weights, scales = [], []
+    for i in range(0, len(raw), rows):
+        x = UNPACK[kind](np.array(raw[i : i + rows]))
+        x = x.reshape(len(x), -1, 32)
+        scale = (np.abs(x).max(-1, keepdims=True) / 127).astype(np.float16)
+        whole = np.divide(x, scale, out=np.zeros_like(x), where=scale > 0)
+        weights.append(np.clip(np.rint(whole), -127, 127).astype(np.int8).reshape(len(x), -1))
+        scales.append(scale[..., 0])
+    return {"weight": np.concatenate(weights), "scale": np.concatenate(scales)}

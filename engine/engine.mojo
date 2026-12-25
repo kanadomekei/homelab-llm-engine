@@ -5,18 +5,13 @@ from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.memory import ArcPointer
 
 from conversations import Conversations, Here, There
+from kernels.experts.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
 from max_c import *
 from model import Memory, Model, NUMBER, Tensor
 from system import *
 from weights import block, pack, packed_size, unpack
 
 comptime READERS = 4  # threads that read experts from the file
-# The layout of a layer's state, as in kernels/experts/state.mojo
-comptime CLOCK = 512
-comptime OVERFLOW = CLOCK + 2
-comptime TOTAL_NEED = CLOCK + 3
-comptime TOTAL_MISS = CLOCK + 4
-comptime STATE_WIDTH = CLOCK + 8 + 4 * 256
 
 
 struct Lent(Copyable, Movable):
@@ -39,12 +34,10 @@ struct Counters(Copyable, Movable):
 
     var needed: Int  # experts asked for
     var copied: Int  # of these, copied from RAM
-    var refused: Int  # calls that needed more experts than there are slots
 
     def __init__(out self):
         self.needed = 0
         self.copied = 0
-        self.refused = 0
 
 
 struct Recorded(Movable):
@@ -115,7 +108,7 @@ struct Engine(Movable):
         var fixed = about.memory_bytes() + about.chunk * about.working + about.weight_bytes
         self.slots = slots
         if not slots:
-            var each = about.layers * (about.expert_bytes(0) + about.expert_bytes(1))
+            var each = len(about.expert_files) * (about.expert_bytes(0) + about.expert_bytes(1))
             self.slots = fit(fixed, each, about.experts, vram)
         var t = seconds()
         self.max = Max()
@@ -148,7 +141,7 @@ struct Engine(Movable):
         self.staying.append(Lent(Int(self.one.unsafe_ptr()), [1, 1], F32))
         self.pools = List[Here]()
         self.experts = List[There]()
-        for _ in range(about.layers):
+        for _ in range(len(about.expert_files)):
             for part in range(2):
                 var n = about.expert_bytes(part)
                 self.pools.append(self.gpu.enqueue_create_buffer[DType.uint8](self.slots * n))
@@ -271,7 +264,6 @@ struct Engine(Movable):
         for l in range(self.about.layers):
             out.needed += Int(here[l * STATE_WIDTH + TOTAL_NEED])
             out.copied += Int(here[l * STATE_WIDTH + TOTAL_MISS])
-            out.refused += Int(here[l * STATE_WIDTH + OVERFLOW])
         return out^
 
 
@@ -321,7 +313,7 @@ def read_experts(about: Model, experts: List[There]) raises:
     var file = File(about.path, direct=True)
     var bad = List[Int](length=READERS, fill=0)
     var bad_at = Int(bad.unsafe_ptr())
-    var jobs = about.layers * 2 * about.experts
+    var jobs = len(about.expert_files) * 2 * about.experts
 
     def read_some(worker: Int) {imm}:
         try:
