@@ -98,7 +98,7 @@ check(
 count = "Write the numbers from 1 to 9 separated by commas and nothing else."
 cut = read(ask(count, stop=["5"], stream=True))
 check("a stop text in a stream", "4" in cut[1] and "5" not in cut[1] and cut[2] == "stop", cut[1])
-story = "Invent a name for a cat. Answer with the name only."
+story = "Write any ten random words."  # a cat's name is always the same with a model that is sure of itself
 names = [
     ask(story, temperature=1, seed=s, max_tokens=600, **brief).choices[0].message.content
     for s in (4, 1, 1, 2, 3)
