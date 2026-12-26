@@ -1,40 +1,30 @@
 """gpt-oss from an MXFP4 GGUF file.
 
-How the model is put together comes from MAX's library (Apache 2.0, max.pipelines.architectures.gpt_oss_modulev3): the layers, norms
-and router. Ours are the experts (MXFP4, as published), the attention with its memory, and the output, which stay in 8 bits.
+How a layer is put together follows MAX's library (Apache 2.0, max.pipelines.architectures.gpt_oss_modulev3). The experts stay in MXFP4, as
+published, the other large matrices in 8 bits.
 """
-
-from types import SimpleNamespace
 
 import numpy as np
 from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
-from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.kv_cache.cache_params import MHAKVCacheParams
-from max.nn.outputs import ReturnLogits
-from max.nn.rope_scaling import YarnScalingParams
-from max.pipelines.architectures.gpt_oss_modulev3.gpt_oss import GptOssTextModel
-from max.pipelines.architectures.gpt_oss_modulev3.layers.attention import GptOssAttention
-from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMesh
+from max.nn import Module
+from max.tensor import Tensor
 
-from models.shared.borrowed import BUILT_FOR, Borrowed, Whole
 from models.shared.gguf import Weights, pack_mx
-from models.shared.layers import BF, CLAMPED, F32, GPU, MXFP4, attend, rope_frequencies, turn
+from models.shared.layers import BF, CLAMPED, F32, MXFP4, attend, rope_frequencies, turn
 from models.shared.memories import ALL, WINDOW, Memory
-from models.shared.modules import CachedExperts, Linear8, Rows
+from models.shared.model import Model, Sizes, Stack
+from models.shared.modules import CachedExperts, Linear8, norm
 
-KINDS = {True: "sliding_attention", False: "full_attention"}
-
-# A layer's small weights: MAX's name, with our parts in -> the file's
+# A layer's small weights: our name -> the file's
 SMALL = {
-    "input_layernorm.weight": "attn_norm.weight",
-    "post_attention_layernorm.weight": "post_attention_norm.weight",
-    "self_attn.sinks": "attn_sinks.weight",
-    "self_attn.o_proj.bias": "attn_output.bias",
-    "mlp.gate.gate_score.weight": "ffn_gate_inp.weight",
-    "mlp.gate.gate_score.bias": "ffn_gate_inp.bias",
-    "mlp.down_bias": "ffn_down_exps.bias",
+    "attention_norm.weight": "attn_norm.weight",
+    "experts_norm.weight": "post_attention_norm.weight",
+    "attention.sinks": "attn_sinks.weight",
+    "attention.out.bias": "attn_output.bias",
+    "experts.router.weight": "ffn_gate_inp.weight",
+    "experts.router.bias": "ffn_gate_inp.bias",
+    "experts.down_bias": "ffn_down_exps.bias",
 }
 
 
@@ -53,20 +43,14 @@ def yarn_frequencies(m, d):
     return rope_frequencies(base, d) * (1 - slowed + slowed / factor), 0.1 * np.log(factor) + 1
 
 
-class Config:
-    def __init__(self, f):
-        m = self.m = lambda k: f.meta["gpt-oss." + k]
-        assert f.meta["general.architecture"] == "gpt-oss"
-        self.layers = m("block_count")
-        self.dim = m("embedding_length")
-        self.experts = m("expert_count")
-        self.k = m("expert_used_count")
-        self.ffn = m("expert_feed_forward_length")
-        self.vocab = len(f.meta["tokenizer.ggml.tokens"])
-        self.eps = m("attention.layer_norm_rms_epsilon")
+class Config(Sizes):
+    kind = "gpt-oss"
+
+    def __init__(self, f, layers=None):
+        super().__init__(f, layers)
+        m = self.m
         self.window = m("attention.sliding_window")
         self.near = [l % 2 == 0 for l in range(self.layers)]  # these see only the last `window` tokens
-        self.heads = m("attention.head_count")
         self.kv_heads = [m("attention.head_count_kv")] * self.layers
         self.head_dim = [m("attention.key_length")] * self.layers
         kinds = [WINDOW if s else ALL for s in self.near]
@@ -74,101 +58,83 @@ class Config:
         self.freq, self.stretch = yarn_frequencies(m, self.head_dim[0])
 
 
+# What our parts do between their matrices
+
+
 @F.functional
 def attention(
     qkv: TensorValue, bias: TensorValue, sinks: TensorValue, kv: BufferValue, start: TensorValue, l, c
 ):
-    """What the attention does between its two products."""
     window = c.window if c.near[l] else 0
     q = turn(qkv, kv, start, c.heads, c.freq, window, c.stretch, bias=bias)
     return ops.reshape(attend(q, kv, start, window, sinks=sinks), [qkv.shape[0], c.heads * c.head_dim[l]])
 
 
-class OwnAttention(GptOssAttention):
-    """Takes over a finished GptOssAttention and keeps only its sinks."""
+# The parts
 
-    def replace(self, l, c):
+
+class Attention(Module):
+    """Every head can also look at nothing: `sinks`."""
+
+    def __init__(self, l, c):
+        super().__init__()
         self.l, self.c = l, c
-        self.qkv = Linear8(self.q_weight_dim + 2 * self.kv_weight_dim, c.dim, BF)
-        self.qkv_bias = Tensor.zeros([self.q_weight_dim + 2 * self.kv_weight_dim], dtype=F32)
-        self.o_proj = Linear8(c.dim, self.q_weight_dim, F32, bias=True)
-        del self.q_proj, self.k_proj, self.v_proj
+        q, kv = c.heads * c.head_dim[l], c.kv_heads[l] * c.head_dim[l]
+        self.qkv = Linear8(q + 2 * kv, c.dim, BF)
+        self.bias = Tensor.zeros([q + 2 * kv], dtype=F32)
+        self.sinks = Tensor.zeros([c.heads], dtype=F32)
+        self.out = Linear8(c.dim, q, F32, bias=True)
 
-    def forward(self, x, conversation, **_):
-        kv = conversation.layers[self.l]
-        return self.o_proj(
-            attention(self.qkv(x), self.qkv_bias, self.sinks, kv, conversation.start, self.l, self.c)
-        )
-
-
-def max_config(c):
-    """The sizes from the file under the names MAX's model reads."""
-    scale = lambda k: c.m("rope.scaling." + k)
-    # MAX wants its own memory of the conversation described too, which OwnAttention does not use
-    memory = MHAKVCacheParams(
-        dtype=BF, head_dim=c.head_dim[0], num_layers=1, devices=[GPU], n_kv_heads=c.kv_heads[0], page_size=128
-    )
-    return SimpleNamespace(
-        devices=[GPU],
-        dtype=BF,
-        rope_scaling=YarnScalingParams(
-            factor=scale("factor"),
-            beta_fast=scale("yarn_beta_fast"),
-            beta_slow=scale("yarn_beta_slow"),
-            original_max_position_embeddings=scale("original_context_length"),
-            truncate=False,
-        ),
-        hidden_size=c.dim,
-        num_attention_heads=c.heads,
-        num_key_value_heads=c.kv_heads[0],
-        rope_theta=c.m("rope.freq_base"),
-        max_position_embeddings=BUILT_FOR,
-        head_dim=c.head_dim[0],
-        vocab_size=c.vocab,
-        rms_norm_eps=c.eps,
-        num_hidden_layers=c.layers,
-        layer_types=[KINDS[s] for s in c.near[: c.layers]],
-        sliding_window=c.window,
-        attention_bias=True,
-        num_local_experts=c.experts,
-        num_experts_per_tok=c.k,
-        intermediate_size=c.ffn,
-        swiglu_limit=7.0,
-        kv_params=MultiKVCacheParams.from_params({kind: memory for kind in KINDS.values()}),
-        return_logits=ReturnLogits.VARIABLE,
-    )
+    def forward(self, x, conversation):
+        kv, start = conversation.layers[self.l], conversation.start
+        return self.out(attention(self.qkv(x), self.bias, self.sinks, kv, start, self.l, self.c))
 
 
-def run(model, rows, conversation, offsets, return_n_logits):
-    return model(rows, conversation, conversation, return_n_logits, offsets).logits
+class Router(Module):
+    """The experts with the `k` highest scores, and their shares among these."""
+
+    def __init__(self, c):
+        super().__init__()
+        self.k = c.k
+        self.weight = Tensor.zeros([c.experts, c.dim], dtype=F32)
+        self.bias = Tensor.zeros([c.experts], dtype=F32)
+
+    def forward(self, x):
+        score, index = F.top_k(x @ self.weight.transpose(0, 1) + self.bias, self.k)
+        return index, F.softmax(score)
 
 
-class GptOss(Borrowed):
+class Layer(Module):
+    def __init__(self, l, c):
+        super().__init__()
+        self.attention_norm, self.experts_norm = norm(c), norm(c)
+        self.attention = Attention(l, c)
+        self.experts = CachedExperts(Router(c), l, c, CLAMPED, MXFP4)
+
+    def forward(self, x, conversation):
+        x = x + self.attention(self.attention_norm(x), conversation)
+        return x + self.experts(self.experts_norm(x), conversation)
+
+
+class GptOss(Model):
     Config = Config
     working = 168_000
     pack = staticmethod(pack_mx)
 
-    def build(self):
-        c, mesh, places = self.c, DeviceMesh((self.dev,), (1,), ("tp",)), {}
-        with F.lazy(), default_dtype(F32), default_device(mesh):
-            m = GptOssTextModel(max_config(c), mesh)
-            m.embed_tokens, m.lm_head = Rows(), Linear8(c.vocab, c.dim, F32)
-            for l, layer in enumerate(m.layers):
-                layer.self_attn.__class__ = OwnAttention
-                layer.self_attn.replace(l, c)
-                layer.mlp = CachedExperts(layer.mlp, l, c, places, F32, CLAMPED, form=MXFP4)
-            return Whole(m, places, run, c)
+    def stack(self):
+        c = self.c
+        return Stack(c, [Layer(l, c) for l in range(c.layers)], norm(c))
 
     def weights(self):
         f, out = self.file, Weights(self.file)
-        out["model.norm.weight"] = f.floats("output_norm.weight")
         beside = lambda *names: np.concatenate([f.floats(n) for n in names], -1)
-        out.matrix("model.lm_head", "output.weight")
+        out["model.last.weight"] = f.floats("output_norm.weight")
+        out.matrix("model.head", "output.weight")
         for l in range(self.c.layers):
             name, blk = f"model.layers.{l}.", f"blk.{l}."
             out.floats(name, blk, SMALL)
-            out.matrix(name + "self_attn.qkv", *(f"{blk}attn_{m}.weight" for m in "qkv"))
-            out.matrix(name + "self_attn.o_proj", blk + "attn_output.weight")
-            out[name + "self_attn.qkv_bias"] = beside(*(f"{blk}attn_{m}.bias" for m in "qkv"))
-            out[name + "mlp.gate_up_bias"] = beside(*(f"{blk}ffn_{m}_exps.bias" for m in ("gate", "up")))
+            out.matrix(name + "attention.qkv", *(f"{blk}attn_{m}.weight" for m in "qkv"))
+            out.matrix(name + "attention.out", blk + "attn_output.weight")
+            out[name + "attention.bias"] = beside(*(f"{blk}attn_{m}.bias" for m in "qkv"))
+            out[name + "experts.gate_up_bias"] = beside(*(f"{blk}ffn_{m}_exps.bias" for m in ("gate", "up")))
         return out

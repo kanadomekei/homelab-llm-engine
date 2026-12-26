@@ -9,7 +9,7 @@ Usage: test_answers PREPARED_FOLDER MODEL.gguf ANSWERS.json...    from make_refe
 from std.math import exp, log
 from std.sys import argv, exit
 
-from kernels.state import STATE_WIDTH
+from kernels.experts.state import STATE_WIDTH
 from runtime.engine import *
 from runtime.reading import Reading
 from base.json import *

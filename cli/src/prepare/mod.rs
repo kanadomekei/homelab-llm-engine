@@ -32,7 +32,7 @@ fn engine(root: &Path) -> Result<PathBuf, Problem> {
     let bin = root.join("data/bin/llm");
     let stamp = root.join("data/bin/llm.sources");
     let mut files = prepared::mojo_files(&root.join("engine"));
-    files.push(root.join("kernels/state.mojo")); // the engine reads what this describes
+    files.push(root.join("kernels/experts/state.mojo")); // the engine reads what this describes
     let number = prepared::number_of_files(root, &files)?;
     if bin.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number) {
         return Ok(bin);

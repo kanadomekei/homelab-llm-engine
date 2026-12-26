@@ -105,5 +105,5 @@ struct ProductLinear:
         if rows == 1:
             send[False]()
         else:
-            _round[False, SILU](whole_p, x_t.unsafe_ptr().as_imm(), whole_p.as_imm().unsafe_bitcast[Int32](), rows, k, _rounded(k), 0, ctx)
+            _round[False, SILU](whole_p, x_t.unsafe_ptr().as_imm(), whole_p.as_imm().unsafe_bitcast[Int32](), rows, k, _rounded(k), False, ctx)
             send[True]()

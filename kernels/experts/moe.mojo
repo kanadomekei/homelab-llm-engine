@@ -23,7 +23,7 @@ from ..products.numbers import SILU, _rounded
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
 from ..products.weights import FormOf, Weights, _packed
 from .lookup import COPY_BLOCK, COPY_GRID, _resolve
-from ..state import *
+from .state import *
 
 comptime MOE_COPY_BLOCKS = COPY_GRID * COPY_BLOCK // MOE_THREADS  # as many reading threads as in lookup.mojo
 comptime FEW = 8  # up to so many experts in use, each block works for one alone: that is faster for a single token
@@ -230,6 +230,7 @@ struct ExpertCacheMoe:
         if Int(starts_t.dim[0]()) != num_experts + 1:
             raise Error("expert_cache: starts must be [experts + 1]")
         var state_row = state_t.unsafe_ptr().unsafe_offset(Int(layer) * STATE_WIDTH)
+        var new = state_row.unsafe_offset(MISSES).as_imm()  # how many experts a pass brings
         var order_t = order.to_tile_tensor[.uint32]()
         var tokens = Int(x.to_tile_tensor[D]().dim[0]())
         var rows = Int(order_t.dim[0]())
@@ -246,8 +247,8 @@ struct ExpertCacheMoe:
             var up_blocks = turns * (2 * ffn // Columns[MANY])
             var down_blocks = turns * (dim // Columns[MANY])
             comptime for STAGE in range(3):
-                comptime if not Form.FLOATS and not MANY and STAGE > 0:  # what the step before made becomes the second matrix's input
-                    _round[True, ACT](whole_h_p, h_p.as_imm(), state_row.as_imm(), rows, ffn, _rounded(ffn), STAGE - 1, ctx)
+                comptime if not Form.FLOATS and not MANY and STAGE > 0:  # what the step before made becomes the second matrix's input; without new experts the last step made nothing
+                    _round[True, ACT](whole_h_p, h_p.as_imm(), new, rows, ffn, _rounded(ffn), STAGE == 2, ctx)
                 var host = imm_ptr[.uint8](host_a)
                 comptime if STAGE == 1:
                     host = imm_ptr[.uint8](host_b)
@@ -278,7 +279,7 @@ struct ExpertCacheMoe:
                 )
 
         if most > FEW or not Form.FLOATS:
-            _round[False, SILU](whole_x_p, x.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), tokens, dim, _rounded(dim), 0, ctx)
+            _round[False, SILU](whole_x_p, x.to_tile_tensor[D]().unsafe_ptr().as_imm(), new, tokens, dim, _rounded(dim), False, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
             _resolve(starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, num_experts, num_slots, ctx, turn)
             if most <= FEW:

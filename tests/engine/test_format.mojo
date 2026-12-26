@@ -8,7 +8,7 @@ from front.arguments import KNOWN
 from front.service import KINDS, ending, failure, message
 from kernels.attention import delta
 from kernels.products import numbers, weights
-from kernels.state import STATE_WIDTH
+from kernels.experts.state import STATE_WIDTH
 from memory import layers
 from runtime.experts import Counters
 from runtime.model import VERSION, hash_of

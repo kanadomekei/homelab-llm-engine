@@ -25,8 +25,8 @@ from max.engine import InferenceSession
 
 from models import model_class
 from models.shared.agreed import AGREED
-from models.shared.borrowed import CHUNK
 from models.shared.gguf import GGUF, TYPES
+from models.shared.model import CHUNK
 from models.shared.modules import expert_shapes
 from models.shared.sources import model_sources, number_of, text_sources, tools
 from models.shared.tokens import save_chat, save_tokens

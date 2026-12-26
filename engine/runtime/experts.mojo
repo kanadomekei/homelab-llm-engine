@@ -4,7 +4,7 @@ from max.algorithm import sync_parallelize
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 
 from base.system import File, Room
-from kernels.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
+from kernels.experts.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
 from memory.layers import Here, There
 from runtime.max_c import I32, Lent, U8
 from runtime.model import Model

@@ -21,9 +21,9 @@ from max.dtype import DType
 
 from models import model_class
 from models.shared.agreed import AGREED
-from models.shared.borrowed import CHUNK, Whole
 from models.shared.gguf import TYPES, UNPACK
 from models.shared.layers import F32
+from models.shared.model import CHUNK, Whole
 from models.shared.modules import expert_shapes
 
 ROOT = Path(__file__).resolve().parents[2]

@@ -5,9 +5,9 @@ A new form in kernels/products/weights.mojo needs its line in `plain`, written f
 
 from kernels.attention.tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
 from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
-from kernels.mixer import MIXER_THREADS, _up_mix_kernel
 from kernels.pointers import as_imm, as_mut
 from kernels.products.many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
+from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
 from kernels.products.numbers import SILU, _rounded, _swiglu
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
 from kernels.products.weights import FormOf, MXFP4, Q4_0, Q4_K, Weights, Whole8
@@ -176,7 +176,7 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
     var gb = on_gpu(ctx, bias)
     var go = on_gpu(ctx, order)
     var gwhole = ctx.enqueue_create_buffer[DType.uint8](TOKENS * _rounded(k))
-    _round[False, SILU](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, k, _rounded(k), 0, ctx)
+    _round[False, SILU](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, k, _rounded(k), False, ctx)
     var whole = back(ctx, gwhole)
 
     # What should come out: from the rounded input, and for one token's floats from the input itself

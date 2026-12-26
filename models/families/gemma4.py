@@ -1,97 +1,66 @@
 """Gemma 4 26B-A4B from a Q4_0 GGUF file.
 
-How the model is put together comes from MAX's library (Apache 2.0, max.pipelines.architectures.gemma4_modulev3): the layers, norms
-and router. Ours are the experts, the attention with its memory, and every large matrix, which all stay in 4 bits.
+How a layer is put together follows MAX's library (Apache 2.0, max.pipelines.architectures.gemma4_modulev3). Beside the experts every layer
+has an MLP that all tokens go through, and two of its norms are for the results of the two. Every large matrix stays in 4 bits.
 """
-
-from types import SimpleNamespace
 
 from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
-from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.kv_cache.cache_params import MHAKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
-from max.pipelines.architectures.gemma4_modulev3.layers.attention import Gemma4Attention
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import ProportionalScalingParams
-from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMesh
+from max.nn import Module
+from max.nn.norm import rms_norm
+from max.tensor import Tensor
 
-from models.shared.borrowed import BUILT_FOR, Borrowed, Whole
 from models.shared.gguf import Weights, stacked
-from models.shared.layers import BF, F32, GELU, GPU, attend, rope_frequencies, turn
+from models.shared.layers import BF, F32, GELU, attend, rope_frequencies, turn
 from models.shared.memories import ALL, WINDOW, Memory
-from models.shared.modules import CachedExperts, Dense4, Linear4, Rows
+from models.shared.model import Model, Sizes, Stack
+from models.shared.modules import CachedExperts, Dense4, Linear4, norm
 
-# The values from layer to layer; bfloat16 is a little too coarse on long texts (docs/log/max-model.md)
-BETWEEN = F32
-
-# A layer's small weights: MAX's name -> the file's
+# A layer's small weights: our name -> the file's
 SMALL = {
-    "input_layernorm.weight": "attn_norm.weight",
-    "post_attention_layernorm.weight": "post_attention_norm.weight",
-    "pre_feedforward_layernorm.weight": "ffn_norm.weight",
-    "post_feedforward_layernorm_1.weight": "post_ffw_norm_1.weight",
-    "moe_block.pre_expert_norm.weight": "pre_ffw_norm_2.weight",
-    "post_feedforward_layernorm_2.weight": "post_ffw_norm_2.weight",
-    "post_feedforward_layernorm.weight": "post_ffw_norm.weight",
-    "moe_block.gate.scale": "ffn_gate_inp.scale",
-    "moe_block.gate.gate_score.weight": "ffn_gate_inp.weight",
-    "moe_block.gate.per_expert_scale": "ffn_down_exps.scale",
-    "layer_scalar": "layer_output_scale.weight",
-}
-# A layer's 4-bit matrices: MAX's name, with our parts in -> ours in `layer_matrices`
-LARGE = {
-    "self_attn.qkv.weight": "qkv",
-    "self_attn.o_proj.weight": "o",
-    "mlp.gate_up": "gate_up",
-    "mlp.down": "down",
+    "attention_norm.weight": "attn_norm.weight",
+    "attended_norm.weight": "post_attention_norm.weight",
+    "dense_norm.weight": "ffn_norm.weight",
+    "from_dense_norm.weight": "post_ffw_norm_1.weight",
+    "experts_norm.weight": "pre_ffw_norm_2.weight",
+    "from_experts_norm.weight": "post_ffw_norm_2.weight",
+    "both_norm.weight": "post_ffw_norm.weight",
+    "experts.router.scale": "ffn_gate_inp.scale",
+    "experts.router.weight": "ffn_gate_inp.weight",
+    "experts.router.much": "ffn_down_exps.scale",
+    "size": "layer_output_scale.weight",
 }
 
 
-class Config:
-    def __init__(self, f):
-        m = lambda k: f.meta["gemma4." + k]
-        assert f.meta["general.architecture"] == "gemma4"
+class Config(Sizes):
+    kind = "gemma4"
+
+    def __init__(self, f, layers=None):
+        super().__init__(f, layers)
+        m = self.m
         assert m("attention.shared_kv_layers") == 0 and m("embedding_length_per_layer_input") == 0
-        self.layers = m("block_count")
-        self.dim = m("embedding_length")
-        self.dense = m("feed_forward_length")
-        self.experts = m("expert_count")
-        self.k = m("expert_used_count")
-        self.ffn = m("expert_feed_forward_length")
-        self.vocab = len(f.meta["tokenizer.ggml.tokens"])
-        self.eps = m("attention.layer_norm_rms_epsilon")
+        self.wide = m("feed_forward_length")
         self.cap = m("final_logit_softcapping")
         # Two kinds of layers. A `near` one sees only the last `window` tokens.
         self.near = m("attention.sliding_window_pattern")
         self.window = m("attention.sliding_window")
-        self.heads = m("attention.head_count")
         self.kv_heads = m("attention.head_count_kv")
         near, far = m("attention.key_length_swa"), m("attention.key_length")
         self.head_dim = [near if s else far for s in self.near]
         kinds = [WINDOW if s else ALL for s in self.near]
-        self.memories = [Memory(*about) for about in zip(kinds, self.kv_heads, self.head_dim)]
-        self.theta = {True: m("rope.freq_base_swa"), False: m("rope.freq_base")}
+        self.memories = [Memory(*about) for about in zip(kinds, self.kv_heads, self.head_dim)][: self.layers]
         self.freq = {
-            True: rope_frequencies(self.theta[True], near),
-            False: rope_frequencies(self.theta[False], far) / f.floats("rope_freqs.weight"),
+            True: rope_frequencies(m("rope.freq_base_swa"), near),
+            False: rope_frequencies(m("rope.freq_base"), far) / f.floats("rope_freqs.weight"),
         }  # far: only the first quarter turns
 
 
-def layer_matrices(c, l):
-    """The files' names of a layer's 4-bit matrices; those of one entry go one above the other."""
-    names = {
-        "qkv": [f"attn_{m}" for m in ("qkv" if c.near[l] else "qk")],
-        "o": ["attn_output"],
-        "gate_up": ["ffn_gate", "ffn_up"],
-        "down": ["ffn_down"],
-    }
-    return {k: [f"blk.{l}.{n}.weight" for n in v] for k, v in names.items()}
+# What our parts do between their matrices
 
 
-def attention_core(qkv, norms, kv, start, c, l):
-    """What the attention does between its two products. In the layers that see everything, the values are the keys before their norm."""
+@F.functional
+def attention(qkv: TensorValue, norms: TensorValue, kv: BufferValue, start: TensorValue, l, c):
+    """In the layers that see everything, the values are the keys before their norm."""
     near = c.near[l]
     window = c.window if near else 0
     q = turn(qkv, kv, start, c.heads, c.freq[near], window, norms=norms)
@@ -99,118 +68,93 @@ def attention_core(qkv, norms, kv, start, c, l):
     return ops.reshape(out, [qkv.shape[0], c.heads * c.head_dim[l]])
 
 
-@F.functional
-def attention(qkv: TensorValue, norms: TensorValue, kv: BufferValue, start: TensorValue, l, c):
-    return attention_core(qkv, norms, kv, start, c, l)
+# The parts
 
 
-class OwnAttention(Gemma4Attention):
-    """Takes over a finished Gemma4Attention and puts our parts in place of all of its own."""
-
-    def replace(self, l, c):
+class Attention(Module):
+    def __init__(self, l, c):
+        super().__init__()
         self.l, self.c = l, c
-        q, kv = self.q_weight_dim, self.kv_weight_dim
+        q, kv = c.heads * c.head_dim[l], c.kv_heads[l] * c.head_dim[l]
         self.qkv = Linear4(q + (2 if c.near[l] else 1) * kv, c.dim, BF)
-        self.o_proj = Linear4(c.dim, q, BETWEEN)
         self.norms = Tensor.zeros([2 * c.head_dim[l] + 1], dtype=F32)
-        del self.q_proj, self.k_proj, self.q_norm, self.k_norm
-        if self._has_v_proj:
-            del self.v_proj
+        self.out = Linear4(c.dim, q, F32)
 
-    def forward(self, x, conversation, *, input_row_offsets):
+    def forward(self, x, conversation):
         kv = conversation.layers[self.l]
-        return self.o_proj(attention(self.qkv(x), self.norms, kv, conversation.start, self.l, self.c))
+        return self.out(attention(self.qkv(x), self.norms, kv, conversation.start, self.l, self.c))
 
 
-def max_config(c):
-    """The sizes from the file under the names MAX's model reads."""
-    near, far = c.near.index(True), c.near.index(False)
-    kind = {True: "sliding_attention", False: "full_attention"}
-    # MAX wants its own memory of the conversation described too, which OwnAttention does not use
-    memory = {
-        kind[c.near[l]]: MHAKVCacheParams(
-            dtype=BF,
-            head_dim=c.head_dim[l],
-            num_layers=1,
-            devices=[GPU],
-            n_kv_heads=c.kv_heads[l],
-            page_size=128,
-        )
-        for l in (near, far)
-    }
-    text = SimpleNamespace(
-        quant_config=None,
-        hidden_size=c.dim,
-        num_attention_heads=c.heads,
-        sliding_window_rope_theta=c.theta[True],
-        global_rope_theta=c.theta[False],
-        max_position_embeddings=BUILT_FOR,
-        head_dim=c.head_dim[near],
-        global_head_dim=c.head_dim[far],
-        global_rope_scaling=ProportionalScalingParams(0.25),
-        vocab_size=c.vocab,
-        rms_norm_eps=c.eps,
-        final_logit_softcapping=c.cap,
-        num_hidden_layers=c.layers,
-        layer_types=[kind[s] for s in c.near[: c.layers]],
-        enable_moe_block=True,
-        num_experts=c.experts,
-        top_k_experts=c.k,
-        moe_intermediate_size=c.ffn,
-        hidden_activation="gelu_tanh",
-        intermediate_size=c.dense,
-        num_key_value_heads=c.kv_heads[near],
-        num_global_key_value_heads=c.kv_heads[far],
-        attention_k_eq_v=True,
-        sliding_window=c.window,
-        return_logits=ReturnLogits.VARIABLE,
-        return_hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
-    )
-    return SimpleNamespace(
-        text_config=text,
-        dtype=BF,
-        unquantized_dtype=BF,
-        tie_word_embeddings=False,
-        kv_params=MultiKVCacheParams.from_params(memory),
-    )
+class Router(Module):
+    """The `k` likeliest experts, with shares that add up to 1, each times what its expert always counts."""
+
+    def __init__(self, c):
+        super().__init__()
+        self.k, self.dim, self.eps = c.k, c.dim, c.eps
+        self.scale = Tensor.zeros([c.dim], dtype=F32)
+        self.weight = Tensor.zeros([c.experts, c.dim], dtype=F32)
+        self.much = Tensor.zeros([c.experts], dtype=F32)
+
+    def forward(self, x):
+        x = rms_norm(x, Tensor.ones([self.dim]), self.eps) * self.scale * self.dim**-0.5
+        share, index = F.top_k(F.softmax(x @ self.weight.transpose(0, 1)), self.k)
+        return index, share / F.sum(share, axis=-1) * F.gather(self.much, index, axis=0)
 
 
-def run(model, rows, conversation, offsets, return_n_logits):
-    out = model(rows, conversation, conversation, return_n_logits, offsets, None, None)
-    return out[1]
+class Layer(Module):
+    def __init__(self, l, c):
+        super().__init__()
+        self.attention_norm, self.attended_norm = norm(c), norm(c)
+        self.attention = Attention(l, c)
+        self.dense_norm, self.from_dense_norm = norm(c), norm(c)
+        self.dense = Dense4(c.dim, c.wide, GELU)
+        self.experts_norm, self.from_experts_norm = norm(c), norm(c)
+        self.experts = CachedExperts(Router(c), l, c, GELU)
+        self.both_norm = norm(c)
+        self.size = Tensor.zeros([1], dtype=F32)
+
+    def forward(self, x, conversation):
+        x = x + self.attended_norm(self.attention(self.attention_norm(x), conversation))
+        dense = self.dense(self.dense_norm(x))
+        experts = self.experts(self.experts_norm(x), conversation, asks=x)
+        both = self.from_dense_norm(dense) + self.from_experts_norm(experts)
+        return (x + self.both_norm(both)) * self.size
 
 
-def model(c, dev):
-    """MAX's model with our parts put in."""
-    mesh, places = DeviceMesh((dev,), (1,), ("tp",)), {}
-    with F.lazy(), default_dtype(BETWEEN), default_device(mesh):
-        m = Gemma4TextModel(max_config(c), mesh)
-        m.embed_tokens, m.lm_head = Rows(), Linear4(c.vocab, c.dim, F32)
-        for l, layer in enumerate(m.layers):
-            layer.self_attn.__class__ = OwnAttention
-            layer.self_attn.replace(l, c)
-            layer.mlp = Dense4(c.dim, c.dense, BETWEEN, GELU)
-            layer.moe_block = CachedExperts(layer.moe_block, l, c, places, BETWEEN, GELU)
-        return Whole(m, places, run, c)
+class Capped(Stack):
+    """A stack whose logits stay within `cap`."""
+
+    def __init__(self, c, layers):
+        super().__init__(c, layers, norm(c), Linear4)
+        self.cap = c.cap
+
+    def forward(self, x, conversation, wanted):
+        return F.tanh(super().forward(x, conversation, wanted) / self.cap) * self.cap
 
 
-class Gemma4(Borrowed):
+class Gemma4(Model):
     Config = Config
     working = 240_000
 
-    def build(self):
-        self.words_scale = self.c.dim**0.5
-        return model(self.c, self.dev)
+    def stack(self):
+        c = self.c
+        self.words_scale = c.dim**0.5
+        return Capped(c, [Layer(l, c) for l in range(c.layers)])
 
     def weights(self):
-        f, out = self.file, Weights(self.file)
-        out["model.norm.weight"] = f.floats("output_norm.weight")
-        out["model.lm_head.weight"] = stacked(f, "token_embd.weight")["weight"]
-        for l in range(self.c.layers):
-            name, blk, matrices = f"model.layers.{l}.", f"blk.{l}.", layer_matrices(self.c, l)
+        f, c, out = self.file, self.c, Weights(self.file)
+        out["model.last.weight"] = f.floats("output_norm.weight")
+        out.as_it_is("model.head", "token_embd.weight")
+        for l in range(c.layers):
+            name, blk = f"model.layers.{l}.", f"blk.{l}."
             out.floats(name, blk, SMALL)
-            out |= {name + k: stacked(f, *matrices[n])["weight"] for k, n in LARGE.items()}
-            out.norms(name + "self_attn.norms", *(f"{blk}attn_{m}_norm.weight" for m in "qk"), eps=self.c.eps)
+            out.as_it_is(
+                name + "attention.qkv", *(f"{blk}attn_{m}.weight" for m in ("qkv" if c.near[l] else "qk"))
+            )
+            out.as_it_is(name + "attention.out", blk + "attn_output.weight")
+            out.norms(name + "attention.norms", *(f"{blk}attn_{m}_norm.weight" for m in "qk"), eps=c.eps)
+            for ours, files in ("gate_up", ("ffn_gate", "ffn_up")), ("down", ("ffn_down",)):
+                out[f"{name}dense.{ours}"] = stacked(f, *(f"{blk}{n}.weight" for n in files))["weight"]
         return out
 
     def expert_files(self, l):

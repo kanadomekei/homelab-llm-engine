@@ -16,7 +16,6 @@ from max.gpu.sync import barrier
 from std.memory import bitcast
 from std.utils import StaticTuple
 
-from ..state import MISSES
 from ..pointers import as_imm, as_mut
 from .arch import dp4a_s8
 from .numbers import SILU, _rounded, _swiglu, _write_rounded
@@ -116,17 +115,17 @@ def _round_kernel[
 ](
     dst: MutPointer[UInt8, MutUntrackedOrigin],
     src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    state: ImmPointer[Int32, ImmUntrackedOrigin],
+    wanted: ImmPointer[Int32, ImmUntrackedOrigin],
     rows: Int32,
     k_arg: Int32,
     stride: Int32,
-    again: Int32,
+    asks: Int32,
 ):
     """Rounds the rows of `src` to 8-bit whole numbers for `_gemv_whole`. With SWIGLU it first computes the second matrix's input.
 
-    Each thread takes 32 values. `again`: the call after the new experts, with nothing to do if there were none.
+    Each thread takes 32 values. If `asks` is 1, there is nothing to do when the number at `wanted` is 0. Otherwise it is not read.
     """
-    if again == 1 and state[unsafe_offset=MISSES] == 0:
+    if asks == 1 and wanted[unsafe_offset=0] == 0:
         return
     var k = Int(k_arg)
     var i = Int(block_idx.x) * MOE_THREADS + Int(thread_idx.x)
@@ -219,16 +218,16 @@ def _round[
 ](
     dst: MutPointer[UInt8, _],
     src: ImmPointer[Scalar[dtype], _],
-    state_row: ImmPointer[Int32, _],
+    wanted: ImmPointer[Int32, _],
     rows: Int,
     k: Int,
     stride: Int,
-    again: Int,
+    asks: Bool,
     ctx: DeviceContext,
 ) raises:
     ctx.enqueue_function[_round_kernel[dtype, SWIGLU, ACT]](
         as_mut(dst),
         as_imm(src),
-        as_imm(state_row),
-        Int32(rows), Int32(k), Int32(stride), Int32(again),
+        as_imm(wanted),
+        Int32(rows), Int32(k), Int32(stride), Int32(Int(asks)),
         grid_dim=(rows * (k // 32) + MOE_THREADS - 1) // MOE_THREADS, block_dim=MOE_THREADS)

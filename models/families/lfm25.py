@@ -5,8 +5,6 @@ as Hugging Face's transformers does it (Apache 2.0, models/lfm2_moe). Three of f
 the two before it. That needs no operation of our own.
 """
 
-from types import SimpleNamespace
-
 from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
@@ -15,36 +13,29 @@ from max.tensor import Tensor
 from models.shared.gguf import Weights, pack, pack_k
 from models.shared.layers import BF, F32, Q4_0, Q4_K, SILU, mix_with_last, rope_frequencies
 from models.shared.memories import ALL, FIXED, Memory
-from models.shared.modules import CachedExperts, Linear4, Linear8
-from models.shared.own import Attention, Own, Stack, norm
+from models.shared.model import Model, Sizes, Stack
+from models.shared.modules import Attention, CachedExperts, Linear4, Linear8, norm
 
 EXPERTS = {"q4_0": Q4_0, "q4_k": Q4_K}  # the forms that a file can have
 MATRICES = {"q4_0": Linear4, "q8_0": Linear8}
 
 
-class Config:
-    def __init__(self, f):
-        m = lambda k: f.meta["lfm2moe." + k]
-        assert f.meta["general.architecture"] == "lfm2moe"
-        self.layers = m("block_count")
-        self.dim = m("embedding_length")
-        self.experts = m("expert_count")
-        self.k = m("expert_used_count")
-        self.ffn = m("expert_feed_forward_length")
+class Config(Sizes):
+    kind = "lfm2moe"
+
+    def __init__(self, f, layers=None):
+        super().__init__(f, layers)
+        m = self.m
         self.without = m(
             "leading_dense_block_count"
         )  # the first layers have one large MLP instead of experts
         self.wide = m("feed_forward_length")
-        self.vocab = len(f.meta["tokenizer.ggml.tokens"])
-        self.eps = m("attention.layer_norm_rms_epsilon")
-        self.heads = m("attention.head_count")
         heads = m("attention.head_count_kv")
         self.kv_heads = [h or max(heads) for h in heads]
         self.head_dim = [self.dim // self.heads] * self.layers
         self.freq = rope_frequencies(m("rope.freq_base"), self.head_dim[0])
         self.past = m("shortconv.l_cache") - 1  # tokens before its own that a mixing layer sees
         self.fixed = [h == 0 for h in heads]  # these mix; they remember only the last tokens' numbers
-        self.window = 0  # no layer has one
         mixing = Memory(FIXED, size=self.past * self.dim)
         self.memories = [
             mixing if fixed else Memory(ALL, heads, d)
@@ -112,27 +103,27 @@ class Dense(Module):
         self.gate_up = c.matrix(2 * c.wide, c.dim, BF)  # wide: in float32 it would take the most room of all
         self.down = c.matrix(c.dim, c.wide, F32)
 
-    def forward(self, x):
+    def forward(self, x, conversation):
         gate, up = F.split(self.gate_up(x), [self.width, self.width], axis=-1)
         return self.down(F.silu(gate) * up)
 
 
 class Layer(Module):
-    def __init__(self, l, c, places):
+    def __init__(self, l, c):
         super().__init__()
         self.first_norm, self.second_norm = norm(c), norm(c)
         self.first = Mixing(l, c) if c.fixed[l] else Attention(l, c, matrix=c.matrix)
         if l < c.without:
             self.second = Dense(c)
         else:
-            self.second = CachedExperts(SimpleNamespace(gate=Router(c)), l, c, places, F32, SILU, form=c.form)
+            self.second = CachedExperts(Router(c), l, c, SILU, c.form)
 
     def forward(self, x, conversation):
         x = x + self.first(self.first_norm(x), conversation)
-        return x + self.second(self.second_norm(x))
+        return x + self.second(self.second_norm(x), conversation)
 
 
-class Lfm25(Own):
+class Lfm25(Model):
     Config = Config
     working = 435_000
 
@@ -140,9 +131,9 @@ class Lfm25(Own):
         super().open(path, layers)
         self.pack = pack_k if self.c.form == Q4_K else pack
 
-    def stack(self, places, mesh):
+    def stack(self):
         c = self.c
-        return Stack(c, [Layer(l, c, places) for l in range(c.layers)], norm(c), mesh)
+        return Stack(c, [Layer(l, c) for l in range(c.layers)], norm(c))
 
     def weights(self):
         f, c, out = self.file, self.c, Weights(self.file)
@@ -164,6 +155,6 @@ class Lfm25(Own):
                 out.as_it_is(name + "second.gate_up", blk + "ffn_gate.weight", blk + "ffn_up.weight")
                 out.as_it_is(name + "second.down", blk + "ffn_down.weight")
             else:
-                out[name + "second.gate.weight"] = f.floats(blk + "ffn_gate_inp.weight")
-                out[name + "second.gate.bias"] = f.floats(blk + "exp_probs_b.bias")
+                out[name + "second.router.weight"] = f.floats(blk + "ffn_gate_inp.weight")
+                out[name + "second.router.bias"] = f.floats(blk + "exp_probs_b.bias")
         return out
