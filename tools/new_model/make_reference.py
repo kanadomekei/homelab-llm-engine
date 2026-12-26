@@ -1,7 +1,7 @@
 """Records llama.cpp's answers, with the 20 likeliest tokens at every step, for test_answers.mojo and test_reuse.mojo.
 
 Usage: pixi run reference MODEL [again]        writes data/cases/MODEL/answers.json (tools/new_model/prompts.json, 128 tokens each) and answers_long.json
-(five prompts of 800 to 3,000 tokens, cut from old versions of this repository's own files, 64 tokens each).
+(five prompts of 800 to 3,000 tokens, cut from old versions of this repository's own files in tools/texts/, 64 tokens each).
 
 It runs llama.cpp in a container for a few minutes, with about 7 GB of VRAM (Gemma 4). The K/V cache is not rounded.
 It also notes how far llama.cpp is from itself when it reads everything up to a step in one go: some models (Qwen4) change their answers
@@ -11,7 +11,6 @@ LLAMA_CONTAINER: the command to use instead of docker.
 """
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -24,9 +23,8 @@ LIKELY = -7.0  # as in test_answers.mojo
 ARGS = "-ngl all -cmoe --moe-cache-mib 3713 -lm none -b 2048 -ub 2048 --ctx-size 4096 --parallel 1 --jinja --no-webui"
 
 
-def old_version(name, commit="7886649"):
-    command = ["git", "-C", str(ROOT), "show", f"{commit}:{name}"]
-    return subprocess.run(command, capture_output=True, text=True, check=True).stdout
+def old_version(name):
+    return (ROOT / "tools/texts" / name).read_text()
 
 
 def as_chat(server, question):
@@ -37,7 +35,7 @@ def as_chat(server, question):
 
 
 def long_prompts(server):
-    notes, code = old_version("NOTES.md"), old_version("stage1/kernels/expert_cache.mojo")
+    notes, code = old_version("notes.txt"), old_version("code.txt")
     ja, en = "次の文書の大事な点を3つにまとめてください。\n\n", "Explain what this code does.\n\n"
     texts = (
         ("ja_900", ja, notes, 900),

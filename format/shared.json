@@ -1,0 +1,12 @@
+{
+  "prepared": 6,
+  "engine_settings": ["data", "length", "vram", "keep", "disk", "spec"],
+  "styles": ["gemma", "gpt-oss", "qwen", "lfm"],
+  "memories": ["all", "window", "fixed"],
+  "activations": ["silu", "gelu", "clamped"],
+  "weights": ["q4_0", "mxfp4", "q4_k"],
+  "delta": {"heads": 32, "keys": 16, "head": 128},
+  "cache_state": 1544,
+  "numbers_of": {"": "cbf29ce484222325", "abc": "e71fa2190541574b"},
+  "code": {"text": "# a note\nx = 1  # one\n\n    # another\ny = 2\n", "matters": "x = 1  # one\ny = 2\n"}
+}

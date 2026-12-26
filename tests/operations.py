@@ -1,0 +1,445 @@
+"""Whether our GPU operations give the right numbers in a MAX graph: each against a plain calculation with NumPy.
+
+Usage: pixi run test-operations [NAME...]        attention choose delta experts dense
+
+The products alone are checked by tests/engine/test_kernels.mojo. The plain calculations are written from what the operations promise,
+not from how they work, and in float64. They see a conversation as the engine reads it: in pieces, the last ones of a single token.
+"""
+
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from types import SimpleNamespace
+
+import numpy as np
+from max.driver import CPU, Accelerator, Buffer, Usage
+from max.dtype import DType
+from max.engine import InferenceSession
+from max.graph import BufferType, DeviceRef, Graph, TensorType
+
+from models.shared.agreed import AGREED
+from models.shared.layers import (
+    BF,
+    CLAMPED,
+    DELTA_HEAD,
+    DELTA_HEADS,
+    DELTA_IN,
+    DELTA_KEYS,
+    DELTA_MEMORY,
+    DELTA_MIXED,
+    F32,
+    GELU,
+    GPU,
+    KERNELS,
+    MXFP4,
+    Q4_0,
+    Q4_K,
+    SILU,
+    U8,
+    U16,
+    attend,
+    choose,
+    delta,
+    dense_4,
+    moe_while_copying,
+    rope_frequencies,
+    turn,
+)
+
+FP8 = DType.float8_e4m3fn
+I64 = DType.int64
+chance = np.random.default_rng(1)
+gpu = Accelerator()
+session = InferenceSession(devices=[gpu])
+failed = 0
+
+
+def check(name, off, most):
+    """`off`: how far the result is from the plain one, as a part of its size."""
+    global failed
+    ok = off < most  # not for NaN
+    failed += not ok
+    print(f"  {'OK  ' if ok else 'FAIL'} {name}   {off:.5f}", flush=True)
+
+
+def away(ours, right):
+    return float(np.linalg.norm(ours - right) / np.linalg.norm(right))
+
+
+def compiled(inputs, build):
+    """The operations that `build` calls, as something to run."""
+    with Graph("operations", input_types=inputs, custom_extensions=KERNELS) as graph:
+        values = [v.buffer if isinstance(t, BufferType) else v.tensor for t, v in zip(inputs, graph.inputs)]
+        graph.output(*build(*values))
+    return session.load(graph)
+
+
+def put(a):
+    """An array on the GPU, its numbers in float32. NumPy has no bfloat16: the graphs round to that."""
+    a = np.ascontiguousarray(a)
+    return Buffer.from_numpy(a.astype(np.float32) if a.dtype == np.float64 else a).to(gpu)
+
+
+def empty(dtype, shape):
+    size = dtype.size_in_bytes
+    return Buffer.from_numpy(np.zeros([*shape[:-1], shape[-1] * size], np.uint8)).to(gpu).view(dtype, shape)
+
+
+def back(a):
+    return np.array(a.to(CPU()).to_numpy())
+
+
+def pieces(sizes):
+    start = 0
+    for n in sizes:
+        yield slice(start, start + n), put(np.array([start], np.int64))
+        start += n
+
+
+def rms(x, eps):
+    return x / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + eps)
+
+
+def turned(x, freq, places):
+    """RoPE: the pairs (i, i + half) of the last axis. The first axis is that of `places`."""
+    a, b = np.split(x, 2, axis=-1)
+    angle = (places[:, None] * freq).reshape(len(places), *[1] * (x.ndim - 2), -1)
+    return np.concatenate([a * np.cos(angle) - b * np.sin(angle), b * np.cos(angle) + a * np.sin(angle)], -1)
+
+
+# Attention
+
+
+def attention(name, d, heads, kv_heads, *, window=0, kv=BF, scaled=True, sinks=False, biased=False, values=True, norm_values=True, sizes=(200, 40, 1, 1, 1), chosen=False, most=0.01):  # fmt: skip
+    """`attention.turn` and `attention.step...` one after the other, as in a layer. `values` False: they are the keys before their norm."""
+    total, share = sum(sizes), heads // kv_heads
+    held = window + max(sizes) if window else total + 7
+    columns = (heads + (2 if values else 1) * kv_heads) * d
+    freq, size, eps = rope_frequencies(10000.0, d), 1.1 if biased else 1, 1e-6
+    qkv = chance.normal(size=(total, columns))
+    bias = chance.normal(size=columns) / 2 if biased else None
+    weights = 1 + chance.normal(size=(2, d)) / 4
+    floor = chance.normal(size=heads) if sinks else None
+    words = (held + 63) // 64
+    seen = chance.integers(0, 65536, (total, words), np.uint16) | 1
+
+    extra = bias if biased else np.append(weights, eps)
+    given = [
+        TensorType(F32, ["tokens", columns], GPU),
+        BufferType(kv, [2, held, kv_heads, d], GPU),
+        TensorType(I64, [1], GPU),
+        TensorType(F32, [len(extra)], GPU),
+        TensorType(F32, [heads], GPU),
+        TensorType(U16, ["tokens", words], GPU),
+    ]
+
+    def build(qkv, kv, start, extra, sinks_in, seen):
+        how = {"bias": extra} if biased else {"norms": extra, "norm_values": norm_values}
+        q = turn(qkv.cast(BF), kv, start, heads, freq, window, size, **how)
+        more = {"seen": seen} if chosen else {"sinks": sinks_in} if sinks else {}
+        return [attend(q, kv, start, window, scaled, **more).cast(F32)]
+
+    model, memory = compiled(given, build), empty(kv, [2, held, kv_heads, d])
+    rest = put(extra), put((floor if sinks else np.zeros(heads)))
+    ours = []
+    for part, start in pieces(sizes):
+        ours.append(back(model.execute(put(qkv[part]), memory, start, *rest, put(seen[part]))[0]))
+
+    x = (qkv + (bias if biased else 0)).reshape(total, -1, d)
+    q, k = x[:, :heads], x[:, heads : heads + kv_heads]
+    v = x[:, heads + kv_heads :] if values else k
+    if not biased:
+        q, k = rms(q, eps) * weights[0], rms(k, eps) * weights[1]
+        v = rms(v, eps) if norm_values else v
+    places = np.arange(total)
+    q, k = (size * turned(a, freq, places) for a in (q, k))
+    k, v = np.repeat(k, share, 1), np.repeat(v, share, 1)
+    score = np.einsum("thd,phd->htp", q, k) / (np.sqrt(d) if scaled else 1)
+    hidden = places[None] > places[:, None]
+    if window:
+        hidden |= places[None] <= places[:, None] - window
+    if chosen:
+        hidden |= (seen[:, places // 64] >> (places % 64 // 4)) & 1 == 0
+    score = np.where(hidden, -np.inf, score)
+    if sinks:
+        score = np.concatenate([score, np.broadcast_to(floor[:, None, None], (heads, total, 1))], -1)
+    share_of = np.exp(score - score.max(-1, keepdims=True))
+    share_of /= share_of.sum(-1, keepdims=True)
+    right = np.einsum("htp,phd->thd", share_of[..., :total], v)
+    for (part, _), y in zip(pieces(sizes), ours):
+        check(f"{name}, {len(y)} at once", away(y, right[part]), most)
+
+
+def check_attention():
+    circle = {"window": 64, "sizes": (150, 30, 1, 70, 1, 1)}
+    attention("as in Gemma's near layers", 256, 8, 4, scaled=False, most=0.03, **circle)
+    attention("as in Gemma's far layers", 512, 8, 2, scaled=False, values=False, most=0.03)
+    attention("as in gpt-oss' near layers", 64, 16, 2, sinks=True, biased=True, **circle)
+    attention("as in gpt-oss' far layers", 64, 16, 2, sinks=True, biased=True)
+    attention("as in Qwen and LFM", 256, 4, 2, norm_values=False)
+    attention("over chosen positions", 256, 4, 2, norm_values=False, chosen=True)
+    attention("a memory in 8 bits", 64, 16, 2, kv=FP8, most=0.08)
+    attention("a memory in 8 bits, in a circle", 256, 8, 4, kv=FP8, most=0.08, **circle)
+
+
+def check_choose():
+    """The best blocks. Which of two almost equal ones it takes may depend on rounding, so what counts is what the chosen ones are worth."""
+    d, asks, turning, budget, sizes = 128, 4, 64, 20, (300, 61, 1, 1, 1)
+    total, held, eps = sum(sizes), 400, 1e-6
+    x = chance.normal(size=(total, (asks + 1) * d))
+    weights, freq = 1 + chance.normal(size=(2, d)) / 4, rope_frequencies(10000.0, turning)
+    words = (held + 63) // 64
+    given = [
+        TensorType(F32, ["tokens", (asks + 1) * d], GPU),
+        BufferType(BF, [2, held, 1, d], GPU),
+        TensorType(F32, [2 * d + 1], GPU),
+        TensorType(I64, [1], GPU),
+    ]
+    model = compiled(
+        given, lambda x, memory, extra, start: [choose(x.cast(BF), memory, extra, freq, start, budget)]
+    )
+    memory, extra = empty(BF, [2, held, 1, d]), put(np.append(weights, eps))
+    ours = np.concatenate([back(model.execute(put(x[p]), memory, extra, at)[0]) for p, at in pieces(sizes)])
+    assert ours.shape == (total, words)
+
+    def first_turned(a, places):
+        return np.concatenate([turned(a[..., :turning], freq, places), a[..., turning:]], -1)
+
+    x = x.reshape(total, asks + 1, d)
+    q = first_turned(rms(x[:, :asks], eps) * weights[0], np.arange(total))
+    whole = total // 4
+    key = x[: 4 * whole, asks].reshape(whole, 4, d).mean(1)
+    key = first_turned(rms(key, eps) * weights[1], 4 * np.arange(whole))
+    worth = np.maximum(np.einsum("tad,bd->tab", q, key), 0).sum(1)
+    count, lost = 0, 0.0
+    for t in range(total):
+        there = (t + 1) // 4
+        seen = (ours[t, np.arange(held // 4) // 16] >> (np.arange(held // 4) % 16)) & 1 == 1
+        count += not seen[there : (t + 4) // 4].all()  # its own block, whole or not
+        if there <= budget:
+            count += not seen[:there].all()
+            continue
+        count += seen[:there].sum() != budget
+        best = np.sort(worth[t, :there])[::-1][:budget]
+        lost = max(lost, (best.sum() - worth[t, :there][seen[:there]].sum()) / best.sum())
+    check("as many blocks as it should, and always the last tokens", count, 1)
+    check("the best ones", lost, 0.002)
+
+
+# Linear attention
+
+
+def check_delta():
+    sizes, eps, heads, d = (90, 2, 1, 1, 17), 1e-6, DELTA_HEADS, DELTA_HEAD
+    total = sum(sizes)
+    x = chance.normal(size=(total, DELTA_IN))
+    mix = chance.normal(size=(4, DELTA_MIXED))
+    rate, bias = chance.uniform(0.01, 0.5, heads), chance.normal(size=heads)
+    weights = 1 + chance.normal(size=d) / 4
+    given = [
+        TensorType(F32, ["tokens", DELTA_IN], GPU),
+        BufferType(F32, [DELTA_MEMORY], GPU),
+        TensorType(F32, [4, DELTA_MIXED], GPU),
+        TensorType(F32, [2 * heads + d + 1], GPU),
+        TensorType(I64, [1], GPU),
+    ]
+    settings = put(mix), put(np.concatenate([rate, bias, weights, [eps]]))
+
+    def silu(a):
+        return a / (1 + np.exp(-a))
+
+    before = np.concatenate([np.zeros((3, DELTA_MIXED)), x[:, :DELTA_MIXED]])
+    mixed = silu(sum(before[i : i + total] * mix[i] for i in range(4))).reshape(total, -1, d)
+    q, k, v = np.split(mixed, [DELTA_KEYS, 2 * DELTA_KEYS], axis=1)
+    q, k = (
+        np.tile(a / np.sqrt((a * a).sum(-1, keepdims=True) + 1e-6), (1, heads // DELTA_KEYS, 1))
+        for a in (q, k)
+    )
+    q = q / np.sqrt(d)
+    gate = x[:, DELTA_MIXED : DELTA_MIXED + heads * d].reshape(total, heads, d)
+    beta, decay = np.split(x[:, DELTA_MIXED + heads * d :], 2, axis=1)
+    beta, decay = 1 / (1 + np.exp(-beta)), np.exp(-rate * np.log1p(np.exp(decay + bias)))
+    s, said = np.zeros((heads, d, d)), np.zeros((total, heads, d))
+    for t in range(total):
+        s *= decay[t, :, None, None]
+        new = beta[t, :, None] * (v[t] - np.einsum("hvk,hk->hv", s, k[t]))
+        s += new[:, :, None] * k[t][:, None, :]
+        said[t] = np.einsum("hvk,hk->hv", s, q[t])
+    for sigmoid in False, True:
+        right = rms(said, eps) * weights * (1 / (1 + np.exp(-gate)) if sigmoid else silu(gate))
+        model = compiled(
+            given, lambda x, *a, sigmoid=sigmoid: [delta(x.cast(BF), *a, sigmoid=sigmoid).cast(F32)]
+        )
+        # what an earlier conversation has left there must not matter at the beginning
+        memory = put(np.full(DELTA_MEMORY, 7, np.float32))
+        for part, start in pieces(sizes):
+            y = back(model.execute(put(x[part]), memory, *settings, start)[0])
+            name = f"with {'a sigmoid' if sigmoid else 'SiLU'}, {len(y)} at once"
+            check(name, away(y, right[part].reshape(len(y), -1)), 0.01)
+
+
+# Experts
+
+
+def activated(act, gate, up):
+    if act == SILU:
+        return gate / (1 + np.exp(-gate)) * up
+    if act == GELU:
+        return 0.5 * gate * (1 + np.tanh(np.sqrt(2 / np.pi) * (gate + 0.044715 * gate**3))) * up
+    gate = np.minimum(gate, 7)
+    return gate / (1 + np.exp(-1.702 * gate)) * (np.clip(up, -7, 7) + 1)
+
+
+def random_matrix(form, n, k):
+    """Random weights of n rows as (their bytes with the scales, the same as numbers), from what kernels/products/weights.mojo says."""
+    codes = chance.integers(0, 256, (n, k // 32, 16), np.uint8)
+    if form == MXFP4:
+        order = np.stack([codes & 15, codes >> 4], -1).reshape(n, k)
+        sizes = np.array([0, 1, 2, 3, 4, 6, 8, 12])
+        number = np.where(order < 8, 1, -1) * sizes[order & 7]
+    else:
+        number = np.concatenate([codes & 15, codes >> 4], -1).reshape(n, k).astype(np.int64)
+    if form != Q4_K:
+        scales = (chance.uniform(0.5, 1, (n, k // 32)) / 40).astype(np.float16)
+        number = (number - 8 if form == Q4_0 else number) * np.repeat(scales.astype(np.float64), 32, 1)
+        return codes.tobytes() + scales.tobytes(), number
+    # Q4_K: for every 256 weights two units, and for each of their 8 groups a scale and a "less" of 6 bits, packed as in GGUF
+    units = (chance.uniform(0.5, 1, (n, k // 256, 2)) / [700, 90]).astype(np.float16)
+    scale, less = chance.integers(20, 64, (2, n, k // 256, 8), np.uint8)
+    blocks = np.zeros((n, k // 256, 16), np.uint8)
+    blocks[..., :4] = np.frombuffer(units.tobytes(), np.uint8).reshape(n, k // 256, 4)
+    blocks[..., 4:8] = scale[..., :4] | (scale[..., 4:] >> 4) << 6
+    blocks[..., 8:12] = less[..., :4] | (less[..., 4:] >> 4) << 6
+    blocks[..., 12:] = scale[..., 4:] & 15 | (less[..., 4:] & 15) << 4
+    by = (scale * units[..., :1].astype(np.float64)).reshape(n, -1)
+    taken = (less * units[..., 1:].astype(np.float64)).reshape(n, -1)
+    return codes.tobytes() + blocks.tobytes(), number * np.repeat(by, 32, 1) - np.repeat(taken, 32, 1)
+
+
+class Slots:
+    """What the cache should do: keep every expert in use, and give up those that have not been used for longest."""
+
+    def __init__(self, slots):
+        self.owner, self.stamp = np.full(slots, -1), np.zeros(slots, int)
+        self.clock = self.needed = self.missed = 0
+
+    def use(self, experts, passes):
+        """`passes`: as the CPU does not know how many experts are in use, it sends as many as there could need."""
+        waiting = sorted(experts)
+        self.needed += len(waiting)
+        for _ in range(passes):
+            self.clock += 1
+            here = [e for e in waiting if e in self.owner]
+            mine = np.isin(self.owner, here)
+            free = sorted(np.flatnonzero(~mine), key=lambda s: (self.stamp[s], s))
+            new = [e for e in waiting if e not in here][: len(free)]
+            for slot, e in zip(free, new):
+                self.owner[slot], mine[slot] = e, True
+            self.stamp[mine] = self.clock
+            self.missed += len(new)
+            waiting = [e for e in waiting if e not in here and e not in new]
+        assert not waiting
+
+
+def experts(name, form, act, most):
+    layers, layer, slots, dim, ffn = 2, 1, 12, 512, 256
+    c = SimpleNamespace(experts=32, k=4, dim=dim, ffn=ffn)
+    shapes = (2 * ffn, dim), (dim, ffn)
+    hosts, plain = [], []
+    for n, k in shapes:
+        made = [random_matrix(form, n, k) for _ in range(c.experts)]
+        host = Buffer(U8, [c.experts, n, k * 9 // 16], device=gpu, usage=Usage.STAGING)
+        for i, (raw, _) in enumerate(made):
+            host.to_numpy()[i] = np.frombuffer(raw, np.uint8).reshape(n, -1)
+        hosts.append(host)
+        plain.append(np.stack([number for _, number in made]))
+    with_bias = form == MXFP4
+    biases = [chance.normal(size=(c.experts, n)) / 4 if with_bias else np.zeros((1, 1)) for n, _ in shapes]
+    pools = [empty(U8, [slots, n, k * 9 // 16]) for n, k in shapes]
+    state = put(np.zeros((layers, AGREED["cache_state"]), np.int32))
+    given = [
+        TensorType(F32, ["tokens", dim], GPU),
+        TensorType(F32, ["tokens", c.k], GPU),
+        TensorType(DType.int32, ["tokens", c.k], GPU),
+        BufferType(DType.int32, state.shape, GPU),
+        *(BufferType(U8, p.shape, GPU) for p in pools),
+        *(TensorType(U8, h.shape, DeviceRef.CPU()) for h in hosts),
+        *(TensorType(F32, b.shape, GPU) for b in biases),
+    ]
+
+    def build(x, weight, index, state, *rest):
+        two = rest[:2], rest[2:4], rest[4:]
+        return [
+            moe_while_copying(x.cast(BF), weight, index, layer, state, *two, c, act=act, form=form).cast(F32)
+        ]
+
+    model, should = compiled(given, build), Slots(slots)
+    standing = [state, *pools, *hosts, *(put(b) for b in biases)]
+    # few experts, more than there are slots, and one token after the other with experts here, missing, and given up
+    for tokens, among in (3, 9), (150, 32), (40, 10), *[(1, 32)] * 6, (2, 32), (70, 32):
+        x, weight = chance.normal(size=(tokens, dim)), chance.uniform(size=(tokens, c.k))
+        index = np.stack([chance.permutation(among)[: c.k] for _ in range(tokens)]).astype(np.int32)
+        y = back(model.execute(put(x), put(weight), put(index), *standing)[0])
+        right = np.zeros((tokens, dim))
+        for e in np.unique(index):
+            row, column = np.nonzero(index == e)
+            h = x[row] @ plain[0][e].T + (biases[0][e] if with_bias else 0)
+            z = activated(act, *np.split(h, 2, -1)) @ plain[1][e].T + (biases[1][e] if with_bias else 0)
+            right[row] += z * weight[row, column][:, None]
+        should.use(set(index.ravel().tolist()), -(-min(c.experts, index.size) // slots))
+        check(f"{name}, {tokens} tokens with {len(np.unique(index))} experts", away(y, right), most)
+    rows = back(state)
+    n = 256  # kernels/state.mojo: owners, stamps, the clock, misses of the last call, needed, missed
+    ours = rows[layer]
+    same = (ours[:slots] - 1 == should.owner).all() and (ours[n : n + slots] == should.stamp).all()
+    same &= (ours[2 * n], ours[2 * n + 2], ours[2 * n + 3]) == (should.clock, should.needed, should.missed)
+    check(f"{name}: the slots hold the experts they should", 0 if same else 1, 1)
+    held = all(
+        (back(p)[s] == h.to_numpy()[e]).all()
+        for p, h in zip(pools, hosts)
+        for s, e in enumerate(should.owner)
+    )
+    check(f"{name}: and all of their weights", 0 if held else 1, 1)
+    check(f"{name}: another layer's row stays", float(np.abs(rows[0]).sum()), 1)
+
+
+def check_experts():
+    experts("Q4_0 with GELU, as Gemma", Q4_0, GELU, 0.02)
+    experts("MXFP4, as gpt-oss", MXFP4, CLAMPED, 0.02)
+    experts("Q4_K with SiLU, as Qwen", Q4_K, SILU, 0.02)
+
+
+def check_dense():
+    dim, ffn = 512, 768
+    up, down = random_matrix(Q4_0, 2 * ffn, dim), random_matrix(Q4_0, dim, ffn)
+    shapes = [2 * ffn, dim * 9 // 16], [dim, ffn * 9 // 16]
+    given = [TensorType(F32, ["tokens", dim], GPU), *(TensorType(U8, s, GPU) for s in shapes)]
+    raw = [put(np.frombuffer(m[0], np.uint8).reshape(s)) for m, s in zip((up, down), shapes)]
+    for name, act in ("SiLU", SILU), ("GELU", GELU):
+        model = compiled(given, lambda x, a, b, act=act: [dense_4(x.cast(BF), a, b, act).cast(F32)])
+        for tokens in 1, 2, 33, 200:
+            x = chance.normal(size=(tokens, dim))
+            y = back(model.execute(put(x), *raw)[0])
+            right = activated(act, *np.split(x @ up[1].T, 2, -1)) @ down[1].T
+            check(f"{name}, {tokens} at once", away(y, right), 0.02)
+
+
+CHECKS = {
+    "attention": check_attention,
+    "choose": check_choose,
+    "delta": check_delta,
+    "experts": check_experts,
+    "dense": check_dense,
+}
+if len(sys.argv) == 2:
+    CHECKS[sys.argv[1]]()
+else:  # each in a process of its own, a few at once: compiling the graphs takes the most time
+    names = sys.argv[1:] or [*CHECKS]
+    with ThreadPoolExecutor(3) as some:
+        run = partial(subprocess.run, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for name, done in zip(names, some.map(lambda name: run([sys.executable, __file__, name]), names)):
+            print(f"== {name}\n{done.stdout}", end="", flush=True)
+            failed += done.returncode != 0
+    print("FAIL" if failed else "OK")
+sys.exit(bool(failed))

@@ -109,7 +109,7 @@ struct ProductDense:
             ctx.enqueue_function[_linear_kernel[D, Signed4, False]](
                 y_p, h_p.as_imm(), whole_h_p.as_imm(), down_p, down_scales, Int32(1), Int32(dim), Int32(ffn), grid_dim=dim // MOE_TILE, block_dim=MOE_THREADS)
             return
-        _round[False, SILU](whole_x_p, x_p, up_p.unsafe_bitcast[Int32](), rows, dim, _rounded(dim), 0, ctx)
+        _round[False, SILU](whole_x_p, x_p, up_p.unsafe_bitcast[Int32](), rows, dim, _rounded(dim), False, ctx)
         var blocks = (rows + TILE_ROWS - 1) // TILE_ROWS
         ctx.enqueue_function[_up_kernel[D, ACT]](
             whole_h_p, whole_x_p.as_imm(), up_p, Int32(rows), Int32(2 * ffn), Int32(dim), grid_dim=blocks * (2 * ffn // TILE), block_dim=TILE_THREADS)

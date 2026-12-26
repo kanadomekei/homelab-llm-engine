@@ -1,4 +1,6 @@
 //! `pixi run test`: compiles the engine's checks when something has changed, and runs them.
+//!
+//!   llm-checks [MODEL [NAME...]]
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -8,11 +10,10 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::Problem;
-use crate::limited::{self, Limits};
-use crate::models::{self, Model};
-use crate::prepared;
-use crate::template::{self, Template};
+use llm_cli::Problem;
+use llm_cli::limited::{self, Limits};
+use llm_cli::prepare::{self, models, models::Model, prepared};
+use llm_cli::template::{self, Template};
 
 const AT_ONCE: usize = 4; // compilers
 
@@ -21,6 +22,7 @@ const AT_ONCE: usize = 4; // compilers
 enum Given {
     Nothing,       // it needs no model either
     Forms,         // tests/cases/forms.json, and no model
+    Format,        // the folder format/, and no model
     Texts,         // the recorded texts of this family of models
     Template,      // the same. This check is no program but in template.rs
     Model,         // no more than that
@@ -39,7 +41,7 @@ struct Check {
 
 impl Check {
     fn needs_model(&self) -> bool {
-        !matches!(self.given, Given::Nothing | Given::Forms)
+        !matches!(self.given, Given::Nothing | Given::Forms | Given::Format)
     }
 }
 
@@ -48,7 +50,8 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 13] = [
+const CHECKS: [Check; 14] = [
+    check("format", false, Given::Format),
     check("picking", false, Given::Nothing),
     check("forms", false, Given::Forms),
     check("places", false, Given::Nothing),
@@ -71,8 +74,17 @@ const TO_WRITE: [&str; 3] = [
 ];
 const WORKING: Check = check("working", true, Given::Model); // no check but a measurement: only when named
 
-/// `test [MODEL [NAME...]]`: without a model, all that needs no GPU, with every prepared model.
-pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = run(&prepare::find_root(), &args).unwrap_or_else(|problem| {
+        eprintln!("{problem}");
+        1
+    });
+    std::process::exit(code);
+}
+
+/// Without a model, all that needs no GPU, with every prepared model.
+fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let (chosen, with): (Vec<&Check>, Vec<Model>) = match args {
         [] => (CHECKS.iter().filter(|c| !c.gpu).collect(), models::ready(root)?),
         [model] => (CHECKS.iter().collect(), vec![models::find_file(root, model)?]),
@@ -83,6 +95,17 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     };
     let programs = compile(root, &chosen)?;
     let mut failed = vec![];
+    let mut unseen = vec![];
+    if args.is_empty() {
+        for name in prepared::names(root).into_iter().filter(|name| with.iter().all(|m| m.name != *name)) {
+            if prepared::ready(root, &name).is_none() {
+                println!("{name} was prepared for another version of this engine: pixi run prepare {name}");
+                failed.push(name);
+            } else {
+                unseen.push(name);
+            }
+        }
+    }
     for check in chosen {
         let models: Vec<_> = if check.needs_model() { with.iter().map(Some).collect() } else { vec![None] };
         for model in models {
@@ -92,6 +115,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
                 failed.push(name);
             }
         }
+    }
+    if !unseen.is_empty() {
+        println!("NOT CHECKED, as their files are in none of your folders (pixi run models FOLDER...): {}", unseen.join(", "));
     }
     if failed.is_empty() {
         println!("all is right");
@@ -135,7 +161,7 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
             eprintln!("compiling {}", from.strip_prefix(root)?.display());
             let _ = fs::remove_file(stamp);
             // each in a process of its own, as one process can limit one program at a time
-            let mut command = Command::new(std::env::current_exe()?);
+            let mut command = Command::new(std::env::current_exe()?.with_file_name("llm-cli"));
             command.args(["limit", "mojo", "build", "-I"]).arg(root.join("engine")).arg("-I").arg(root).arg(from).arg("-o").arg(program);
             running.push((command.env("MEM", "6").stdin(Stdio::null()).spawn()?, stamp, number));
         }
@@ -155,6 +181,14 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
 }
 
 fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<&Model>) -> Result<i32, Problem> {
+    if let Some(model) = model {
+        let ready = prepared::ready(root, &model.name).ok_or("the model is not prepared: pixi run prepare MODEL")?;
+        // else this would check what the files were, not what they are. Without the GPU only what makes tokens matters
+        if ready.old(root).iter().any(|part| check.gpu || *part == "text") {
+            println!("our files have changed since the model was prepared: pixi run prepare {}", model.name);
+            return Ok(1);
+        }
+    }
     let mut folder = None;
     let mut ram = 8;
     let cases = root.join("tests/cases");
@@ -167,6 +201,9 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
     if check.given == Given::Forms {
         command.push(cases.join("forms.json").into());
     }
+    if check.given == Given::Format {
+        command.push(root.join("format").into());
+    }
     if let Some(model) = model {
         ram = prepared::ready(root, &model.name).ok_or("the model is not prepared: pixi run prepare MODEL")?.engine_ram() + 2;
         command.push(prepared::folder(root, &model.name).into());
@@ -174,7 +211,7 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
         fs::create_dir_all(&recorded)?;
         let file: OsString = model.file.clone().into();
         match check.given {
-            Given::Texts => command.push(texts(model)?.into()),
+            Given::Texts => command.extend([texts(model)?.into(), root.join("format").into()]),
             Given::Answers => command.extend([file, recorded.join("answers.json").into(), recorded.join("answers_long.json").into()]),
             Given::Long | Given::LongAndFolder => command.extend([file, recorded.join("answers_long.json").into()]),
             Given::LongAndTexts => {
@@ -194,7 +231,7 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
             folder = Some(new);
         }
     }
-    let from_env = Limits::from_env();
+    let from_env = Limits::from_env()?;
     let code = limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram)), watch: true, stdin: false, ..from_env });
     if let Some(folder) = folder {
         fs::remove_dir_all(folder)?;

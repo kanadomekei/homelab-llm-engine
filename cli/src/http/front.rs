@@ -1,11 +1,11 @@
-//! What programs made for OpenAI's API see. All HTTP is here; the engine gets the questions through a pipe (engine.rs).
+//! What programs made for OpenAI's API see. All HTTP is here; the engine gets the questions through a pipe (engine/).
 //!
 //!   GET  /v1/models              all prepared models, whether they run or not
 //!   POST /v1/chat/completions    text only, in one piece or as a stream (openai.rs)
 //!   POST /unload                 stops the engine, to have the GPU for something else
 //!   GET  /health                 also says which model is running
 //!
-//! For our own chat in the terminal (client.rs), which so need not start a second engine:
+//! For our own chat in the terminal (chat/client.rs), which so need not start a second engine:
 //!
 //!   POST /load                   starts a model: {"model"}; returns "model", "length" and "thinking"
 //!   POST /ask                    {"model", "question"}, a question as `Template::question` wants it; returns the engine's lines
@@ -25,9 +25,9 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::engine::{Engine, Question, Said, Taken, Use};
-use crate::models::{self, Model};
-use crate::openai::{self, Asked, Thoughts};
+use super::openai::{self, Asked, Thoughts};
+use crate::engine::{Engine, Failure, Question, Said, Taken, Use};
+use crate::prepare::models::{self, Model};
 
 const LARGEST: usize = 8 << 20; // bytes of a request
 
@@ -41,31 +41,23 @@ pub struct Front {
     pub engine: Rc<Engine>,
 }
 
-struct Refused(StatusCode, String, String);
-
-fn refused(status: StatusCode, code: &str, message: impl Into<String>) -> Refused {
-    Refused(status, code.into(), message.into())
+fn refused(status: StatusCode, code: &str, message: impl Into<String>) -> Failure {
+    Failure::new(status.as_u16(), code, message.into())
 }
 
-impl Refused {
-    fn wrong(message: impl Into<String>) -> Refused {
-        refused(StatusCode::BAD_REQUEST, "", message)
-    }
-
-    fn content(&self) -> Value {
-        let kind = if self.0.is_server_error() { "server_error" } else { "invalid_request_error" };
-        let code = if self.1.is_empty() { Value::Null } else { self.1.clone().into() };
-        json!({"error": {"message": self.2, "type": kind, "code": code}})
-    }
+fn wrong(message: impl Into<String>) -> Failure {
+    refused(StatusCode::BAD_REQUEST, "", message)
 }
 
-/// The engine has ended in the middle of an answer.
-fn ended() -> Refused {
-    refused(StatusCode::BAD_GATEWAY, "", "the engine ended before its answer")
+/// As OpenAI's API says it.
+fn content(why: &Failure) -> Value {
+    let kind = if why.status >= 500 { "server_error" } else { "invalid_request_error" };
+    let code = if why.code.is_empty() { Value::Null } else { why.code.clone().into() };
+    json!({"error": {"message": why.message, "type": kind, "code": code}})
 }
 
-fn failed(status: u16, code: &str, message: String) -> Refused {
-    refused(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), code, message)
+fn status_of(why: &Failure) -> StatusCode {
+    StatusCode::from_u16(why.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 impl Front {
@@ -74,10 +66,10 @@ impl Front {
     }
 
     pub async fn answer(self: Rc<Self>, request: Request<Incoming>) -> Result<Answer, std::convert::Infallible> {
-        Ok(self.try_to(request).await.unwrap_or_else(|refused| whole(refused.0, refused.content())))
+        Ok(self.try_to(request).await.unwrap_or_else(|why| whole(status_of(&why), content(&why))))
     }
 
-    async fn try_to(&self, request: Request<Incoming>) -> Result<Answer, Refused> {
+    async fn try_to(&self, request: Request<Incoming>) -> Result<Answer, Failure> {
         if request.headers().get_all(ORIGIN).iter().any(|origin| is_foreign(origin.as_bytes())) {
             return Err(refused(StatusCode::FORBIDDEN, "", "web pages from elsewhere may not use this server"));
         }
@@ -115,14 +107,14 @@ impl Front {
         }
     }
 
-    fn models(&self) -> Result<Vec<Model>, Refused> {
+    fn models(&self) -> Result<Vec<Model>, Failure> {
         if let Some(only) = &self.only {
             return Ok(vec![only.clone()]);
         }
         models::ready(&self.root).map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, "", e.to_string()))
     }
 
-    fn allow(&self, head: &HeaderMap) -> Result<(), Refused> {
+    fn allow(&self, head: &HeaderMap) -> Result<(), Failure> {
         let given = head.get(AUTHORIZATION).map_or(&b""[..], |v| v.as_bytes());
         if self.key.is_empty() || same(given, format!("Bearer {}", self.key).as_bytes()) {
             return Ok(());
@@ -130,29 +122,29 @@ impl Front {
         Err(refused(StatusCode::UNAUTHORIZED, "invalid_api_key", "wrong or missing API key"))
     }
 
-    async fn start(&self, model: Model) -> Result<Use, Refused> {
+    async fn start(&self, model: Model) -> Result<Use, Failure> {
         let engine = self.engine.clone().with(model).await;
         engine.map_err(|e| refused(StatusCode::SERVICE_UNAVAILABLE, "", format!("the engine did not start: {e}")))
     }
 
     /// Waits until the engine has begun to answer. If the client leaves meanwhile, hyper drops all this, and so the question.
-    async fn begin(&self, model: Model, question: &Value) -> Result<(Question, Use, usize), Refused> {
+    async fn begin(&self, model: Model, question: &Value) -> Result<(Question, Use, usize), Failure> {
         loop {
             let engine = self.start(model.clone()).await?;
             let taken = engine.as_ref().expect("whoever has a share has an engine").ask(question).await;
             self.engine.used();
             return match taken {
                 Taken::Begun { question, forgotten } => Ok((question, engine, forgotten)),
-                Taken::Failed { status, code, message } => Err(failed(status, &code, message)),
+                Taken::Failed(why) => Err(why),
                 Taken::Ended { asked: false } => continue, // it died before it got the question: another one is started
-                Taken::Ended { asked: true } => Err(ended()),
+                Taken::Ended { asked: true } => Err(Failure::ended()),
             };
         }
     }
 
-    async fn chat(&self, body: Value) -> Result<Answer, Refused> {
+    async fn chat(&self, body: Value) -> Result<Answer, Failure> {
         let model = self.wanted(&body["model"])?;
-        let asked = Asked::new(&body, &self.thoughts.borrow()).map_err(Refused::wrong)?;
+        let asked = Asked::new(&body, &self.thoughts.borrow()).map_err(wrong)?;
         let mut answer = openai::Answer::new(&model.name, &asked);
         let (question, engine, _) = self.begin(model, &asked.question).await?;
         let mut writing = Writing { question, _engine: engine, engines: self.engine.clone(), thoughts: self.thoughts.clone(), stopped: false };
@@ -166,7 +158,7 @@ impl Front {
     }
 
     /// The engine's own words, for a program of ours.
-    async fn ask(&self, body: Value) -> Result<Answer, Refused> {
+    async fn ask(&self, body: Value) -> Result<Answer, Failure> {
         let model = self.wanted(&body["model"])?;
         let (mut question, engine, forgotten) = self.begin(model, &body["question"]).await?;
         let (to, events) = unbounded_channel();
@@ -192,7 +184,7 @@ impl Front {
         Ok(new_answer(StatusCode::OK, "text/plain; charset=utf-8", Either::Right(Events(events))))
     }
 
-    fn wanted(&self, name: &Value) -> Result<Model, Refused> {
+    fn wanted(&self, name: &Value) -> Result<Model, Failure> {
         let name = name.as_str().unwrap_or("");
         if let Some(only) = &self.only {
             return Ok(only.clone());
@@ -218,11 +210,11 @@ struct Writing {
 
 impl Writing {
     /// The next parts of a stream, and whether the answer is over.
-    async fn next(&mut self, answer: &mut openai::Answer) -> Result<(Vec<Value>, bool), Refused> {
-        let said = self.question.said.recv().await.ok_or_else(ended)?;
+    async fn next(&mut self, answer: &mut openai::Answer) -> Result<(Vec<Value>, bool), Failure> {
+        let said = self.question.said.recv().await.ok_or_else(Failure::ended)?;
         self.engines.used(); // the time without questions begins when an answer is over
         Ok(match said {
-            Said::Failed { status, code, message } => return Err(failed(status, &code, message)),
+            Said::Failed(why) => return Err(why),
             Said::End(end) => (answer.end(&end, &mut self.thoughts.borrow_mut()), true),
             piece => {
                 let new = answer.add(piece);
@@ -255,7 +247,7 @@ impl Writing {
                     let _ = to.send(event(&"[DONE]"));
                 }
                 Err(why) => {
-                    let _ = to.send(event(&why.content())); // and no [DONE]: nobody should take it for a whole answer
+                    let _ = to.send(event(&content(&why))); // and no [DONE]: nobody should take it for a whole answer
                 }
             }
             let _ = to.send(None);
@@ -265,7 +257,7 @@ impl Writing {
 }
 
 /// What was sent, which must be a JSON object.
-async fn body_of(request: Request<Incoming>) -> Result<Value, Refused> {
+async fn body_of(request: Request<Incoming>) -> Result<Value, Failure> {
     // A web page may send other types to this PC without the browser asking first
     let kind = request.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
     if !kind.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json") {
@@ -273,8 +265,8 @@ async fn body_of(request: Request<Incoming>) -> Result<Value, Refused> {
     }
     let body = Limited::new(request.into_body(), LARGEST).collect().await;
     let body = body.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "", format!("a request can have {LARGEST} bytes")))?.to_bytes();
-    let body: Value = serde_json::from_slice(&body).map_err(|_| Refused::wrong("the request is not JSON"))?;
-    if body.is_object() { Ok(body) } else { Err(Refused::wrong("the request must be a JSON object")) }
+    let body: Value = serde_json::from_slice(&body).map_err(|_| wrong("the request is not JSON"))?;
+    if body.is_object() { Ok(body) } else { Err(wrong("the request must be a JSON object")) }
 }
 
 /// The body of a stream. `None` is its right end; without one the engine has died, and the client must hear of it.

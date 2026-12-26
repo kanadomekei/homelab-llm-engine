@@ -1,6 +1,6 @@
 """Qwen4-35B-A3B from a GGUF file whose experts are all in Q4_K (ggml-org's Q4_K).
 
-Both kinds of attention and the experts are those of Qwen3.6 (qwen36.py). New are three things, which follow Hugging Face's
+Both kinds of attention and the experts are those of Qwen3.6 (qwen.py). New are three things, which follow Hugging Face's
 transformers (models/qwen4_moe, Apache 2.0):
 
 - Between the layers there is not one row of numbers for each token but four (`Mixer`). Every part of a layer gets a mixture of them
@@ -16,25 +16,25 @@ from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.families import qwen36
-from models.families.qwen36 import Experts, LinearAttention, add_attention, add_common, add_linear
-from models.shared import own
+from models.families import qwen
+from models.families.qwen import Experts, LinearAttention, add_attention, add_common, add_linear
+from models.shared import modules
 from models.shared.gguf import Weights, pack_k
 from models.shared.layers import BF, F32, attend, choose, mix_with_last, mixer_up_mix, turn, with_gate
 from models.shared.memories import ALL, FIXED, Memory
+from models.shared.model import Model, Stack
 from models.shared.modules import Linear8
-from models.shared.own import Own, Stack
 
 SHORT = 128  # numbers in a short key, as in kernels/attention/chosen.mojo
 SHORT_QUERIES = 4
 
 
-class Config(qwen36.Config):
+class Config(qwen.Config):
     kind = "qwen4exp"
 
-    def __init__(self, f):
-        super().__init__(f)
-        m = lambda k: f.meta[f"{self.kind}.{k}"]
+    def __init__(self, f, layers=None):
+        super().__init__(f, layers)
+        m = self.m
         self.rows = m("hyper_connection.count")  # of numbers between the layers, for each token
         self.rank = m("hyper_connection.low_rank")
         self.budget = m("attention.indexer.top_k") // 4  # blocks of four tokens that the attention looks at
@@ -44,9 +44,7 @@ class Config(qwen36.Config):
         self.beside = len(m("ple.head_offsets")) * m("embedding_length_per_layer_input")
         self.apart = m("ple.ngram_size")  # tokens between those that `Pairs` mixes
         self.past = self.apart * (m("ple.conv_kernel") - 1)
-
-    def add_memories(self):
-        """After the layers' memories, the short keys of each layer with ordinary attention, and then the numbers that `Pairs` mixes."""
+        # After the layers' memories, the short keys of each layer with ordinary attention, and then the numbers that `Pairs` mixes
         self.short = {}
         for l in range(self.layers):
             if not self.fixed[l]:
@@ -97,7 +95,7 @@ def attention(
     l,
     c,
 ):
-    """`mixed` as in qwen36.py. `short`: the short queries and key, by which each token chooses what it looks at."""
+    """`mixed` as in modules.py. `short`: the short queries and key, by which each token chooses what it looks at."""
     out = c.heads * c.head_dim[l]
     at = out + 2 * c.kv_heads[l] * c.head_dim[l]
     q = turn(mixed[:, :at], kv, start, c.heads, c.freq, norms=norms, norm_values=False)
@@ -150,7 +148,7 @@ class Mixer(Module):
         return one if self.inject is None else (one, x @ self.inject)
 
 
-class Attention(own.Attention):
+class Attention(modules.Attention):
     """That of Qwen3.6, but each token chooses what it looks at."""
 
     def __init__(self, l, c):
@@ -181,12 +179,12 @@ class Pairs(Module):
 
 
 class Layer(Module):
-    def __init__(self, l, c, places):
+    def __init__(self, l, c):
         super().__init__()
         self.pairs = Pairs(c) if l == c.with_pairs else None
         self.before_attention, self.before_experts = Mixer(c), Mixer(c)
         self.attention = LinearAttention(l, c, sigmoid=True) if c.fixed[l] else Attention(l, c)
-        self.experts = Experts(l, c, places)
+        self.experts = Experts(l, c)
 
     def forward(self, x, conversation):
         if self.pairs is not None:
@@ -194,14 +192,14 @@ class Layer(Module):
         one, much = self.before_attention(x)
         x = spread(x, self.attention(one, conversation), much)
         one, much = self.before_experts(x)
-        return spread(x, self.experts(one), much)
+        return spread(x, self.experts(one, conversation), much)
 
 
 class Rows(Stack):
     """A stack with several rows of numbers for each token."""
 
-    def __init__(self, c, layers, mesh):
-        super().__init__(c, layers, Mixer(c, last=True), mesh)
+    def __init__(self, c, layers):
+        super().__init__(c, layers, Mixer(c, last=True))
         self.rows, self.dim = c.rows, c.dim
 
     def first(self, x, conversation):
@@ -209,14 +207,14 @@ class Rows(Stack):
         return F.concat([x[:, : self.dim]] * self.rows, axis=-1)
 
 
-class Qwen4(Own):
+class Qwen4(Model):
     Config = Config
     working = 615_000
     pack = staticmethod(pack_k)
 
-    def stack(self, places, mesh):
+    def stack(self):
         c = self.c
-        return Rows(c, [Layer(l, c, places) for l in range(c.layers)], mesh)
+        return Rows(c, [Layer(l, c) for l in range(c.layers)])
 
     def weights(self):
         f, c, out = self.file, self.c, Weights(self.file)
@@ -251,7 +249,7 @@ class Qwen4(Own):
         return out
 
     def pairs(self, tensor):
-        m = lambda k: self.file.meta[f"{Config.kind}.ple.{k}"]
+        m = lambda k: self.c.m("ple." + k)
         return {
             "table": tensor("per_layer_token_embd.weight"),
             "multipliers": m("layer_multipliers"),

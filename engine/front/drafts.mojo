@@ -6,7 +6,7 @@ A text that repeats itself less than that pays for is better written token by to
 compared with what is written afterwards, and none is tried while they are wrong too often.
 """
 
-from runtime.engine import TRIED
+from runtime.runner import TRIED
 
 comptime LAST = 3  # tokens that must have come before in the same order
 comptime BACK = 4096  # and not longer ago than this

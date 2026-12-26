@@ -1,6 +1,6 @@
 """Conversations on the SSD, for the next time the engine starts with this model: up to `SLOTS` files.
 
-They are written when the engine ends, not while somebody waits for an answer. A file holds all that a conversation has in RAM:
+They are written when nobody has asked for a while (front/service.mojo) and when the engine ends. A file holds all that a conversation has in RAM:
 
     whole numbers of 64 bits     MAGIC, the model, the file's size, when it was written, where the last question ended, how many tokens,
                                  how many return points; then each point's first and last position, and the tokens
@@ -83,13 +83,21 @@ struct Disk(Movable):
             return
         make_dir(self.folder)
         for slot in range(SLOTS):
-            try:
-                var f = File(self.path(slot))
-                var numbers = List[Int64](length=NUMBERS, fill=0)
-                if f.read(Int(numbers.unsafe_ptr()), NUMBERS * 8, 0) and Int(numbers[0]) == MAGIC and Int(numbers[1]) == model:
-                    self.files.append(Stored(slot, numbers^, f))
-            except:
-                pass  # there is none, or it is not whole: its slot is free
+            self.look_at(slot)
+
+    def look_at(mut self, slot: Int):
+        """Notes what is there now."""
+        for i in range(len(self.files)):
+            if self.files[i].slot == slot:
+                _ = self.files.pop(i)
+                break
+        try:
+            var f = File(self.path(slot))
+            var numbers = List[Int64](length=NUMBERS, fill=0)
+            if f.read(Int(numbers.unsafe_ptr()), NUMBERS * 8, 0) and Int(numbers[0]) == MAGIC and Int(numbers[1]) == self.model:
+                self.files.append(Stored(slot, numbers^, f))
+        except:
+            pass  # there is none, or it is not whole: its slot is free
 
     def path(self, slot: Int) -> String:
         return String(self.folder, "/", slot, ".conversation")
@@ -136,7 +144,8 @@ struct Disk(Movable):
         return (self.files[oldest].slot if oldest >= 0 else -1, True)
 
     def write(self, slot: Int, tokens: List[Int], asked: Int, firsts: List[Int], ends: List[Int], bytes: Int, more: Some[def(mut w: Writer) raises -> None]) raises:
-        """`more` writes the layers, `bytes` in all. Until everything is there, the file has another name."""
+        """`more` writes the layers, `bytes` in all. Until everything is there, the file has another name.
+        Afterwards `look_at` must see it."""
         var numbers: List[Int64] = [Int64(MAGIC), Int64(self.model), 0, Int64(external_call["time", Int](0)), Int64(asked), Int64(len(tokens)), Int64(len(firsts))]
         for i in range(len(firsts)):
             numbers.append(Int64(firsts[i]))

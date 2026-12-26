@@ -16,8 +16,8 @@ from max.gpu.sync import barrier
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from ..state import *
 from ..pointers import as_imm, as_mut
+from .state import *
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MAX_EXPERTS)))

@@ -1,13 +1,15 @@
 //! Compiles the engine when needed, prepares models, and starts the engine with one.
 
+pub mod models;
+pub mod prepared;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::Problem;
 use crate::limited::{self, Limits};
-use crate::models::{self, Model};
-use crate::prepared;
+use models::Model;
 
 /// The repository: `PIXI_PROJECT_ROOT`, or the nearest folder above with a pixi.toml.
 pub fn find_root() -> PathBuf {
@@ -30,7 +32,7 @@ fn engine(root: &Path) -> Result<PathBuf, Problem> {
     let bin = root.join("data/bin/llm");
     let stamp = root.join("data/bin/llm.sources");
     let mut files = prepared::mojo_files(&root.join("engine"));
-    files.push(root.join("kernels/state.mojo")); // the engine reads what this describes
+    files.push(root.join("kernels/experts/state.mojo")); // the engine reads what this describes
     let number = prepared::number_of_files(root, &files)?;
     if bin.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number) {
         return Ok(bin);
@@ -39,7 +41,7 @@ fn engine(root: &Path) -> Result<PathBuf, Problem> {
     fs::create_dir_all(root.join("data/bin"))?;
     let new = root.join("data/bin/llm.new");
     let command = words([&"mojo", &"build", &"-I", &root.join("engine"), &"-I", &root, &root.join("engine/main.mojo"), &"-o", &new]);
-    let code = limited::run(&command, &Limits { stdin: false, ..Limits::from_env() })?;
+    let code = limited::run(&command, &Limits { stdin: false, ..Limits::from_env()? })?;
     if code != 0 {
         return Err(format!("mojo build failed with status {code}").into());
     }
@@ -56,17 +58,24 @@ pub fn prepare(root: &Path, args: &[String]) -> Result<i32, Problem> {
         [name, setting, value] if setting == "--fp8-kv" && ["on", "off"].contains(&value.as_str()) => (name, Some(value == "on")),
         _ => return Err("usage: pixi run prepare MODEL [--fp8-kv on|off]".into()),
     };
-    make_ready(root, &models::find_file(root, name)?, fp8_kv)
+    let model = models::find_file(root, name)?;
+    match prepared::ready(root, &model.name) {
+        // this takes seconds, all of it a minute or two
+        Some(ready) if ready.old(root) == ["text"] && fp8_kv.is_none_or(|wanted| wanted == ready.fp8_kv) => make(root, &model, Some("--only-text")),
+        _ => make_ready(root, &model, fp8_kv),
+    }
 }
 
 fn make_ready(root: &Path, model: &Model, fp8_kv: Option<bool>) -> Result<i32, Problem> {
     let fp8_kv = fp8_kv.unwrap_or_else(|| prepared::any(root, &model.name).is_some_and(|r| r.fp8_kv));
     eprintln!("preparing {}, once{}", model.name, if fp8_kv { " (conversations in 8 bits)" } else { "" });
+    make(root, model, fp8_kv.then_some("--fp8-kv"))
+}
+
+fn make(root: &Path, model: &Model, setting: Option<&str>) -> Result<i32, Problem> {
     let mut command = words([&"python", &"-u", &"-m", &"models", &model.file, &prepared::folder(root, &model.name)]);
-    if fp8_kv {
-        command.push("--fp8-kv".into());
-    }
-    let from_env = Limits::from_env();
+    command.extend(setting.map(OsString::from));
+    let from_env = Limits::from_env()?;
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(14)), stdin: false, ..from_env })
 }
 
@@ -82,7 +91,7 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
     let bin = engine(root)?;
     let model = models::find_file(root, name)?;
     match prepared::ready(root, &model.name) {
-        Some(ready) if ready.is_old(root) => {
+        Some(ready) if !ready.old(root).is_empty() => {
             eprintln!("(the model's definition has changed since it was prepared: pixi run prepare {name})");
         }
         Some(_) => {}
@@ -103,6 +112,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let start = get_ready(root, name)?;
     let mut command = words([&start.bin, &start.model.file, &"--data", &root.join("data")]);
     command.extend(rest.iter().map(OsString::from));
-    let from_env = Limits::from_env();
+    let from_env = Limits::from_env()?;
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(start.ram)), ..from_env })
 }

@@ -6,6 +6,7 @@ Usage: test_drafts PREPARED_FOLDER MODEL.gguf ANSWERS_LONG.json
 from std.sys import argv
 
 from follow import *
+from runtime.runner import TRIED
 from front.answering import Answering
 from front.drafts import repeated
 from text.picking import Picker
@@ -59,7 +60,7 @@ def main() raises:
     checks.say(len(repeated([1, 2, 3, 4, 5, 1, 2, 4], [])) == 0 and len(repeated([], [5])) == 0, "nothing without them")
 
     var about = Model(String(argv()[1]), String(argv()[2]))
-    var tok = Tokenizer(about.folder, about.tokens)
+    var tok = Tokenizer(about.folder)
     var e = Engine(about^, Settings(7200, keep=1 << 30))
     e.warm_up()
     var texts = Texts(String(argv()[3]))
@@ -91,7 +92,7 @@ def main() raises:
         e.drafts = True
         print(t"     {tenths(times[2])} -> {tenths(times[1])} ms a token at temperature {chance},", "the same text" if said[2] == said[1] else "another text", "for", name)
 
-    var prompts = parse(read_text(String(argv()[4])))  # from cli/src/checks.rs
+    var prompts = parse(read_text(String(argv()[4])))  # from cli/src/bin/llm-checks.rs
     write("changing a program", prompts[0].text, 0)
     write("changing a program", prompts[0].text, 0.7)
     write("a text about the seasons", prompts[1].text, 0)

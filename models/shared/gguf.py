@@ -1,7 +1,5 @@
 """Reads tensors from a GGUF file with NumPy. Only the forms of weights that our models' files have."""
 
-import mmap
-import os
 import re
 import struct
 
@@ -86,18 +84,6 @@ class GGUF:
         """The name of its form."""
         return TYPES[self.at[name][1]][0]
 
-    def done_with(self, name):
-        """Lets go of what the system keeps in RAM of a tensor that has been copied, so that a large file does not take the room twice."""
-        shape, kind, at, part = self.at[name]
-        _, block, size = TYPES[kind]
-        first = (part.base + at) // mmap.PAGESIZE * mmap.PAGESIZE
-        length = part.base + at + int(np.prod(shape, dtype=np.int64)) // block * size - first
-        whole = part.data._mmap  # it begins at the last multiple of ALLOCATIONGRANULARITY before `base`
-        begin = part.base // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
-        whole.madvise(mmap.MADV_DONTNEED, max(first - begin, 0), length)
-        with open(part.path, "rb") as f:
-            os.posix_fadvise(f.fileno(), first, length, os.POSIX_FADV_DONTNEED)
-
     def floats(self, name):
         raw, kind = self.raw(name)
         raw = np.array(raw)
@@ -144,13 +130,6 @@ def unpack_8(raw):
 MXFP4 = np.array(
     [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12], np.float32
 )  # the 16 codes' values
-
-
-def unpack_mx(raw):
-    """MXFP4 blocks: a byte e for the scale 2 ** (e - 128), then codes in the order of Q4_0."""
-    b = raw.reshape(*raw.shape[:-1], -1, 17)
-    codes = np.concatenate([b[..., 1:] & 15, b[..., 1:] >> 4], -1)
-    return (MXFP4[codes] * np.exp2(b[..., :1].astype(np.float32) - 128)).reshape(*raw.shape[:-1], -1)
 
 
 def pack_mx(raw, into=None):

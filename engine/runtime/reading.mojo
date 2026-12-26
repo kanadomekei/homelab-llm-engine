@@ -22,19 +22,9 @@ struct Reading(Movable):
     def next(mut self, mut e: Engine) raises -> Bool:
         """Reads up to a chunk; whether that was the last one."""
         var n = len(self.ids)
-        var stop = max(n - e.past.tail, self.reused)  # the last few apart, if the next question may go back to where they begin
-        var end = min(self.at + e.about.chunk, n)
-        if self.at < stop:
-            end = min(end, stop)
-        if self.at < e.past.now.shared:
-            end = min(end, e.past.now.shared)
-        if self.at > self.reused and (self.pieces % e.past.sparse == 0 or self.at == stop):
-            e.past.now.wish(self.at)
+        var end = e.past.piece(self.at, self.reused, n, e.about.chunk, self.pieces)
         e.step(Span(self.ids)[self.at : end], self.at)
         self.at = end
         self.pieces += 1
-        if end == n:
-            e.past.now.wish(stop)
-        if end == e.past.now.shared:
-            e.past.now.wish(end)
+        e.past.piece_read(end, self.reused, n)
         return end == n

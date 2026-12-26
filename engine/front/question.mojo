@@ -1,4 +1,4 @@
-"""A question from the CLI, turned into a job for the engine. The CLI has checked its form (cli/src/openai.rs), and made one text
+"""A question from the CLI, turned into a job for the engine. The CLI has checked its form (cli/src/http/openai.rs), and made one text
 of its messages (cli/src/template.rs). What only the tokenizer or the grammar can tell is refused here."""
 
 from base.json import *
@@ -47,7 +47,7 @@ struct Question(Copyable, Movable):
                     raise Refusal(String("response_format: ", problem))
             if begin.true():  # a call has a form of its own
                 self.form = None
-        self.ids = tok.encode(asked.get("prompt").text)
+        self.ids = tok.encode(asked.get("prompt").text, numbers_of(asked.get("plain")))
         var room = length - len(self.ids)
         if room < max(asked.get("least").number, 1):
             raise Refusal(String("the conversation has ", len(self.ids), " tokens, and there is room for ", length), "context_length_exceeded")

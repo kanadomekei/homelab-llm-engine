@@ -98,7 +98,7 @@ check(
 count = "Write the numbers from 1 to 9 separated by commas and nothing else."
 cut = read(ask(count, stop=["5"], stream=True))
 check("a stop text in a stream", "4" in cut[1] and "5" not in cut[1] and cut[2] == "stop", cut[1])
-story = "Invent a name for a cat. Answer with the name only."
+story = "Write any ten random words."  # a cat's name is always the same with a model that is sure of itself
 names = [
     ask(story, temperature=1, seed=s, max_tokens=600, **brief).choices[0].message.content
     for s in (4, 1, 1, 2, 3)
@@ -316,6 +316,19 @@ broken = {"name": "x", "schema": {"type": "string", "pattern": "a+"}}
 refused(
     "a schema with something unknown", 400, response_format={"type": "json_schema", "json_schema": broken}
 )
+never = {"type": "object", "properties": {"a": {"enum": []}}, "required": ["a"]}
+together = [
+    threading.Thread(target=lambda: results.append(ask("What is 8 plus 1? Only the number."))),
+    threading.Thread(
+        target=refused,
+        args=("a schema that nothing fits", 400),
+        kwargs={"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": never}}},
+    ),
+]
+results.clear()
+[t.start() for t in together]
+[t.join() for t in together]
+check("and the question beside it is answered", results and "9" in results[0].choices[0].message.content)
 refused("too long", 400, messages="word " * 40000)
 refused("a wrong temperature", 400, temperature=9)
 refused("no messages", 400, messages=[])

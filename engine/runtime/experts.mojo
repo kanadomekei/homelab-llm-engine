@@ -4,7 +4,7 @@ from max.algorithm import sync_parallelize
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 
 from base.system import File, Room
-from kernels.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
+from kernels.experts.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
 from memory.layers import Here, There
 from runtime.max_c import I32, Lent, U8
 from runtime.model import Model
@@ -19,9 +19,9 @@ struct Counters(Copyable, Movable):
     var needed: Int  # experts asked for
     var copied: Int  # of these, copied from RAM
 
-    def __init__(out self):
-        self.needed = 0
-        self.copied = 0
+    def __init__(out self, needed: Int = 0, copied: Int = 0):
+        self.needed = needed
+        self.copied = copied
 
 
 struct Experts(Movable):

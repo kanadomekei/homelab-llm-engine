@@ -1,4 +1,4 @@
-"""Compares the tokenizer and the readers with recorded cases. Usage: test_text PREPARED_FOLDER CASES.json.
+"""Compares the tokenizer and the readers with recorded cases. Usage: test_text PREPARED_FOLDER CASES.json FORMAT_FOLDER.
 
 The cases come from Hugging Face's tokenizers, from jinja2, and from the readers that the engine had in Python (commit 0919d65).
 """
@@ -6,6 +6,7 @@ The cases come from Hugging Face's tokenizers, from jinja2, and from the readers
 from std.sys import argv, exit
 
 from base.json import *
+from front.question import Question
 from text.pieces import *
 from text.readers import *
 from base.system import read_text, seconds
@@ -35,9 +36,13 @@ struct Tally(Movable):
         return self.wrong
 
 
+def bool_of(form: Optional[Value]) -> Bool:
+    return Bool(form)
+
+
 def main() raises:
     var folder = String(argv()[1])
-    var tok = Tokenizer(folder, parse(read_text(folder + "/model.json"))["tokens"])
+    var tok = Tokenizer(folder)
     var cases = parse(read_text(String(argv()[2])))
     var wrong = 0
 
@@ -66,6 +71,37 @@ def main() raises:
             back.add(tok.decode_all(ids) == (text.replace("▁", " ") if not tok.cutter else text), String("text ", i))
     print("    ", Int(Float64(tokens) / took), "tokens a second")
     wrong += texts.end() + back.end()
+
+    var names = Tally("names of marks as plain text")
+    for token in range(len(tok.is_mark_)):
+        var name = readable(tok.word(token))
+        if tok.is_mark(token) and name:
+            var ids = tok.encode("a " + name + name, [2, 2 + name.byte_length()])
+            var good = tok.decode_all(ids).replace("▁", " ") == "a " + name + name
+            for id in ids:
+                good = good and id != token
+            names.add(good, name)
+            names.add(tok.encode("a " + name + name, [2])[len(tok.encode("a " + name + name, [2])) - 1] == token, name)
+    wrong += names.end()
+
+    var asked = Tally("questions")
+    for line in read_text(String(argv()[3]) + "/lines.txt").split("\n"):
+        if line.startswith("> ask "):
+            var v = parse(String(line.split(" ", 3)[3]))
+            var made: Optional[Question]
+            try:
+                made = Question(v, tok, 1000)
+            except refusal:
+                asked.add(False, refusal.message)
+                continue
+            ref q = made.value()
+            var same = q.ids == tok.encode("Hi") and bool_of(q.form) == v["form"].exists() and len(q.openings) == len(v["begin"])
+            if v["most"].exists():
+                same = same and q.most == 5 and q.temperature == 0.5 and q.top_k == 20 and q.top_p == 0.9 and q.min_p == 0.1 and q.seed == 3
+            else:
+                same = same and q.most == 1000 - len(q.ids) and q.temperature == tok.usual["temperature"].as_float() and q.seed == -1
+            asked.add(same, String(line))
+    wrong += asked.end() + Int(asked.all == 0)
 
     var chats = Tally("whole conversations")
     some = cases["chat"]

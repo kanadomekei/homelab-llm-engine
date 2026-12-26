@@ -78,7 +78,9 @@ struct Tokenizer(Movable):
     var answer_ends: List[Int]  # those of them that end an answer, not a call
     var usual: Value  # how the model's makers pick tokens by chance
 
-    def __init__(out self, folder: String, about: Value) raises:
+    def __init__(out self, folder: String) raises:
+        """`folder`: of the prepared model."""
+        var about = parse(read_text(folder + "/tokens.json"))
         var file = Mapped(folder + "/tokens.bin")
         var arrays = about["arrays"]
 
@@ -234,12 +236,19 @@ struct Tokenizer(Movable):
             self.merge(piece^, out)
             i = end
 
-    def encode(self, text: String) -> List[Int]:
+    def encode(self, text: String, plain: List[Int] = []) -> List[Int]:
+        """`plain`: the bytes, in their order, at which no mark begins though it looks like one, as somebody has only written its name."""
         var s = text.as_bytes()
         var out = List[Int]()
         var from_ = 0
         var i = 0
+        var p = 0
         while i < len(s):
+            while p < len(plain) and plain[p] < i:
+                p += 1
+            if p < len(plain) and plain[p] == i:
+                i += 1
+                continue
             var found = NO_TOKEN
             for mark in self.marks[Int(s[i])]:
                 var word = self.word(mark)

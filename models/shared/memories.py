@@ -4,9 +4,10 @@ from dataclasses import dataclass
 
 from max.dtype import DType
 
-ALL = "all"  # keys and values for every position
-WINDOW = "window"  # for the last ones only, in a circle
-FIXED = "fixed"  # so many numbers, which every token changes
+from models.shared.agreed import AGREED
+
+# keys and values for every position; for the last ones only, in a circle; so many numbers, which every token changes
+ALL, WINDOW, FIXED = AGREED["memories"]
 TYPES = {DType.bfloat16: "bf16", DType.float8_e4m3fn: "fp8", DType.float32: "f32"}
 
 

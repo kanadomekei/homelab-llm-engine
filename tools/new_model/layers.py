@@ -9,37 +9,26 @@ gets: "off" is how far we are from the plain result, compared with the size of w
 
 import importlib.util
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
 from max import functional as F
-from max._core.driver import Usage
-from max.driver import CPU, Buffer
+from max.driver import CPU, Buffer, Usage
 from max.dtype import DType
 
 from models import model_class
-from models.shared.borrowed import CHUNK, Whole
+from models.shared.agreed import AGREED
 from models.shared.gguf import TYPES, UNPACK
 from models.shared.layers import F32
+from models.shared.model import CHUNK, Whole
 from models.shared.modules import expert_shapes
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def state_width():
-    """STATE_WIDTH of kernels/state.mojo."""
-    known = {}
-    for name, value in re.findall(
-        r"^comptime (\w+) = ([^#\n]+)", (ROOT / "kernels/state.mojo").read_text(), re.M
-    ):
-        known[name] = eval(value, {}, known)
-    return known["STATE_WIDTH"]
-
-
-STATE = state_width()
+STATE = AGREED["cache_state"]
 PIECES = 200, 40, 1, 1, 1  # tokens read at once
 LIMIT = 0.05
 SLOTS = 16

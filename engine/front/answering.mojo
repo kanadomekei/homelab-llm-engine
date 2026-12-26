@@ -1,10 +1,13 @@
 """One answer, a step at a time, so that others can do something between: show it, send it, or look whether it is still wanted."""
 
+from std.math import isnan
+
 from base.json import Value
 from base.system import seconds
 from front.drafts import Drafts
-from runtime.engine import Engine, TRIED
+from runtime.engine import Engine
 from runtime.reading import Reading
+from runtime.runner import TRIED
 from text.forms import Form
 from text.picking import Logits, Picker
 from text.readers import AnswerReader, Piece
@@ -23,6 +26,7 @@ struct Answering(Movable):
     var most: Int  # tokens to write
     var finished: Bool
     var complete: Bool  # the model has said that it is
+    var stuck: String  # why it could not go on, though the engine is all right; "" if it could
     var began: Float64
     var first: Float64  # when the first token was there
 
@@ -50,6 +54,7 @@ struct Answering(Movable):
         self.most = most
         self.finished = False
         self.complete = False
+        self.stuck = ""
         self.reading = Reading(e, ids^)
 
     def tokens(self) -> Int:
@@ -119,7 +124,14 @@ struct Answering(Movable):
             if best >= 0 and not over:
                 return best
         if self.form:
-            return self.form.value().pick(logits, tok, self.reader, self.marks, self.picker)
+            try:
+                return self.form.value().pick(logits, tok, self.reader, self.marks, self.picker)
+            except problem:
+                for x in logits:
+                    if isnan(x):  # the model itself is broken, and would be for the next question too
+                        raise problem^
+                self.stuck = String(problem)
+                return tok.ends[0]
         return self.picker.pick(logits) if self.picker.chance else likeliest
 
     # How long it took

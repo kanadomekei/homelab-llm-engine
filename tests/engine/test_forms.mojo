@@ -19,7 +19,7 @@ def main() raises:
         try:
             form = Form(schema.copy() if schema.exists() else Value(MISSING))
         except e:
-            var ok = cases[i][1].kind == TEXT
+            var ok = cases[i][1].kind == TEXT and cases[i][1].text == String(e)
             wrong += Int(not ok)
             print("OK  " if ok else "FAIL", name, "refused:", e)
             continue

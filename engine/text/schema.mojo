@@ -97,13 +97,12 @@ struct Schema(Movable):
         if kind == "object":
             return self.object(g, s)
         if kind == "array":
-            var low = s.get("minItems").number
-            var high = s.get("maxItems").number if s.get("maxItems").exists() else ALWAYS
+            var low, high = self.limits(s, "minItems", "maxItems")
             var first = s.get("prefixItems")
             if first.true():  # all of them, even where the schema would let the last ones go
                 var n = len(first)
                 var others = s.get("items")
-                if (others.exists() and not (others.kind == BOOL and not others.true())) or n < low or (high > 0 and n > high):
+                if (others.exists() and not (others.kind == BOOL and not others.true())) or n < low or (high != ALWAYS and n > high):
                     raise Error("the schema's 'prefixItems' with other items after them is not supported")
                 var forms = List[Tuple[Int, Bool]]()
                 for x in first.items[]:
@@ -112,8 +111,8 @@ struct Schema(Movable):
             var one = self.of(g, s.get("items") if "items" in s else Value.of(True))
             return g.inside("[", "]", g.listed(one, low, high))
         if kind == "string":
-            var longest = s.get("maxLength")
-            return g.quoted(s.get("minLength").number, longest.number if longest.exists() else ALWAYS)
+            var low, high = self.limits(s, "minLength", "maxLength")
+            return g.quoted(low, high)
         if kind == "number":
             return g.number
         if kind == "integer":
@@ -123,6 +122,18 @@ struct Schema(Movable):
         if kind == "boolean":
             return g.any([g.text("true"), g.text("false")])
         raise Error("the schema's type '", kind, "' is not known")
+
+    def limits(self, s: Value, least: String, most: String) raises -> Tuple[Int, Int]:
+        """How often something may come."""
+        for name in [least, most]:
+            var limit = s.get(name)
+            if limit.exists() and (limit.kind != INT or limit.number < 0):
+                raise Error("the schema's '", name, "' must be a whole number that is not negative")
+        var low = s.get(least).number
+        var high = s.get(most).number if s.get(most).exists() else ALWAYS
+        if high != ALWAYS and low > high:
+            raise Error("the schema's '", least, "' is more than its '", most, "'")
+        return (low, high)
 
     def object(mut self, mut g: Grammar, s: Value) raises -> Int:
         var parts = s.get("properties")
