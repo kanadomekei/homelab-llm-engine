@@ -22,7 +22,8 @@
 | `engine/text/template.mojo` | `cli/src/template.rs` |
 | `engine/runtime/loader.mojo` | `engine/runtime/experts.mojo`、`words.mojo` |
 | `tests/run.sh` | `cli/src/checks.rs` |
-| `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/` |
+| `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/new_model/` |
+| `benchmarks/` の `servers.py`、`servers_llama.py`、`llama_server.py` | `tools/measure/`（`llama_server.py` は `tools/`） |
 | `tests/test_*.mojo`、`tests/server.py`、`serving.py` など | `tests/engine/`、`tests/server/`（`server.py` は `api.py`） |
 | `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/mixer.mojo`、`kernels/state.mojo` |
 | `./llm chat` など | `pixi run chat` など |

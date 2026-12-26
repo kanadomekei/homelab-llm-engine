@@ -50,12 +50,12 @@ test-cli-code = { cmd = "cd cli && cargo fmt --check && cargo clippy --release -
 test-hours = { cmd = "python tests/server/endurance.py", depends-on = ["_cli"], description = "Uses the server for hours, with badly behaved clients: [HOURS] [MODEL...]" }
 test-memory = { cmd = "python tests/server/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }
 test-alone = { cmd = "tests/without_python.sh", depends-on = ["_cli"], description = "Whether the engine runs in plain Ubuntu, without Python: MODEL" }
-layers = { cmd = "data/cargo/release/llm-cli limit python tools/layers.py", depends-on = ["_cli"], env = { MEM = "20", WATCH = "1" }, description = "Compares a new model layer by layer with a plain calculation: MODEL [LAYERS]" }
-cases = { cmd = "python tools/make_cases.py", description = "Records a model's own tokenizer and chat template for the tests: MODEL.gguf TOKENIZER.json NAME" }
-reference = { cmd = "python tools/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL [again]" }
-bench = { cmd = "python benchmarks/servers.py", description = "Times a running server: [URL] [KEY] [ROUNDS]" }
-score = { cmd = "python benchmarks/score.py", depends-on = ["_cli", { task = "_lm-eval", environment = "score" }], description = "Gives a model marks, with questions that have known answers: MODEL [full] [--think]" }
-bench-llama = { cmd = "python benchmarks/servers_llama.py", depends-on = ["_cli"], description = "The same for llama.cpp: MODEL CACHE_MIB [ROUNDS]" }
+layers = { cmd = "data/cargo/release/llm-cli limit python tools/new_model/layers.py", depends-on = ["_cli"], env = { MEM = "20", WATCH = "1" }, description = "Compares a new model layer by layer with a plain calculation: MODEL [LAYERS]" }
+cases = { cmd = "python tools/new_model/make_cases.py", description = "Records a model's own tokenizer and chat template for the tests: MODEL.gguf TOKENIZER.json NAME" }
+reference = { cmd = "python tools/new_model/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL [again]" }
+bench = { cmd = "python tools/measure/servers.py", description = "Times a running server: [URL] [KEY] [ROUNDS]" }
+score = { cmd = "python tools/measure/score.py", depends-on = ["_cli", { task = "_lm-eval", environment = "score" }], description = "Gives a model marks, with questions that have known answers: MODEL [full] [--think]" }
+bench-llama = { cmd = "python tools/measure/servers_llama.py", depends-on = ["_cli"], description = "The same for llama.cpp: MODEL CACHE_MIB [ROUNDS]" }
 lint = { cmd = "ruff check . && ruff format --check .", description = "Looks for mistakes in the Python code" }
 format = { cmd = "ruff check --fix . && ruff format .", description = "Mends what lint finds" }
 sizes = { cmd = "du -shc data/* .pixi", description = "What takes how much room on the disk" }

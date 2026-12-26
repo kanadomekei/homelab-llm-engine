@@ -19,7 +19,7 @@ from tokenizers import Tokenizer
 from models.shared.gguf import Part
 from models.shared.tokens import family
 
-CASES = Path(__file__).resolve().parents[1] / "tests/cases"
+CASES = Path(__file__).resolve().parents[2] / "tests/cases"
 SOURCE = CASES / "Qwen3.6-35B-A3B-Q4_K_M.json"
 
 THINK, ANSWER, CALL, ARGUMENTS = "thinking", "answer", "call", "arguments"

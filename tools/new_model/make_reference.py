@@ -1,6 +1,6 @@
 """Records llama.cpp's answers, with the 20 likeliest tokens at every step, for test_answers.mojo and test_reuse.mojo.
 
-Usage: pixi run reference MODEL [again]        writes data/cases/MODEL/answers.json (tools/prompts.json, 128 tokens each) and answers_long.json
+Usage: pixi run reference MODEL [again]        writes data/cases/MODEL/answers.json (tools/new_model/prompts.json, 128 tokens each) and answers_long.json
 (five prompts of 800 to 3,000 tokens, cut from old versions of this repository's own files, 64 tokens each).
 
 It runs llama.cpp in a container for a few minutes, with about 7 GB of VRAM (Gemma 4). The K/V cache is not rounded.
@@ -15,9 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from benchmarks.llama_server import LlamaServer, find_model, limits, room_for
+from tools.llama_server import LlamaServer, find_model, limits, room_for
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 EVERY = 4  # one of so many steps is read again
 LIKELY = -7.0  # as in test_answers.mojo
 
@@ -93,7 +93,7 @@ def main():
     with LlamaServer(
         gguf, ARGS.split(), limits(6, room_for(gguf)), name="llama-reference", port=18098
     ) as server:
-        short = json.loads((ROOT / "tools/prompts.json").read_text())
+        short = json.loads((ROOT / "tools/new_model/prompts.json").read_text())
         for name, prompts, new in ("answers", short, 128), ("answers_long", long_prompts(server), 64):
             file = out / f"{name}.json"
             if again:

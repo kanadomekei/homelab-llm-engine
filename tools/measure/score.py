@@ -21,9 +21,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SCORES = ROOT / "data/scores"
-EXAMS = {  # name: (what it is, which of its marks counts). The sums are in benchmarks/exams/, ifeval is lm-eval's own
+EXAMS = {  # name: (what it is, which of its marks counts). The sums are in tools/measure/exams/, ifeval is lm-eval's own
     "sums_en": ("sums in words, English", "right"),
     "sums_ja": ("sums in words, Japanese", "right"),
     "ifeval": ("follows instructions, English", "prompt_level_strict_acc"),
@@ -133,7 +133,7 @@ def ask(server, exams, limit, effort, out):
     command += ["num_concurrent=1", "tokenized_requests=False", "timeout=600"]
     command += [
         "--include_path",
-        ROOT / "benchmarks/exams",
+        ROOT / "tools/measure/exams",
         "--tasks",
         *exams,
         "--limit",

@@ -1,4 +1,4 @@
-"""Runs benchmarks/servers.py on llama.cpp, with its expert cache and as much VRAM as you give it.
+"""Runs tools/measure/servers.py on llama.cpp, with its expert cache and as much VRAM as you give it.
 
 Usage: pixi run bench-llama MODEL CACHE_MIB [ROUNDS] [OUT.json] [more options for llama-server]
 
@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from benchmarks.llama_server import LlamaServer, find_model, limits, room_for, vram_used
+from tools.llama_server import LlamaServer, find_model, limits, room_for, vram_used
 
 name, room, rounds, out, *more = [*sys.argv[1:], *["3", "/dev/null"][len(sys.argv) - 3 :]]
 gguf = find_model(name)

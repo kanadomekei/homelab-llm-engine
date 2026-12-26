@@ -114,8 +114,8 @@ engine/       計算の実行、会話の記憶、文字とトークン（Mojo�
 kernels/      GPUの計算（Mojo）
 models/       モデルの定義と準備（Python）。1系統1ファイルが families/、共通の部品は shared/
 tests/        検査。engine/ はエンジン（Mojo）、server/ は窓口とチャット（Python）、cases/ は見本
-tools/        新しいモデルを足すときの道具（1層ずつ比べる、見本を作る、VRAMを測る）
-benchmarks/   速さと賢さの測定。exams/ は試験の問題と採点のしかた
+tools/        必要なときに動かす道具。new_model/ は新しいモデルを足すとき（1層ずつ比べる、見本を作る、VRAMを測る）、
+              measure/ は速さと賢さの測定（exams/ は試験の問題と採点のしかた）
 docs/         今の説明。これまでの記録は log/
 data/         準備したモデルなど。Gitに入れない
 pixi.toml     道具の版と、命令の一覧
@@ -195,14 +195,14 @@ pixi.toml     道具の版と、命令の一覧
 | `pixi run test-chat` | ターミナルの会話。偽のエンジンを使い、キーを打って画面を見る | 30秒 |
 | `pixi run test-cli-code` | Rustのコードの検査 | 10秒 |
 | `pixi run test-hours 2` | 何時間も使い続ける。行儀の悪い使い方（途中で切る、長すぎる、壊れた質問）も混ぜる | 指定した時間 |
-| `pixi run layers MODEL` | 新しいモデルを、1層ずつ素直な計算と比べる（`tools/plain/`） | 1分 |
+| `pixi run layers MODEL` | 新しいモデルを、1層ずつ素直な計算と比べる（`tools/new_model/plain/`） | 1分 |
 | `pixi run cases MODEL.gguf TOKENIZER.json 名前` | 新しいモデルの文字の変換と会話の形の見本を、公開元のトークナイザーから作る | 1分 |
 | `pixi run test-memory 8090 none 5` | 動いている窓口のメモリが、使い続けても増えないか | 2分 |
 | `pixi run test-alone gpt-oss` | PythonもMojoも入っていないUbuntuで動くか（Dockerが必要） | 30秒 |
 | `pixi run reference gpt-oss` | 検査の見本にする llama.cpp の答えを記録する（Dockerが必要） | 数分 |
 | `pixi run bench` | 動いている窓口の速さを測る。ほかのエンジンの窓口も測れる | 2分 |
 | `pixi run bench-llama gpt-oss 8080 2` | 同じことを llama.cpp で（8080は置き場のMiB。Dockerが必要） | 2分 |
-| `pixi run score gpt-oss` | **問題を解かせて点数を付ける。** 前に受けた試験があれば、違う結果になった問題も出す。`full` を付けると詳しい試験、`--think` を付けると考えてから答える（[説明](docs/log/tools.md)） | 4分 |
+| `pixi run score gpt-oss` | **問題を解かせて点数を付ける。** 前に受けた試験があれば、違う結果になった問題も出す。`full` を付けると詳しい試験（Gemma 4で27分）、`--think` を付けると考えてから答える（[説明](docs/log/tools.md)） | 3〜7分 |
 | `pixi run lint`、`pixi run format` | Pythonのコードの間違いを探す、直す | 数秒 |
 | `pixi run sizes`、`pixi run clean` | ディスクの使い方を見る、作り直せるものを消す | 数秒 |
 

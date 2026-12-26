@@ -24,7 +24,7 @@ enum Given {
     Texts,         // the recorded texts of this family of models
     Template,      // the same. This check is no program but in template.rs
     Model,         // no more than that
-    Answers,       // llama.cpp's answers, from tools/make_reference.py
+    Answers,       // llama.cpp's answers, from tools/new_model/make_reference.py
     Long,          // the long ones of these
     LongAndTexts,  // and what to write, in data/tests
     LongAndFolder, // or an empty folder to save conversations in
@@ -114,8 +114,11 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
     let mut programs = HashMap::new();
     let mut todo = vec![];
     for check in checks.iter().filter(|c| c.given != Given::Template) {
-        let from =
-            if check.name == WORKING.name { root.join("tools/working.mojo") } else { root.join(format!("tests/engine/test_{}.mojo", check.name)) };
+        let from = if check.name == WORKING.name {
+            root.join("tools/new_model/working.mojo")
+        } else {
+            root.join(format!("tests/engine/test_{}.mojo", check.name))
+        };
         let program = out.join(format!("test_{}", check.name));
         let mut files = shared.clone();
         files.extend([root.join("tests/engine/follow.mojo"), from.clone()]);
@@ -225,7 +228,7 @@ mod tests {
         let mut ours: Vec<_> = CHECKS.iter().filter(|c| c.given != Given::Template).map(|c| format!("test_{}.mojo", c.name)).collect();
         ours.sort();
         assert_eq!(there, ours);
-        assert!(root.join("tools/working.mojo").exists());
+        assert!(root.join("tools/new_model/working.mojo").exists());
     }
 
     #[test]

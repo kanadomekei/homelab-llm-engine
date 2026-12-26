@@ -3,7 +3,7 @@
 Usage: pixi run layers MODEL [LAYERS]        the first 8 layers, without LAYERS
 
 Each layer gets the same input in both calculations, so one that is wrong does not make the ones after it look wrong. The plain one is
-in tools/plain/, written as directly as possible, with NumPy and without any rounding of our own. A layer adds something to what it
+in tools/new_model/plain/, written as directly as possible, with NumPy and without any rounding of our own. A layer adds something to what it
 gets: "off" is how far we are from the plain result, compared with the size of what was added. Rounding to 8 bits alone makes about 0.01.
 """
 
@@ -26,7 +26,7 @@ from models.shared.gguf import TYPES, UNPACK
 from models.shared.layers import F32
 from models.shared.modules import expert_shapes
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def state_width():
@@ -112,8 +112,8 @@ def standing_inputs(e, length):
 
 
 def plain_model(name):
-    """tools/plain/NAME.py"""
-    spec = importlib.util.spec_from_file_location(name + "_plain", ROOT / f"tools/plain/{name}.py")
+    """tools/new_model/plain/NAME.py"""
+    spec = importlib.util.spec_from_file_location(name + "_plain", ROOT / f"tools/new_model/plain/{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
