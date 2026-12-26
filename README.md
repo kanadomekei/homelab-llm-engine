@@ -52,10 +52,10 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 - Qwen3.6（RAM 32GBが必要）: [ggml-org/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF) の `Qwen3.6-35B-A3B-Q4_K_M.gguf`
 - Qwen4（RAM 32GB・NVMe SSD推奨）: `Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf`（3分割GGUF）
 
-**最初に1回だけ、モデルを置いているフォルダを教える**（あとは `pixi run models` で一覧が見られます）:
+**最初に1回だけ、モデルを置いているフォルダを教える**（いくつでも並べられます。あとは `pixi run models` で一覧が見られます）:
 
 ```bash
-pixi run models フォルダ
+pixi run models フォルダ [フォルダ...]
 ```
 
 **ターミナルで会話する**（モデルは名前の一部で選びます。`/new` で新しい会話、`/bye` で終わる、答えの途中の Ctrl+C で止める、`/think off` で考えずにすぐ答える、`/think on` で考えてから答える）:
@@ -78,7 +78,7 @@ pixi run serve
 - **質問が来るまで、GPUもRAMも使いません。** 質問が来たら、書かれているモデル（`model`。名前の一部でもよい）でエンジンを起動します。別のモデルへの質問が来たら、書いている途中の答えを待ってから切り替えます。10分間質問がなければ、エンジンを止めてメモリを返します。
 - 使えるのは `/v1/models`（準備したモデルの一覧）と `/v1/chat/completions`（まとめて返す、少しずつ返す）。`/unload` にPOSTすると、すぐにエンジンを止めます。`/health` で、動いているモデルが分かります。
 - `pixi run serve gpt-oss` のようにモデルを書くと、すぐに起動し、そのモデルだけを動かし続けます。依頼に書かれたモデル名は見ません。
-- **道具の呼び出し**（`tools`、`tool_choice`）と、**決まった形の答え**（`response_format` の `json_object` と `json_schema`）が使えます。JSONの形のうち、`pattern` や `minimum` などは未対応で、使うと理由を付けて断ります。
+- **道具の呼び出し**（`tools`、`tool_choice`）と、**決まった形の答え**（`response_format` の `json_object` と `json_schema`）が使えます。JSONの形のうち、`pattern` や `minimum` などは未対応で、使うと理由を付けて断ります。空の `enum` のように、どんな答えも合わない形も断ります。
 - `max_tokens`、`stop`、`temperature`、`top_k`、`top_p`、`min_p`、`seed`、`reasoning_effort` に対応しています。指定しないと、モデルのファイルにある推奨値で選びます。`temperature` を0にすると、いつも最有力の言葉を選びます。
 - 考えは、答えと分けて `reasoning_content` に入れます。Gemma 4は、`reasoning_effort` を付けたときだけ考えます。Qwen3.6はいつも考え、`none` を付けたときだけ考えません。
 
@@ -189,7 +189,7 @@ pixi.toml     道具の版と、命令の一覧
 |---|---|---|
 | `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 1分 |
 | `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms places template text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
-| `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で | 30秒 |
+| `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で。置き場所が分からず検査しなかったモデルは、名前を出す | 30秒 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
 | `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 30秒 |
 | `pixi run test-chat` | ターミナルの会話。偽のエンジンを使い、キーを打って画面を見る | 30秒 |

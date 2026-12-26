@@ -83,6 +83,17 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     };
     let programs = compile(root, &chosen)?;
     let mut failed = vec![];
+    let mut unseen = vec![];
+    if args.is_empty() {
+        for name in prepared::names(root).into_iter().filter(|name| with.iter().all(|m| m.name != *name)) {
+            if prepared::ready(root, &name).is_none() {
+                println!("{name} was prepared for another version of this engine: pixi run prepare {name}");
+                failed.push(name);
+            } else {
+                unseen.push(name);
+            }
+        }
+    }
     for check in chosen {
         let models: Vec<_> = if check.needs_model() { with.iter().map(Some).collect() } else { vec![None] };
         for model in models {
@@ -92,6 +103,9 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
                 failed.push(name);
             }
         }
+    }
+    if !unseen.is_empty() {
+        println!("NOT CHECKED, as their files are in none of your folders (pixi run models FOLDER...): {}", unseen.join(", "));
     }
     if failed.is_empty() {
         println!("all is right");
@@ -155,6 +169,14 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
 }
 
 fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<&Model>) -> Result<i32, Problem> {
+    if let Some(model) = model {
+        let ready = prepared::ready(root, &model.name).ok_or("the model is not prepared: pixi run prepare MODEL")?;
+        // else this would check what the files were, not what they are. The kernels are of no matter without the GPU
+        if ready.is_old(root, if check.gpu { "" } else { "models/" }) {
+            println!("our files have changed since the model was prepared: pixi run prepare {}", model.name);
+            return Ok(1);
+        }
+    }
     let mut folder = None;
     let mut ram = 8;
     let cases = root.join("tests/cases");
@@ -194,7 +216,7 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
             folder = Some(new);
         }
     }
-    let from_env = Limits::from_env();
+    let from_env = Limits::from_env()?;
     let code = limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram)), watch: true, stdin: false, ..from_env });
     if let Some(folder) = folder {
         fs::remove_dir_all(folder)?;

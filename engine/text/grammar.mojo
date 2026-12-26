@@ -141,6 +141,31 @@ struct Grammar(Movable):
             self.all[i].less = n
         return self.all[i].less
 
+    def endings(self) -> List[Bool]:
+        """Of every piece, whether anything at all can be written that fits it. A choice out of nothing has no such text, nor has a piece
+        that always contains itself."""
+        var can = List[Bool](length=len(self.all), fill=False)
+        var more = True
+        while more:  # a piece can be made of later ones, if it has a name
+            more = False
+            for i in range(len(self.all)):
+                if can[i]:
+                    continue
+                ref p = self.all[i]
+                var now = p.kind == ALL
+                if p.kind == ONE:
+                    now = p.set.reduce_or() != 0
+                elif p.kind == TIMES:
+                    now = p.low == 0 or (can[p.parts[0]] and (p.high == ALWAYS or p.high >= p.low))
+                else:
+                    for part in p.parts:
+                        if can[part] != now:
+                            now = not now
+                            break
+                can[i] = now
+                more = more or now
+        return can^
+
     def quoted(mut self, low: Int, high: Int) -> Int:
         return self.every([self.text('"'), self.times(self.character, low, high), self.text('"')])
 

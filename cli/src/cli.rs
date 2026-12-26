@@ -39,7 +39,7 @@ fn engine(root: &Path) -> Result<PathBuf, Problem> {
     fs::create_dir_all(root.join("data/bin"))?;
     let new = root.join("data/bin/llm.new");
     let command = words([&"mojo", &"build", &"-I", &root.join("engine"), &"-I", &root, &root.join("engine/main.mojo"), &"-o", &new]);
-    let code = limited::run(&command, &Limits { stdin: false, ..Limits::from_env() })?;
+    let code = limited::run(&command, &Limits { stdin: false, ..Limits::from_env()? })?;
     if code != 0 {
         return Err(format!("mojo build failed with status {code}").into());
     }
@@ -66,7 +66,7 @@ fn make_ready(root: &Path, model: &Model, fp8_kv: Option<bool>) -> Result<i32, P
     if fp8_kv {
         command.push("--fp8-kv".into());
     }
-    let from_env = Limits::from_env();
+    let from_env = Limits::from_env()?;
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(14)), stdin: false, ..from_env })
 }
 
@@ -82,7 +82,7 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
     let bin = engine(root)?;
     let model = models::find_file(root, name)?;
     match prepared::ready(root, &model.name) {
-        Some(ready) if ready.is_old(root) => {
+        Some(ready) if ready.is_old(root, "") => {
             eprintln!("(the model's definition has changed since it was prepared: pixi run prepare {name})");
         }
         Some(_) => {}
@@ -103,6 +103,6 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let start = get_ready(root, name)?;
     let mut command = words([&start.bin, &start.model.file, &"--data", &root.join("data")]);
     command.extend(rest.iter().map(OsString::from));
-    let from_env = Limits::from_env();
+    let from_env = Limits::from_env()?;
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(start.ram)), ..from_env })
 }

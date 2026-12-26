@@ -28,7 +28,7 @@ A question has
     most                         tokens to write, or null
     temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
 
-Questions wait for each other. There is one thread: it looks between two tokens whether something has come, which takes microseconds.
+Questions wait for each other. There is one thread: it looks between two tokens whether something has come, which takes far less than a token.
 What others print goes to the second output, so that nothing gets between these lines.
 """
 
@@ -187,6 +187,10 @@ struct Service(Movable):
             if len(a.written) == 1:
                 before = e.counters()
             self.look(tok, 0)
+        if a.stuck:  # only this question's fault: the engine goes on with the others
+            print("a question failed:", a.stuck, flush=True)
+            self.pipe.fail(job.number, 500, String("the answer could not go on: ", a.stuck))
+            return
         var read = a.reading_ms()
         var each = a.token_ms()
         if not self.left:

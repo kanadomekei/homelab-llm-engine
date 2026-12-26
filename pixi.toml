@@ -37,7 +37,7 @@ chat = { cmd = "data/cargo/release/llm-cli chat", depends-on = ["_cli"], descrip
 serve = { cmd = "data/cargo/release/llm-cli serve", depends-on = ["_cli"], description = "Answers programs made for OpenAI's API: [MODEL] [settings]" }
 say = { cmd = "data/cargo/release/llm-cli say", depends-on = ["_cli"], description = "Answers once and shows the speed: MODEL TEXT" }
 prepare = { cmd = "data/cargo/release/llm-cli prepare", depends-on = ["_cli"], description = "Prepares a model again, after a change in models/ or kernels/: MODEL [--fp8-kv on|off]" }
-models = { cmd = "data/cargo/release/llm-cli models", depends-on = ["_cli"], description = "Shows the models: [the folder they are in, only the first time]" }
+models = { cmd = "data/cargo/release/llm-cli models", depends-on = ["_cli"], description = "Shows the models: [the folders they are in, only the first time]" }
 
 # For development
 check = { depends-on = ["lint", "test-cli-code", "test-quick", "test-serving", "test-chat"], description = "All checks that need no GPU" }

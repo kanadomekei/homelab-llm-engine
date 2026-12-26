@@ -24,6 +24,7 @@ struct Form(Movable):
     """Everything that may come next in a grammar. A state is a set of stacks: what is still to be written, nearest first."""
 
     var g: Grammar
+    var can: List[Bool]  # whether a text fits a piece of it at all; the others are never begun, so there is always a way on
     var tops: List[Int]  # a stack is its top piece, and the stack below it
     var rests: List[Int]
     var stacks: Dict[Int, Int]  # top << 32 | rest -> its number
@@ -41,6 +42,9 @@ struct Form(Movable):
         if schema.exists():
             var s = Schema(schema)
             form = s.of(self.g, schema)
+        self.can = self.g.endings()
+        if not self.can[form]:
+            raise Error("no answer can fit the schema")
         self.tops = [-1]
         self.rests = [-1]
         self.stacks = Dict[Int, Int]()
@@ -88,11 +92,12 @@ struct Form(Movable):
             elif kind == ANY or kind == NAMED:
                 var parts = self.g.all[top].parts.copy()
                 for p in parts:
-                    todo.append(self.push(p, rest))
+                    if self.can[p]:
+                        todo.append(self.push(p, rest))
             else:
                 if self.g.all[top].low == 0:
                     todo.append(rest)
-                if self.g.all[top].high != 0:
+                if self.g.all[top].high != 0 and self.can[self.g.all[top].parts[0]]:
                     var less = self.g.after_one(top)
                     var again = self.push(less, rest)
                     todo.append(self.push(self.g.all[top].parts[0], again))

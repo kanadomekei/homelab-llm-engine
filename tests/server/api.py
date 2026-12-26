@@ -316,6 +316,19 @@ broken = {"name": "x", "schema": {"type": "string", "pattern": "a+"}}
 refused(
     "a schema with something unknown", 400, response_format={"type": "json_schema", "json_schema": broken}
 )
+never = {"type": "object", "properties": {"a": {"enum": []}}, "required": ["a"]}
+together = [
+    threading.Thread(target=lambda: results.append(ask("What is 8 plus 1? Only the number."))),
+    threading.Thread(
+        target=refused,
+        args=("a schema that nothing fits", 400),
+        kwargs={"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": never}}},
+    ),
+]
+results.clear()
+[t.start() for t in together]
+[t.join() for t in together]
+check("and the question beside it is answered", results and "9" in results[0].choices[0].message.content)
 refused("too long", 400, messages="word " * 40000)
 refused("a wrong temperature", 400, temperature=9)
 refused("no messages", 400, messages=[])

@@ -1,4 +1,4 @@
-//! Which models there are: GGUF files in the user's folder, and which of them have been prepared.
+//! Which models there are: GGUF files in the user's folders, and which of them have been prepared.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,11 +26,11 @@ pub fn is_extra_split_part(name: &str) -> bool {
     part != "00001"
 }
 
-/// Returns all GGUF files in the configured model folder (up to depth 2), excluding secondary split parts.
+/// All GGUF files in the user's folders and the folders in these, without the later parts of split ones. Of two with one name, the one in
+/// the folder that was named first: a prepared model is known by its name.
 pub fn all_gguf(root: &Path) -> Result<Vec<Model>, Problem> {
-    let folder = fs::read_to_string(root.join("data/model_folder")).map_err(|_| "Say once where your GGUF files are:  pixi run models FOLDER")?;
-    let folder = PathBuf::from(folder.trim_end_matches('\n'));
-    let mut files = files_in(&folder);
+    let folders = fs::read_to_string(root.join("data/model_folder")).map_err(|_| "Say once where your GGUF files are:  pixi run models FOLDER...")?;
+    let mut files: Vec<_> = folders.lines().filter(|line| !line.is_empty()).flat_map(|folder| files_in(Path::new(folder))).collect();
     let inner: Vec<_> = files.iter().filter(|f| f.is_dir()).flat_map(|f| files_in(f)).collect();
     files.extend(inner);
     let mut out: Vec<Model> = files
@@ -39,7 +39,9 @@ pub fn all_gguf(root: &Path) -> Result<Vec<Model>, Problem> {
         .filter(|f| !f.file_name().and_then(|n| n.to_str()).is_some_and(is_extra_split_part))
         .filter_map(|file| Some(Model { name: file.file_stem()?.to_str()?.to_string(), file }))
         .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    let place = |m: &Model| folders.lines().position(|folder| m.file.starts_with(folder));
+    out.sort_by(|a, b| (&a.name, place(a), &a.file).cmp(&(&b.name, place(b), &b.file)));
+    out.dedup_by(|a, b| a.name == b.name);
     Ok(out)
 }
 
@@ -77,16 +79,18 @@ pub fn find_file(root: &Path, query: &str) -> Result<Model, Problem> {
     Err(format!("{} models have \"{query}\" in their names:{names}", like.len()).into())
 }
 
-/// Records the model folder if provided, then prints prepared and unprepared GGUF models.
-pub fn list_models(root: &Path, folder: Option<&str>) -> Result<(), Problem> {
-    if let Some(dir) = folder {
-        let p = Path::new(dir);
-        if !p.is_dir() {
-            return Err(format!("there is no folder {dir}").into());
+/// Records the folders if there are any, then prints prepared and unprepared GGUF models.
+pub fn list_models(root: &Path, folders: &[String]) -> Result<(), Problem> {
+    if !folders.is_empty() {
+        let mut lines = String::new();
+        for folder in folders {
+            if !Path::new(folder).is_dir() {
+                return Err(format!("there is no folder {folder}").into());
+            }
+            lines += &format!("{}\n", fs::canonicalize(folder)?.display());
         }
         fs::create_dir_all(root.join("data"))?;
-        let real = fs::canonicalize(p)?;
-        fs::write(root.join("data/model_folder"), format!("{}\n", real.display()))?;
+        fs::write(root.join("data/model_folder"), lines)?;
     }
     let all = all_gguf(root)?;
     let (ready, others): (Vec<_>, Vec<_>) = all.iter().partition(|m| prepared::ready(root, &m.name).is_some());
@@ -115,6 +119,22 @@ mod tests {
         assert_eq!(find(&all, "Qwen3.6-35B"), Some(&all[1]));
         assert_eq!(find(&all, ""), None);
         assert_eq!(find(&all, "llama"), None);
+    }
+
+    #[test]
+    fn models_can_be_in_several_folders() {
+        let root = std::env::temp_dir().join(format!("llm-models-{}", std::process::id()));
+        let [one, two] = ["one", "two"].map(|name| root.join(name));
+        fs::create_dir_all(one.join("inner")).unwrap();
+        fs::create_dir_all(&two).unwrap();
+        for file in [one.join("inner/b.gguf"), two.join("b.gguf"), two.join("a.gguf")] {
+            fs::write(file, "").unwrap();
+        }
+        list_models(&root, &[&one, &two].map(|f| f.display().to_string())).unwrap();
+        let all = all_gguf(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(all.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(all[1].file.ends_with("one/inner/b.gguf"));
     }
 
     #[test]

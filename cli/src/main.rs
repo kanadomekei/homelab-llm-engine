@@ -4,7 +4,7 @@
 //!   llm-cli say MODEL TEXT... [settings]  asks one thing after the other, and shows where the time goes
 //!   llm-cli serve [MODEL] [settings]      the server, for one model or for all that are prepared
 //!   llm-cli prepare MODEL [--fp8-kv on|off]
-//!   llm-cli models [FOLDER]
+//!   llm-cli models [FOLDER...]
 //!   llm-cli test [MODEL [NAME...]]        checks the engine
 //!   llm-cli model-find NAME               the file of a model, for scripts
 //!   llm-cli model-ram NAME                how many GB of RAM the engine may take with it, for scripts
@@ -85,6 +85,7 @@ fn main() {
 
 fn run(raw: &[OsString]) -> Result<i32, Problem> {
     let [action, rest @ ..] = raw else { return Err(USAGE.into()) };
+    limited::Limits::from_env()?; // said at once, not when the first question comes
     let root = cli::find_root();
     let args: Vec<String> = rest.iter().map(|s| s.to_string_lossy().into_owned()).collect();
     match action.to_string_lossy().as_ref() {
@@ -97,7 +98,7 @@ fn run(raw: &[OsString]) -> Result<i32, Problem> {
         }
         "test" => checks::run(&root, &args),
         "prepare" => cli::prepare(&root, &args),
-        "models" => models::list_models(&root, args.first().map(String::as_str)).map(|()| 0),
+        "models" => models::list_models(&root, &args).map(|()| 0),
         "model-find" => {
             println!("{}", models::find_file(&root, args.first().ok_or(USAGE)?)?.file.display());
             Ok(0)
@@ -113,7 +114,7 @@ fn run(raw: &[OsString]) -> Result<i32, Problem> {
             println!("{}", template::Template::read(&root, &models::find_file(&root, name)?.name)?.question(&messages, 0)?);
             Ok(0)
         }
-        "limit" => limited::run(rest, &limited::Limits::from_env()),
+        "limit" => limited::run(rest, &limited::Limits::from_env()?),
         other => Err(format!("there is no \"{other}\"; {USAGE}").into()),
     }
 }

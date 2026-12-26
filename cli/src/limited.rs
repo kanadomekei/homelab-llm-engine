@@ -39,14 +39,19 @@ pub struct Limits {
 
 impl Limits {
     /// MEM, CPUS, NET and WATCH.
-    pub fn from_env() -> Self {
-        Self { memory: env_u64("MEM"), cpus: env_u64("CPUS"), net: env_flag("NET"), watch: env_flag("WATCH"), stdin: true }
+    pub fn from_env() -> Result<Self, Problem> {
+        let number = |name| whole(name, &std::env::var_os(name).unwrap_or_default().to_string_lossy());
+        Ok(Self { memory: number("MEM")?, cpus: number("CPUS")?, net: env_flag("NET"), watch: env_flag("WATCH"), stdin: true })
     }
 }
 
-/// Parses an unsigned integer environment variable if present and non-empty.
-fn env_u64(name: &str) -> Option<u64> {
-    std::env::var(name).ok().filter(|v| !v.is_empty()).and_then(|v| v.parse().ok())
+/// The number of a limit; none if nothing is said. A limit that cannot be read must not become another one in silence.
+fn whole(name: &str, value: &str) -> Result<Option<u64>, Problem> {
+    match value.parse() {
+        _ if value.is_empty() => Ok(None),
+        Ok(n @ 1..=9999) => Ok(Some(n)),
+        _ => Err(format!("{name}={value} cannot be used: it needs a whole number from 1 to 9999, such as {name}=12").into()),
+    }
 }
 
 /// Returns whether a boolean-style environment variable is set and non-empty.
@@ -152,4 +157,18 @@ fn check_memory_low() -> Option<(u64, u64)> {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     if free_mib < 4000 || (free_mib < 8000 && pressure > 35) { Some((free_mib, pressure)) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_is_a_whole_number_or_an_error() {
+        assert_eq!(whole("MEM", "").unwrap(), None);
+        assert_eq!(whole("MEM", "12").unwrap(), Some(12));
+        for wrong in ["abc", "12GB", "0", "-1", "1.5", " 12", "99999999999999999999"] {
+            assert!(whole("MEM", wrong).unwrap_err().to_string().contains(wrong), "{wrong}");
+        }
+    }
 }

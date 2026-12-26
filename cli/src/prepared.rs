@@ -30,6 +30,14 @@ pub fn ready(root: &Path, model: &str) -> Option<Ready> {
     any(root, model).filter(|r| r.version == VERSION && r.tools == tools(root))
 }
 
+/// The names of all, also of those that this engine cannot run.
+pub fn names(root: &Path) -> Vec<String> {
+    let all = fs::read_dir(root.join("data/prepared")).into_iter().flatten().flatten();
+    let mut out: Vec<_> = all.filter(|f| f.path().join("ready.json").exists()).filter_map(|f| f.file_name().into_string().ok()).collect();
+    out.sort();
+    out
+}
+
 /// Also one from another version.
 pub fn any(root: &Path, model: &str) -> Option<Ready> {
     let about: Value = serde_json::from_slice(&fs::read(folder(root, model).join("ready.json")).ok()?).ok()?;
@@ -48,9 +56,10 @@ impl Ready {
         self.ram + 7
     }
 
-    /// Whether our files have changed since.
-    pub fn is_old(&self, root: &Path) -> bool {
-        self.sources.iter().any(|(path, number)| fs::read(root.join(path)).map(|bytes| number_of(&bytes)).ok().as_ref() != Some(number))
+    /// Whether our files have changed since: those in this folder, or all.
+    pub fn is_old(&self, root: &Path, folder: &str) -> bool {
+        let mut there = self.sources.iter().filter(|(path, _)| path.starts_with(folder));
+        there.any(|(path, number)| fs::read(root.join(path)).map(|bytes| number_of(&bytes)).ok().as_ref() != Some(number))
     }
 }
 
@@ -98,6 +107,25 @@ mod tests {
     fn the_versions_of_mojo_and_max_are_found() {
         let tools = tools(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
         assert!(tools.starts_with("mojo = \"==") && tools.contains("\nmax = ") && tools.lines().count() == 2, "{tools}");
+    }
+
+    #[test]
+    fn a_change_makes_what_was_made_with_it_old() {
+        let root = std::env::temp_dir().join(format!("llm-prepared-{}", std::process::id()));
+        for folder in ["kernels", "models", "data/prepared/m"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("kernels/a.mojo"), "a").unwrap();
+        fs::write(root.join("models/b.py"), "b").unwrap();
+        let sources = serde_json::json!({"kernels/a.mojo": number_of(b"a"), "models/b.py": number_of(b"b")});
+        let about = serde_json::json!({"version": VERSION, "ram": 1, "fp8_kv": false, "sources": sources, "tools": ""});
+        fs::write(root.join("data/prepared/m/ready.json"), about.to_string()).unwrap();
+        let old = |folder| ready(&root, "m").unwrap().is_old(&root, folder);
+        assert_eq!((names(&root), old("")), (vec!["m".to_string()], false));
+        fs::write(root.join("kernels/a.mojo"), "changed").unwrap();
+        let after = (old(""), old("kernels/"), old("models/"));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(after, (true, true, false));
     }
 
     #[test]
