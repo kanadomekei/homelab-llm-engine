@@ -1,0 +1,17 @@
+# The questions of lm-eval's gsm8k, with a clear request for the answer
+task: sums_en
+dataset_path: openai/gsm8k
+dataset_name: main
+test_split: test
+output_type: generate_until
+doc_to_text: "{{question}}\n\nWork it out step by step. Then write a last line with only the number: Answer: NUMBER"
+doc_to_target: "{{answer.split('####')[-1]|trim}}"
+process_results: !function sums.english
+generation_kwargs:
+  until: []
+metric_list:
+  - metric: right
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 1

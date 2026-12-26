@@ -115,7 +115,7 @@ kernels/      GPUの計算（Mojo）
 models/       モデルの定義と準備（Python）。1系統1ファイルが families/、共通の部品は shared/
 tests/        検査。engine/ はエンジン（Mojo）、server/ は窓口とチャット（Python）、cases/ は見本
 tools/        新しいモデルを足すときの道具（1層ずつ比べる、見本を作る、VRAMを測る）
-benchmarks/   速さの測定
+benchmarks/   速さと賢さの測定。exams/ は試験の問題と採点のしかた
 docs/         今の説明。これまでの記録は log/
 data/         準備したモデルなど。Gitに入れない
 pixi.toml     道具の版と、命令の一覧
@@ -202,6 +202,7 @@ pixi.toml     道具の版と、命令の一覧
 | `pixi run reference gpt-oss` | 検査の見本にする llama.cpp の答えを記録する（Dockerが必要） | 数分 |
 | `pixi run bench` | 動いている窓口の速さを測る。ほかのエンジンの窓口も測れる | 2分 |
 | `pixi run bench-llama gpt-oss 8080 2` | 同じことを llama.cpp で（8080は置き場のMiB。Dockerが必要） | 2分 |
+| `pixi run score gpt-oss` | **問題を解かせて点数を付ける。** 前に受けた試験があれば、違う結果になった問題も出す。`full` を付けると詳しい試験、`--think` を付けると考えてから答える（[説明](docs/log/tools.md)） | 4分 |
 | `pixi run lint`、`pixi run format` | Pythonのコードの間違いを探す、直す | 数秒 |
 | `pixi run sizes`、`pixi run clean` | ディスクの使い方を見る、作り直せるものを消す | 数秒 |
 
@@ -235,5 +236,6 @@ llama.cpp を動かすには、`ghcr.io/mostlygeek/llama-swap:cuda` イメージ
 - 同じファイルのQwenの単語の分け方は、[Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) の `tokenizer.json`（Apache License 2.0）のものです。
 - `kernels/attention/delta.mojo` の計算式は、Hugging Face [Transformers](https://github.com/huggingface/transformers)（Apache License 2.0）の `torch_recurrent_gated_delta_rule` と同じものです。
 - `cli/` は、Rustの公開部品を使っています（`cli/Cargo.toml`）。会話の組み立ては、Armin Ronacherさんの [minijinja](https://github.com/mitsuhiko/minijinja)（Apache License 2.0）です。
+- `pixi run score` は、EleutherAIの [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness)（MIT License）を使います。問題集とともに、最初に使ったときに取得します。
 - MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
 - 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。
