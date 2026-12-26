@@ -10,13 +10,13 @@
       ↓ 一部を差し替える
 自作の部品の呼び出し      エキスパート、行列、注意機構      models/shared/
       ↓ MAXが1つのグラフにする（MLIRで書かれたコンパイラ）
-GPUの処理（Mojo）         自作の8つの処理                 kernels/
+GPUの処理（Mojo）         自作カスタムop群＋Workspace      kernels/
       ↓ 設計図と重みをファイルに保存                      models/__main__.py
 ── 普段（Pythonは要らない） ──
-サーバー（Rust）          エンジンの起動、切り替え、停止     server/
-      ↓ HTTP。チャットのときはエンジンを直接起動
-エンジン（Mojo）          会話、窓口、エキスパートの読み込み  engine/
-      ↓ MAXのC言語用の入口。1トークンずつのときは記録して再生
+CLI・サーバー（Rust）     ビルド、モデル管理、制限実行、HTTP窓口  server/
+      ↓ HTTP または 直接起動（systemd-run 制限付き）
+エンジン（Mojo）          core/（推論・記憶）・text/（文字）・front/（窓口）  engine/
+      ↓ MAXのC言語用の入口。サイズ別（1・2・4・8語）に記録して再生
 GPU
 ```
 
@@ -33,15 +33,17 @@ LLVMは、いろいろな言語といろいろなCPUの間に共通の層を1つ
 | 機能 | 使い方 | 利点 |
 |---|---|---|
 | **MAXのモデル集** | Gemma 4とgpt-ossの層の組み立て、位置情報、正規化を借りる | 1モデル約200行で済む。モデルの細かい決まりを自分で書き写さなくてよい。設計図がないモデル（Qwen3.6、LFM2.5）も、MAXの部品を組み合わせて約250行で書けた |
-| **独自の部品（custom extensions）** | 8つの処理をMojoで書き、グラフに入れる | MAX本体を改造しない。自作の部品とMAXの部品が1つのグラフになり、まとめてコンパイルされる |
+| **独自の部品（custom extensions）** | 行列積・MoE・注意機構・DeltaNet・Mixer 融合をMojoで書き、グラフに入れる | MAX本体を改造しない。自作の部品とMAXの部品が1つのグラフになり、まとめてコンパイルされる |
+| **MAX `Workspace`（一時作業領域）** | `product.linear`・`dense`・`attention.*`・`delta.step`・`expert_cache.moe` の作業バッファを `extensibility.workspace.Workspace` で要求 | グラフ定義からダミー出力テンソルを排除でき、コンパイラが一時領域の寿命・再利用を自動計画する |
 | **差し替えられる部品（`trait`・`DType`）** | 重みの形式（8bit、Q4_0、MXFP4、Q4_K）やKVキャッシュの形式（BF16、FP8 `e4m3fn`）をコンパイル時に差し替える | 形式を足すとき、掛け算や注意機構の本体を直さなくてよい。実行時のコストはゼロ |
 | **コンパイル時の引数（`comptime`、`[...]`）** | 活性化（SiLU、GELU、上限付き）、頭の数、窓、バイアスの有無、Qwen4の4本枝の融合（`mixer.up_mix`）、ターゲットGPU分岐（`arch.mojo`） | 1つのコードから、モデルやGPUごとに専用の処理ができる。実行中の条件分岐がなくなる |
 | **最新レイアウト型（`TileTensor`）** | 共有メモリのタイルに `TileTensor`＋`row_major[...]` を適用 | 2次元添字で安全に書け、速度低下もゼロ |
-| **命令の隔離（`arch.mojo`）** | 行列専用の回路（`mma_s8`）と8bit内積（`dp4a_s8`）の2箇所だけを `arch.mojo` に隔離（`prmt` は標準 `byte_permute` を使用） | MAXの標準にない8bit整数命令だけを残し、アルゴリズム本体はGPU非依存に保てる |
-| **MAXの公開されている部品** | `max.gpu.compute.mma`、`warp`、`byte_permute` など | 命令の細かい並び順を自分で書かなくてよい |
+| **命令とポインタの隔離（`arch.mojo` / `pointers.mojo`）** | 行列専用の回路（`mma_s8`）と8bit内積（`dp4a_s8`）の2箇所だけを `arch.mojo` に隔離（`prmt` は標準 `byte_permute` を使用）。カーネル引数のポインタ変換と `Workspace` スライスを `pointers.mojo` に集約 | MAXの標準にない8bit整数命令だけを残し、アルゴリズム本体はGPU非依存・簡潔に保てる |
+| **MAXの公開されている部品** | `max.gpu.compute.mma`、`warp`、`byte_permute`、`gather_variable_rows` など | 命令の細かい並び順や可変長ロジット抽出を自分で書かなくてよい |
 | **保存した設計図（MEF）とC言語用の入口** | 準備で作った設計図を、Mojoのエンジンが `libmax.so` で動かす | 普段の実行にPythonもコンパイルも要らない。起動が3〜5倍速い（[記録](log/mojo-only.md)） |
+| **Rust 統合 CLI と責務分離（`server/`・`engine/`）** | モデル検索・自動準備・エンジン自動ビルド・`systemd-run` 制限・HTTP 窓口を単一の Rust バイナリに統合し、`engine/` を `core/`・`text/`・`front/` の3層に分離 | Bash スクリプトとモデル検索の二重管理を廃止し、依存方向を一方通行に保てる |
 | **MojoのSIMDと並列処理** | エキスパートの並べ替え、Qwen4のSSD上n-gram表の並列読み込み、言葉の選択 | 10〜18GBのエキスパートを5〜13秒で読み込み、SSDのランダム読み込み待ちも大幅短縮 |
-| **サイズ別の記録と再生（capture / replay）** | 1・2・4・8トークンのそれぞれを別キーでCUDA Graphに記録して1回で再生 | 1トークン生成だけでなく、2〜8トークンの一括検証（N-gram先読み）も最大2倍高速化 |
+| **サイズ別の記録と再生 ＋ N-gram 投機的デコード** | 1・2・4・8トークンを別キーでCUDA Graphに記録し、Gemma 4・gpt-oss・Qwen3.6・Qwen4 の全モデルで4トークン一括検証。DeltaNet等の固定状態モデルはGPU内スナップショット（約0.13ms）でロールバック | 追加VRAMほぼゼロで、繰り返し・コード編集などの生成速度を1.1〜2倍に向上 |
 | **SSD永続KVキャッシュ** | 長い会話の先頭を `data/prepared/<model>/kv/` に原子的保存し、再起動・モデル切替後に復帰 | FP8 KVと組み合わせると、2,200トークン超の再起動後復帰が約75ms（11倍以上高速） |
 | **メモリの管理（memory manager）** | 使う量をエンジンが先に計算して、MAXに上限として伝える | 置けるだけエキスパートを置き、他のプログラムの分は残す |
 | **固定したRAM（pinned）** | エキスパート全部と、離れている会話 | GPUが直接読める |
