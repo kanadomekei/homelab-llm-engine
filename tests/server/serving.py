@@ -30,9 +30,9 @@ def check(name, ok, seen=""):
     print(f"{'OK  ' if ok else 'FAIL'} {name}   {str(seen)[:200]}", flush=True)
 
 
-def send(method, path, body=None, key=KEY, kind="application/json"):
+def send(method, path, body=None, key=KEY, kind="application/json", **more):
     c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=120)
-    c.request(method, path, body, {"Authorization": f"Bearer {key}", "Content-Type": kind})
+    c.request(method, path, body, {"Authorization": f"Bearer {key}", "Content-Type": kind} | more)
     return c
 
 
@@ -142,6 +142,10 @@ try:
     check("five questions at once for two models", all("東京" in str(a) for a in answers), answers)
     changes = sum("starting" in s for s in said[-200:])
     check("without changing back and forth", changes <= 6, f"{changes} starts in all")
+
+    page = call("POST", "/unload", Origin="https://example.com")[0]
+    check("a web page from elsewhere cannot stop it", page == 403 and running(), page)
+    check("one from this PC may ask", call("GET", "/v1/models", Origin="http://localhost:3000")[0] == 200)
 
     # A stream, during which another model is asked for
     now, other = (A, B) if A in running() else (B, A)

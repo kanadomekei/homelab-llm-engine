@@ -10,7 +10,7 @@
 //!   POST /load                   starts a model: {"model"}; returns "model", "length" and "thinking"
 //!   POST /ask                    {"model", "question"}, a question as `Template::question` wants it; returns the engine's lines
 //!
-//! With ENGINE_API_KEY in the environment, everything but /health needs that key.
+//! With ENGINE_API_KEY in the environment, everything but /health needs that key. Web pages from elsewhere are refused with or without one.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ use std::task::{Context, Poll};
 
 use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::body::{Body, Bytes, Frame, Incoming};
-use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap};
+use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap, ORIGIN};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -78,6 +78,9 @@ impl Front {
     }
 
     async fn try_to(&self, request: Request<Incoming>) -> Result<Answer, Refused> {
+        if request.headers().get_all(ORIGIN).iter().any(|origin| is_foreign(origin.as_bytes())) {
+            return Err(refused(StatusCode::FORBIDDEN, "", "web pages from elsewhere may not use this server"));
+        }
         let path = request.uri().path().to_string();
         if request.method() == Method::GET && path == "/health" {
             return Ok(whole(StatusCode::OK, json!({"status": "ok", "running": self.engine.now().map(|now| now.0)})));
@@ -299,6 +302,15 @@ fn whole(status: StatusCode, content: Value) -> Answer {
     new_answer(status, "application/json", Either::Left(Full::new(content.to_string().into())))
 }
 
+/// Whether a browser sends this for a web page that is not from this PC. Such a page could stop the engine, or even ask it, if its name was
+/// made to lead here. Other programs send no origin, or one that is not http.
+fn is_foreign(origin: &[u8]) -> bool {
+    let Ok(origin) = str::from_utf8(origin) else { return true };
+    let Some(place) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else { return origin == "null" };
+    let name = place.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(place, |(name, _)| name);
+    !["localhost", "127.0.0.1", "[::1]"].contains(&name)
+}
+
 /// Always takes as long, so that the time says nothing about the key.
 fn same(a: &[u8], b: &[u8]) -> bool {
     let wrong = a.iter().enumerate().fold(a.len() ^ b.len(), |wrong, (i, x)| wrong | usize::from(x ^ b[i % b.len()]));
@@ -307,7 +319,17 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::same;
+    use super::{is_foreign, same};
+
+    #[test]
+    fn pages_from_elsewhere_are_known() {
+        for ours in ["http://localhost", "http://localhost:3000", "https://127.0.0.1:8090", "http://[::1]:80", "http://[::1]", "app://chat"] {
+            assert!(!is_foreign(ours.as_bytes()), "{ours}");
+        }
+        for other in ["https://example.com", "http://example.com:8090", "http://localhost.example.com", "http://127.0.0.1.example.com:80", "null"] {
+            assert!(is_foreign(other.as_bytes()), "{other}");
+        }
+    }
 
     #[test]
     fn only_the_whole_key_is_right() {

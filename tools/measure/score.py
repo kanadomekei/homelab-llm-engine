@@ -29,6 +29,9 @@ EXAMS = {  # name: (what it is, which of its marks counts). The sums are in tool
     "ifeval": ("follows instructions, English", "prompt_level_strict_acc"),
 }
 QUICK, FULL = (["sums_en", "sums_ja"], 50), (list(EXAMS), 250)
+START = (
+    1000  # seconds; the engine's own limit is 900, as the first time it is compiled and the model prepared
+)
 MOST = 4096  # tokens in one answer, with what the model thinks
 
 
@@ -103,7 +106,7 @@ def call(port, path, body=None):
     data = None if body is None else json.dumps(body).encode()
     try:
         url, kind = f"http://127.0.0.1:{port}{path}", {"Content-Type": "application/json"}
-        with urllib.request.urlopen(urllib.request.Request(url, data, kind), timeout=600) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, data, kind), timeout=START) as r:
             return json.load(r)
     except (OSError, ValueError):
         return None
