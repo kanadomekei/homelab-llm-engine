@@ -56,16 +56,23 @@ pub fn prepare(root: &Path, args: &[String]) -> Result<i32, Problem> {
         [name, setting, value] if setting == "--fp8-kv" && ["on", "off"].contains(&value.as_str()) => (name, Some(value == "on")),
         _ => return Err("usage: pixi run prepare MODEL [--fp8-kv on|off]".into()),
     };
-    make_ready(root, &models::find_file(root, name)?, fp8_kv)
+    let model = models::find_file(root, name)?;
+    match prepared::ready(root, &model.name) {
+        // this takes seconds, all of it a minute or two
+        Some(ready) if ready.old(root) == ["text"] && fp8_kv.is_none_or(|wanted| wanted == ready.fp8_kv) => make(root, &model, Some("--only-text")),
+        _ => make_ready(root, &model, fp8_kv),
+    }
 }
 
 fn make_ready(root: &Path, model: &Model, fp8_kv: Option<bool>) -> Result<i32, Problem> {
     let fp8_kv = fp8_kv.unwrap_or_else(|| prepared::any(root, &model.name).is_some_and(|r| r.fp8_kv));
     eprintln!("preparing {}, once{}", model.name, if fp8_kv { " (conversations in 8 bits)" } else { "" });
+    make(root, model, fp8_kv.then_some("--fp8-kv"))
+}
+
+fn make(root: &Path, model: &Model, setting: Option<&str>) -> Result<i32, Problem> {
     let mut command = words([&"python", &"-u", &"-m", &"models", &model.file, &prepared::folder(root, &model.name)]);
-    if fp8_kv {
-        command.push("--fp8-kv".into());
-    }
+    command.extend(setting.map(OsString::from));
     let from_env = Limits::from_env()?;
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(14)), stdin: false, ..from_env })
 }
@@ -82,7 +89,7 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
     let bin = engine(root)?;
     let model = models::find_file(root, name)?;
     match prepared::ready(root, &model.name) {
-        Some(ready) if ready.is_old(root, "") => {
+        Some(ready) if !ready.old(root).is_empty() => {
             eprintln!("(the model's definition has changed since it was prepared: pixi run prepare {name})");
         }
         Some(_) => {}

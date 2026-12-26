@@ -1,16 +1,18 @@
-"""Prepares a model once, so that the engine can run it without Python. Usage: python -m models MODEL.gguf OUT_DIR [--fp8-kv]    (pixi run prepare does it)
+"""Prepares a model once, so that the engine can run it without Python. Usage: python -m models MODEL.gguf OUT_DIR [--fp8-kv | --only-text]    (pixi run prepare does it)
 
 Python and MAX's Python library are good at putting a model together from parts, and that is all they do here. OUT_DIR gets
 
     graph.mef      the model as a compiled graph, with our GPU operations in it. How many experts are in VRAM, and how long a
                    conversation can be, stay open.
     weights.bin    all weights but the experts and the word table, which the engine reads from the model's own file
-    tokens.bin     what turns text into tokens and back
     model.json     sizes, and where everything is
+    tokens.bin     what turns text into tokens and back
+    tokens.json    where that is in tokens.bin, and how the model ends its answers
     chat.json      the chat template, with which the CLI makes one text of a conversation
     ready.json     what the CLI wants to know before it starts the engine. It comes last: without it the folder is not complete
 
-Everything is made in a folder beside OUT_DIR and takes the old files' place at the end. Until then the old ones can be used.
+Everything is made in a folder beside OUT_DIR and takes the old files' place at the end. Until then the old ones can be used. With --only-text,
+the last three and ready.json are made again, and the rest stays.
 """
 
 import json
@@ -22,14 +24,16 @@ import numpy as np
 from max.engine import InferenceSession
 
 from models import model_class
+from models.shared.agreed import AGREED
 from models.shared.borrowed import CHUNK
-from models.shared.gguf import TYPES
+from models.shared.gguf import GGUF, TYPES
 from models.shared.modules import expert_shapes
-from models.shared.sources import sources, tools
+from models.shared.sources import model_sources, number_of, text_sources, tools
 from models.shared.tokens import save_chat, save_tokens
 
-VERSION = 5  # of these files; the same as in engine/runtime/model.mojo and cli/src/prepared.rs
-FILES = "graph.mef", "weights.bin", "tokens.bin", "model.json", "chat.json", "ready.json"
+VERSION = AGREED["prepared"]  # of these files
+TEXT_FILES = "tokens.bin", "tokens.json", "chat.json"
+MODEL_FILES = "graph.mef", "weights.bin", "model.json"
 
 
 class Pieces:
@@ -67,23 +71,37 @@ def save_graph(e, weights, out):
 # All together
 
 
-def put_in_place(new, out):
+def save_text(meta, out):
+    about = save_tokens(meta, Pieces(out / "tokens.bin"))
+    (out / "tokens.json").write_text(json.dumps(about, ensure_ascii=False))
+    save_chat(meta, out / "chat.json")
+
+
+def put_in_place(new, out, files):
     """Moves the finished files to where the engine looks for them. While they are moved, the folder counts as not complete."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "ready.json").unlink(missing_ok=True)
-    for name in FILES:
+    for name in (*files, "ready.json"):
         (new / name).rename(out / name)
     new.rmdir()
 
 
 def main(path, out, *settings):
-    if settings not in ((), ("--fp8-kv",)):
+    if settings not in ((), ("--fp8-kv",), ("--only-text",)):
         raise SystemExit(__doc__)
     out = Path(out)
     new = out.with_name(out.name + ".new")
     if new.exists():  # from a time when this was interrupted
         shutil.rmtree(new)
     new.mkdir(parents=True)
+    if settings == ("--only-text",):
+        ready = json.loads((out / "ready.json").read_text())
+        save_text(GGUF(path).meta, new)
+        ready["sources"]["text"] = text_sources()
+        (new / "ready.json").write_text(json.dumps(ready))
+        put_in_place(new, out, TEXT_FILES)
+        print(f"ready: {out}", flush=True)
+        return
     e = model_class(path)()
     e.fp8_kv = bool(settings)
     e.open(path)
@@ -128,21 +146,21 @@ def main(path, out, *settings):
         "expert_files": [
             [[tensor(n) for n in names] for names in e.expert_files(l)] for l in range(c.layers)
         ],
-        "tokens": save_tokens(f.meta, Pieces(new / "tokens.bin")),
     }
     ready = {
         "version": VERSION,
         "ram": round((sum(sizes) - on_disk) / 1e9),  # GB that can come to lie there
         "fp8_kv": e.fp8_kv,
-        "sources": sources(),
+        "sources": {"model": model_sources(), "text": text_sources()},
         "tools": tools(),
     }
     # a change in these makes this another model: conversations on the SSD belong to one of them
-    about |= {"sources": ready["sources"], "tools": ready["tools"]}
+    same = ready["sources"]["model"], ready["tools"], sizes, about["memories"]
+    about["identity"] = number_of(json.dumps(same).encode())
     (new / "model.json").write_text(json.dumps(about, ensure_ascii=False))
-    save_chat(f.meta, new / "chat.json")
+    save_text(f.meta, new)
     (new / "ready.json").write_text(json.dumps(ready))
-    put_in_place(new, out)
+    put_in_place(new, out, (*MODEL_FILES, *TEXT_FILES))
     print(f"ready: {out}", flush=True)
 
 

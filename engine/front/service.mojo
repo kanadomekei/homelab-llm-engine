@@ -22,6 +22,7 @@ Out:
 A question has
 
     prompt                       the whole conversation, as the text that the model has learned to go on with
+    plain                        places in it, as bytes, where no mark begins though its name stands there: somebody has only written it
     least                        tokens that there must be room for after it; else it fails with the code "context_length_exceeded"
     tools, begin                 the tools' descriptions, and the names of those of which the answer must call one; or null
     form                         null, or what the answer must look like: {} for any JSON object, or with a "schema"
@@ -29,13 +30,13 @@ A question has
     temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
 
 Questions wait for each other. There is one thread: it looks between two tokens whether something has come, which takes far less than a token.
-What others print goes to the second output, so that nothing gets between these lines.
+Examples of all these lines are in format/lines.txt. What others print goes to the second output, so that nothing gets between these lines.
 """
 
 from std.ffi import external_call
 
 from base.json import *
-from base.system import tenths
+from base.system import seconds, tenths
 from front.answering import Answering
 from front.question import Question, Refusal
 from runtime.engine import Engine
@@ -45,6 +46,8 @@ from text.pieces import Piece
 from text.tokenizer import Tokenizer
 
 comptime CAN_READ = 1  # POLLIN
+comptime QUIET = 60.0  # seconds without a question, after which conversations are saved
+comptime SELDOM = 300.0  # and between two such times: a long one has hundreds of MB
 comptime KINDS = ["thinking", "answer", "call", "arguments"]  # of pieces, by their numbers
 
 
@@ -106,15 +109,33 @@ struct Pipe(Movable):
         self.send(message(number, kind, content))
 
     def fail(self, number: String, status: Int, why: String, code: String = ""):
-        var about = new_object()
-        about.put("status", status)
-        about.put("code", code)
-        about.put("message", why)
-        self.send(number, "failed", about)
+        self.send(number, "failed", failure(status, why, code))
 
 
 def message(number: String, kind: String, content: Value) -> String:
     return String(number, " ", kind, " ", content.json(), "\n")
+
+
+def failure(status: Int, why: String, code: String) -> Value:
+    var out = new_object()
+    out.put("status", status)
+    out.put("code", code)
+    out.put("message", why)
+    return out^
+
+
+def ending(complete: Bool, prompt: Int, reused: Int, written: Int, reading_ms: Float64, token_ms: Float64, used: Counters) -> Value:
+    """How an answer went. `used`: the experts since its first token."""
+    var out = new_object()
+    out.put("complete", Value.of(complete))
+    out.put("prompt", prompt)
+    out.put("reused", reused)
+    out.put("written", written)
+    out.put("reading_ms", Value.real(tenths(reading_ms)))
+    out.put("token_ms", Value.real(tenths(token_ms)))
+    out.put("experts", used.needed)
+    out.put("copied", used.copied)  # fetched from RAM
+    return out^
 
 
 struct Waiting(Movable):
@@ -196,18 +217,20 @@ struct Service(Movable):
         if not self.left:
             send(a.rest(tok))
             var after = e.counters()
-            var end = new_object()
-            end.put("complete", Value.of(a.complete))
-            end.put("prompt", a.tokens())
-            end.put("reused", a.reading.reused)
-            end.put("written", len(a.written))
-            end.put("reading_ms", Value.real(tenths(read)))
-            end.put("token_ms", Value.real(tenths(each)))
-            end.put("experts", after.needed - before.needed)  # used since the first token
-            end.put("copied", after.copied - before.copied)  # and of these, fetched from RAM
-            self.pipe.send(job.number, "end", end)
+            var used = Counters(after.needed - before.needed, after.copied - before.copied)
+            self.pipe.send(job.number, "end", ending(a.complete, a.tokens(), a.reading.reused, len(a.written), read, each, used))
         var new = a.tokens() - a.reading.reused
         print(t"{a.tokens()} tokens, {new} new ones read in {tenths(read)} ms; {len(a.written)} written, {tenths(each)} ms each", "; the client left" if self.left else "", sep="", flush=True)
+
+
+def save_one(mut e: Engine) -> Bool:
+    """Puts one more conversation on the SSD, so that little is lost if the PC or the engine stops all of a sudden. Whether there may be
+    others."""
+    try:
+        return e.past.store(1) > 0
+    except problem:
+        print("a conversation could not be saved:", problem, flush=True)
+        return False
 
 
 def serve(mut e: Engine, tok: Tokenizer) raises:
@@ -215,10 +238,24 @@ def serve(mut e: Engine, tok: Tokenizer) raises:
     var about = new_object()
     about.put("length", e.length)
     s.pipe.send(String("ready ", about.json(), "\n"))
+    var unsaved = False
+    var saving = False  # one after the other, so that a question need not wait for all
+    var saved_at = -SELDOM
     while not s.pipe.over:
-        s.look(tok, -1 if len(s.queue) == 0 else 0)
+        var patience = -1
+        if len(s.queue) or saving:
+            patience = 0
+        elif unsaved:
+            patience = Int(max(QUIET, saved_at + SELDOM - seconds()) * 1000)
+        s.look(tok, patience)
         if len(s.queue) == 0:
+            if unsaved and not s.pipe.over:
+                saving = save_one(e)
+                unsaved = saving
+                saved_at = seconds()
             continue
+        unsaved = True
+        saving = False
         var job = s.queue.pop(0)
         s.now = job.number
         s.enough = False

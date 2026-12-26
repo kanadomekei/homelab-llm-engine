@@ -21,6 +21,7 @@ const AT_ONCE: usize = 4; // compilers
 enum Given {
     Nothing,       // it needs no model either
     Forms,         // tests/cases/forms.json, and no model
+    Format,        // the folder format/, and no model
     Texts,         // the recorded texts of this family of models
     Template,      // the same. This check is no program but in template.rs
     Model,         // no more than that
@@ -39,7 +40,7 @@ struct Check {
 
 impl Check {
     fn needs_model(&self) -> bool {
-        !matches!(self.given, Given::Nothing | Given::Forms)
+        !matches!(self.given, Given::Nothing | Given::Forms | Given::Format)
     }
 }
 
@@ -48,7 +49,8 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 13] = [
+const CHECKS: [Check; 14] = [
+    check("format", false, Given::Format),
     check("picking", false, Given::Nothing),
     check("forms", false, Given::Forms),
     check("places", false, Given::Nothing),
@@ -171,8 +173,8 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
 fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<&Model>) -> Result<i32, Problem> {
     if let Some(model) = model {
         let ready = prepared::ready(root, &model.name).ok_or("the model is not prepared: pixi run prepare MODEL")?;
-        // else this would check what the files were, not what they are. The kernels are of no matter without the GPU
-        if ready.is_old(root, if check.gpu { "" } else { "models/" }) {
+        // else this would check what the files were, not what they are. Without the GPU only what makes tokens matters
+        if ready.old(root).iter().any(|part| check.gpu || *part == "text") {
             println!("our files have changed since the model was prepared: pixi run prepare {}", model.name);
             return Ok(1);
         }
@@ -189,6 +191,9 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
     if check.given == Given::Forms {
         command.push(cases.join("forms.json").into());
     }
+    if check.given == Given::Format {
+        command.push(root.join("format").into());
+    }
     if let Some(model) = model {
         ram = prepared::ready(root, &model.name).ok_or("the model is not prepared: pixi run prepare MODEL")?.engine_ram() + 2;
         command.push(prepared::folder(root, &model.name).into());
@@ -196,7 +201,7 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
         fs::create_dir_all(&recorded)?;
         let file: OsString = model.file.clone().into();
         match check.given {
-            Given::Texts => command.push(texts(model)?.into()),
+            Given::Texts => command.extend([texts(model)?.into(), root.join("format").into()]),
             Given::Answers => command.extend([file, recorded.join("answers.json").into(), recorded.join("answers_long.json").into()]),
             Given::Long | Given::LongAndFolder => command.extend([file, recorded.join("answers_long.json").into()]),
             Given::LongAndTexts => {

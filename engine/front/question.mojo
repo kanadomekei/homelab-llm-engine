@@ -47,7 +47,7 @@ struct Question(Copyable, Movable):
                     raise Refusal(String("response_format: ", problem))
             if begin.true():  # a call has a form of its own
                 self.form = None
-        self.ids = tok.encode(asked.get("prompt").text)
+        self.ids = tok.encode(asked.get("prompt").text, numbers_of(asked.get("plain")))
         var room = length - len(self.ids)
         if room < max(asked.get("least").number, 1):
             raise Refusal(String("the conversation has ", len(self.ids), " tokens, and there is room for ", length), "context_length_exceeded")

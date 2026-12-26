@@ -475,6 +475,30 @@ mod tests {
     }
 
     #[test]
+    fn the_lines_of_all_languages() {
+        let lines = include_str!("../../format/lines.txt");
+        for line in lines.lines().filter_map(|line| line.strip_prefix("< ")).filter(|line| !line.starts_with("ready")) {
+            let (_, rest) = line.split_once(' ').unwrap();
+            let said = Said::parse(rest).unwrap();
+            let content = |line: &str| serde_json::from_str::<Value>(line.split_once(' ').unwrap().1).unwrap();
+            assert!(content(&said.line()) == content(rest) || matches!(said, Said::Begin { forgotten: 0 }), "{line}");
+        }
+        let template = Template::new(&json!({"template": "Hi", "bos": "", "efforts": {"": {}}})).unwrap();
+        for line in lines.lines().filter_map(|line| line.strip_prefix("> ask ")) {
+            let example: Value = serde_json::from_str(line.split_once(' ').unwrap().1).unwrap();
+            let mut body = example.clone();
+            body["messages"] = json!([{"role": "user", "content": "Hi"}]);
+            body["max_tokens"] = example["most"].clone();
+            body["tool_choice"] = if example["begin"].is_null() { Value::Null } else { "required".into() };
+            if example["form"].is_object() {
+                body["response_format"] = json!({"type": "json_schema", "json_schema": example["form"]});
+            }
+            let asked = crate::openai::Asked::new(&body, &Default::default()).unwrap();
+            assert_eq!(template.question(&asked.question, 32768).unwrap(), example);
+        }
+    }
+
+    #[test]
     fn messages_are_told_from_other_lines() {
         let (ready, length) = watch::channel(None);
         let asking = Asking::default();

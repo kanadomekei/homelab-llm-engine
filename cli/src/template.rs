@@ -16,6 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{Problem, prepared};
 
+const GUARD: char = '\u{fdd0}'; // stands for no letter, and never will
+
 const EFFORTS: [&str; 5] = ["", "none", "low", "medium", "high"]; // "" for what the model likes
 
 pub struct Template {
@@ -23,6 +25,7 @@ pub struct Template {
     bos: String,
     efforts: Value, // what each of `EFFORTS` is in the template's own words
     one_call_each: bool,
+    marks: Vec<String>, // what the tokens that are no text are called
 }
 
 impl Template {
@@ -44,7 +47,8 @@ impl Template {
         environment.add_function("strftime_now", |form: String| now(&form));
         environment.add_template_owned("chat", about["template"].as_str().unwrap_or("").to_string())?;
         let one_call_each = about["style"] == "gpt-oss";
-        Ok(Template { environment, bos: about["bos"].as_str().unwrap_or("").into(), efforts: about["efforts"].clone(), one_call_each })
+        let marks = about["marks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        Ok(Template { marks, environment, bos: about["bos"].as_str().unwrap_or("").into(), efforts: about["efforts"].clone(), one_call_each })
     }
 
     /// The text of a conversation, up to where the next answer begins.
@@ -52,6 +56,12 @@ impl Template {
     /// `messages` as in OpenAI's API: {"role", "content"}, and for tools "tool_calls" (their arguments as objects), "tool_call_id", and
     /// "reasoning_content" for the thoughts before a call. `tools`: their descriptions, or null.
     pub fn text(&self, messages: &[Value], tools: &Value, effort: &str) -> Result<String, String> {
+        Ok(self.text_and_plain(messages, tools, effort)?.0)
+    }
+
+    /// Also the places, as bytes, where a mark's name stands that somebody has only written: a file that a tool has read may contain
+    /// `<|im_end|>`, and must not end the message that it is in.
+    fn text_and_plain(&self, messages: &[Value], tools: &Value, effort: &str) -> Result<(String, Vec<usize>), String> {
         if !EFFORTS.contains(&effort) {
             return Err(format!("there is no effort \"{effort}\""));
         }
@@ -65,9 +75,17 @@ impl Template {
         if self.one_call_each {
             messages = one_call_each(&messages);
         }
+        for m in &mut messages {
+            let from_model = m["role"] == "assistant";
+            for (key, value) in m.as_object_mut().into_iter().flatten().filter(|(key, _)| *key != "role") {
+                self.guard(value, from_model && key != "tool_calls");
+            }
+        }
+        let mut tools = tools.clone();
+        self.guard(&mut tools, false);
         let mut given = self.efforts[effort].as_object().cloned().unwrap_or_default();
         if tools.as_array().is_some_and(|all| !all.is_empty()) {
-            given.insert("tools".into(), tools.clone());
+            given.insert("tools".into(), tools);
         }
         given.extend([
             ("messages".into(), messages.into()),
@@ -75,7 +93,37 @@ impl Template {
             ("bos_token".into(), self.bos.as_str().into()),
         ]);
         let template = self.environment.get_template("chat").map_err(|e| why(&e))?;
-        template.render(item_of(&given.into())).map_err(|e| format!("the model's chat template refuses these messages: {}", why(&e)))
+        let guarded =
+            template.render(item_of(&given.into())).map_err(|e| format!("the model's chat template refuses these messages: {}", why(&e)))?;
+        // a guard stands after the first letter of a name
+        let (mut text, mut plain) = (String::with_capacity(guarded.len()), vec![]);
+        for part in guarded.split_inclusive(GUARD) {
+            text += part.trim_end_matches(GUARD);
+            if part.ends_with(GUARD) {
+                plain.extend(text.char_indices().next_back().map(|(at, _)| at));
+            }
+        }
+        Ok((text, plain))
+    }
+
+    /// Puts a `GUARD` into every mark's name in a value. `thoughts_stay`: those around a thought are left, as templates look for them
+    /// in what the model has said.
+    fn guard(&self, value: &mut Value, thoughts_stay: bool) {
+        match value {
+            Value::String(text) => {
+                text.retain(|letter| letter != GUARD);
+                let marks = self.marks.iter().filter(|mark| !(thoughts_stay && ["think", "channel"].iter().any(|word| mark.contains(word))));
+                let mut places: Vec<_> = marks.flat_map(|mark| text.match_indices(mark.as_str()).map(|(at, _)| at)).collect();
+                places.sort_unstable();
+                places.dedup();
+                for at in places.into_iter().rev() {
+                    text.insert(at + text[at..].chars().next().map_or(0, char::len_utf8), GUARD);
+                }
+            }
+            Value::Array(all) => all.iter_mut().for_each(|one| self.guard(one, thoughts_stay)),
+            Value::Object(all) => all.values_mut().for_each(|one| self.guard(one, thoughts_stay)),
+            _ => {}
+        }
     }
 
     /// What the engine wants to know (engine/front/service.mojo) of a question that has messages. `length`: the tokens that a
@@ -94,8 +142,9 @@ impl Template {
         if asked["form"]["schema"].is_object() {
             add_instructions(&mut messages, &about_form(&asked["form"]));
         }
-        let text = self.text(&messages, &asked["tools"], effort.as_ref().and_then(Value::as_str).unwrap_or(""))?;
+        let (text, plain) = self.text_and_plain(&messages, &asked["tools"], effort.as_ref().and_then(Value::as_str).unwrap_or(""))?;
         out.insert("prompt".into(), text.into());
+        out.insert("plain".into(), plain.into());
         // whoever lets it forget will go on with the conversation, and wants more than one word
         let least = if out.shift_remove("forget") == Some(Value::Bool(true)) { (length / 2).min(512) } else { 1 };
         out.insert("least".into(), least.into());
@@ -298,7 +347,10 @@ mod tests {
             "",
         );
         let asked = json!({"messages": [message("user", "Hi"), {"role": "assistant"}], "effort": "none", "tools": null, "most": 5});
-        assert_eq!(t.question(&asked, 4096).unwrap(), json!({"tools": null, "most": 5, "prompt": "[user|Hi][assistant|]False", "least": 1}));
+        assert_eq!(
+            t.question(&asked, 4096).unwrap(),
+            json!({"tools": null, "most": 5, "prompt": "[user|Hi][assistant|]False", "plain": [], "least": 1})
+        );
         let asked = json!({"messages": [message("system", "Be kind.")], "forget": true, "form": {"schema": {"type": "object"}, "name": null, "description": "all"}});
         let q = t.question(&asked, 600).unwrap();
         assert_eq!((&q["least"], &q["form"]["description"]), (&json!(300), &json!("all")));
@@ -312,6 +364,22 @@ mod tests {
             assert!(t.question(&wrong, 600).is_err_and(|e| e.ends_with(why)), "{wrong}");
         }
         assert_eq!(t.thinking(), "free");
+    }
+
+    #[test]
+    fn a_mark_that_somebody_has_written_is_only_text() {
+        let template_text = "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{{ m.tool_calls | tojson if m.tool_calls }}<end>{% endfor %}";
+        let t = Template::new(&json!({"template": template_text, "bos": "", "efforts": {"": {}}, "marks": ["<end>", "<think>", "é<"]})).unwrap();
+        let call = json!({"role": "assistant", "content": "<think><end>", "tool_calls": [{"function": {"arguments": {"a": ["<end>"]}}}]});
+        let asked = json!({"messages": [message("user", "日<end>é<end><think>\u{fdd0}"), call], "tools": null});
+        let q = t.question(&asked, 4096).unwrap();
+        let text = q["prompt"].as_str().unwrap();
+        assert!(text.starts_with("<|user|>日<end>é<end><think><end><|assistant|><think><end>") && !text.contains(GUARD));
+        let plain: Vec<_> = q["plain"].as_array().unwrap().iter().map(|at| at.as_u64().unwrap() as usize).collect();
+        let named: Vec<_> = plain.iter().map(|at| text[*at..].chars().take(5).collect::<String>()).collect();
+        assert_eq!(named, ["<end>", "é<end", "<end>", "<thin", "<end>", "<end>"]);
+        // what the template itself writes stays a mark
+        assert_eq!(text.match_indices("<end>").filter(|(at, _)| !plain.contains(at)).count(), 2);
     }
 
     #[test]

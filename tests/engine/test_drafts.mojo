@@ -59,7 +59,7 @@ def main() raises:
     checks.say(len(repeated([1, 2, 3, 4, 5, 1, 2, 4], [])) == 0 and len(repeated([], [5])) == 0, "nothing without them")
 
     var about = Model(String(argv()[1]), String(argv()[2]))
-    var tok = Tokenizer(about.folder, about.tokens)
+    var tok = Tokenizer(about.folder)
     var e = Engine(about^, Settings(7200, keep=1 << 30))
     e.warm_up()
     var texts = Texts(String(argv()[3]))

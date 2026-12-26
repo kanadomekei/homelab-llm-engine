@@ -10,15 +10,15 @@ use serde_json::Value;
 
 use crate::Problem;
 
-pub const VERSION: u64 = 5; // of prepared models; the same as in models/__main__.py and engine/runtime/model.mojo
+pub const VERSION: u64 = 6; // of prepared models: format/shared.json
 
 /// `ready.json`, which models/ writes last: without it a folder is not complete.
 pub struct Ready {
     version: u64,
-    ram: u64,                          // GB of experts
-    pub fp8_kv: bool,                  // whether conversations are kept in 8 bits
-    sources: BTreeMap<String, String>, // the files of ours that it was made with
-    tools: String,                     // and Mojo and MAX
+    ram: u64,                                            // GB of experts
+    pub fp8_kv: bool,                                    // whether conversations are kept in 8 bits
+    sources: BTreeMap<String, BTreeMap<String, String>>, // the files of ours that its parts were made with
+    tools: String,                                       // and Mojo and MAX
 }
 
 pub fn folder(root: &Path, model: &str) -> PathBuf {
@@ -46,7 +46,7 @@ pub fn any(root: &Path, model: &str) -> Option<Ready> {
         ram: about["ram"].as_u64()?,
         fp8_kv: about["fp8_kv"].as_bool()?,
         tools: about["tools"].as_str().unwrap_or("").into(),
-        sources: about["sources"].as_object()?.iter().filter_map(|(path, n)| Some((path.clone(), n.as_str()?.to_string()))).collect(),
+        sources: serde_json::from_value(about["sources"].clone()).ok()?,
     })
 }
 
@@ -56,11 +56,21 @@ impl Ready {
         self.ram + 7
     }
 
-    /// Whether our files have changed since: those in this folder, or all.
-    pub fn is_old(&self, root: &Path, folder: &str) -> bool {
-        let mut there = self.sources.iter().filter(|(path, _)| path.starts_with(folder));
-        there.any(|(path, number)| fs::read(root.join(path)).map(|bytes| number_of(&bytes)).ok().as_ref() != Some(number))
+    /// Which of its parts were made with files of ours that have changed since: "model", and "text" for what turns text into tokens.
+    pub fn old(&self, root: &Path) -> Vec<&str> {
+        let now = |path: &String| fs::read(root.join(path)).map(|bytes| number_of(&what_matters(&bytes))).ok();
+        self.sources
+            .iter()
+            .filter(|(_, files)| files.iter().any(|(path, number)| now(path).as_ref() != Some(number)))
+            .map(|(part, _)| part.as_str())
+            .collect()
     }
+}
+
+/// A program without empty lines and those that only say something to people. As in models/shared/sources.py.
+fn what_matters(code: &[u8]) -> Vec<u8> {
+    let lines = code.split(|b| *b == b'\n').filter(|line| !line.trim_ascii().is_empty() && !line.trim_ascii().starts_with(b"#"));
+    lines.flat_map(|line| [line, b"\n"].concat()).collect()
 }
 
 /// The same for the same bytes only (FNV-1a).
@@ -117,26 +127,30 @@ mod tests {
         }
         fs::write(root.join("kernels/a.mojo"), "a").unwrap();
         fs::write(root.join("models/b.py"), "b").unwrap();
-        let sources = serde_json::json!({"kernels/a.mojo": number_of(b"a"), "models/b.py": number_of(b"b")});
+        let sources = serde_json::json!({"model": {"kernels/a.mojo": number_of(b"a\n")}, "text": {"models/b.py": number_of(b"b\n")}});
         let about = serde_json::json!({"version": VERSION, "ram": 1, "fp8_kv": false, "sources": sources, "tools": ""});
         fs::write(root.join("data/prepared/m/ready.json"), about.to_string()).unwrap();
-        let old = |folder| ready(&root, "m").unwrap().is_old(&root, folder);
-        assert_eq!((names(&root), old("")), (vec!["m".to_string()], false));
+        let old = || ready(&root, "m").unwrap().old(&root).join(" ");
+        assert_eq!((names(&root), old()), (vec!["m".to_string()], String::new()));
+        fs::write(root.join("kernels/a.mojo"), "# only a note\n\na").unwrap();
+        let noted = old();
         fs::write(root.join("kernels/a.mojo"), "changed").unwrap();
-        let after = (old(""), old("kernels/"), old("models/"));
+        let changed = old();
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(after, (true, true, false));
+        assert_eq!((noted.as_str(), changed.as_str()), ("", "model"));
     }
 
     #[test]
     fn all_languages_mean_the_same() {
-        let version = format!("VERSION = {VERSION}");
-        assert!(include_str!("../../models/__main__.py").contains(&format!("\n{version}")));
-        assert!(include_str!("../../engine/runtime/model.mojo").contains(&format!("\ncomptime {version}")));
-        let main = include_str!("../../engine/main.mojo");
-        for name in crate::ENGINE_SETTINGS {
-            assert!(main.contains(&format!("\"{}\"", name.trim_start_matches("--"))), "{name}");
+        let agreed: Value = serde_json::from_str(include_str!("../../format/shared.json")).unwrap();
+        assert_eq!(agreed["prepared"], VERSION);
+        let ours: Vec<_> = crate::ENGINE_SETTINGS.iter().map(|name| name.trim_start_matches("--")).collect();
+        let all = agreed["engine_settings"].as_array().unwrap();
+        assert!(all[1..].iter().eq(ours.iter()), "{all:?}"); // "data" is not for people
+        for (text, number) in agreed["numbers_of"].as_object().unwrap() {
+            assert_eq!(*number, number_of(text.as_bytes()));
         }
-        assert_eq!(number_of(b"abc"), "e71fa2190541574b"); // as in models/shared/sources.py
+        let text = |name: &str| agreed["code"][name].as_str().unwrap().as_bytes().to_vec();
+        assert_eq!(what_matters(&text("text")), text("matters"));
     }
 }

@@ -102,6 +102,11 @@ def family(meta):
     return found
 
 
+def marks_of(meta):
+    """The tokens that are not text."""
+    return [i for i, k in enumerate(meta["tokenizer.ggml.token_type"]) if k in MARKS]
+
+
 # The chat template
 
 
@@ -111,6 +116,7 @@ def save_chat(meta, path):
     words, end = meta["tokenizer.ggml.tokens"], meta["tokenizer.ggml.eos_token_id"]
     about = {
         "style": kind.style,
+        "marks": [words[i] for i in marks_of(meta) if words[i]],
         "bos": words[meta.get("tokenizer.ggml.bos_token_id", end)],
         "efforts": {"": kind.settings(None)}
         | {e: kind.settings(e) for e in ("none", "low", "medium", "high")},
@@ -172,11 +178,11 @@ def composing():
 
 
 def save_tokens(meta, pieces):
-    """Adds the arrays to `pieces`; returns what model.json says about them. Tokens are saved as the bytes that they write."""
+    """Adds the arrays to `pieces`; returns what tokens.json says about them. Tokens are saved as the bytes that they write."""
     kind = family(meta)()
     words = meta["tokenizer.ggml.tokens"]
     numbers = {w: i for i, w in enumerate(words)}
-    marks = [i for i, k in enumerate(meta["tokenizer.ggml.token_type"]) if k in MARKS]
+    marks = marks_of(meta)
     special, u32 = set(marks), lambda x: np.array(x, np.uint32)
     text = [w.encode() if i in special else kind.to_bytes(w) for i, w in enumerate(words)]
     pieces.add("text", np.frombuffer(b"".join(text), np.uint8))

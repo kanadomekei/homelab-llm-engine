@@ -1,10 +1,10 @@
 """The models the engine can run. Each file in families/ puts one together from MAX's library, our parts in shared/ and a GGUF file; `python -m models` saves it for the engine."""
 
-from models.shared.gguf import GGUF
-
 
 def model_class(path):
     """What puts a GGUF file's model together."""
+    from models.shared.gguf import GGUF
+
     kind = GGUF(path).meta["general.architecture"]
     if kind == "gemma4":
         from models.families.gemma4 import Gemma4

@@ -19,9 +19,9 @@ struct Counters(Copyable, Movable):
     var needed: Int  # experts asked for
     var copied: Int  # of these, copied from RAM
 
-    def __init__(out self):
-        self.needed = 0
-        self.copied = 0
+    def __init__(out self, needed: Int = 0, copied: Int = 0):
+        self.needed = needed
+        self.copied = copied
 
 
 struct Experts(Movable):

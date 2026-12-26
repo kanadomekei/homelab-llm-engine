@@ -6,7 +6,6 @@ What the lines mean that come in and go out is said in engine/front/service.mojo
 
 import json
 import queue
-import re
 import sys
 import threading
 import time
@@ -22,8 +21,7 @@ CHAT["efforts"] = {"": {}, "none": {"low": 1}, "low": {"low": 1}, "medium": {}, 
 def pretend_root(folder, names):
     """A folder like this repository's, with dummy models for this engine. What the CLI must have in its environment to use them."""
     root = Path(folder)
-    code = (REPOSITORY / "cli/src/prepared.rs").read_text()
-    version = int(re.search(r"VERSION: \w+ = (\d+)", code)[1])
+    version = json.loads((REPOSITORY / "format/shared.json").read_text())["prepared"]
     (root / "models").mkdir()
     for name in names:
         (root / f"models/{name}.gguf").touch()

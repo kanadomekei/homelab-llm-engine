@@ -5,7 +5,7 @@ from base.system import *
 from memory.layers import ALL, Memory
 from runtime.weights import block
 
-comptime VERSION = 5  # of the prepared files; the same as in models/__main__.py and cli/src/prepared.rs
+comptime VERSION = 6  # of the prepared files: format/shared.json
 
 
 struct Tensor(Copyable, Movable):
@@ -83,7 +83,7 @@ def hash_of(text: String) -> Int:
 
 struct Model(Movable):
     var folder: String
-    var identity: Int  # another one after another preparation: what was computed before does not fit then
+    var identity: Int  # another one if what the model computes, or how it is kept, may be another: old conversations do not fit then
     var paths: List[String]  # the model's own file, or its parts
     var chunk: Int  # the most tokens read at once
     var layers: Int
@@ -102,18 +102,21 @@ struct Model(Movable):
     var weight_names: List[String]
     var weight_places: List[Int]  # in weights.bin
     var weight_bytes: Int
-    var tokens: Value  # what the tokenizer needs
 
     def __init__(out self, var folder: String, var path: String) raises:
+        var text: String
+        try:
+            text = read_text(folder + "/model.json")
+        except problem:
+            raise Error("this model is not prepared yet: ", problem)
         var v: Value
         try:
-            var text = read_text(folder + "/model.json")
-            self.identity = hash_of(text)
             v = parse(text)
-        except:
-            raise Error("this model is not prepared yet: there is no ", folder, "/model.json")
+        except problem:
+            raise Error(folder, "/model.json is broken, prepare the model again: ", problem)
         if v["version"].number != VERSION:
             raise Error("the model was prepared by another version of the engine: prepare it again")
+        self.identity = hash_of(v["identity"].text)
         var file_sizes = numbers_of(v["file_sizes"])
         var paths = parts_of(path, len(file_sizes))
         for i in range(len(file_sizes)):
@@ -155,7 +158,6 @@ struct Model(Movable):
         self.weight_names = v["weights"].keys[].copy()
         self.weight_places = numbers_of(v["weights"])
         self.weight_bytes = v["weight_bytes"].number
-        self.tokens = v["tokens"]
         self.folder = folder^
         self.paths = paths^
 

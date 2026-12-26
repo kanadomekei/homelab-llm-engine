@@ -5,7 +5,7 @@ A token's keys and values depend only on the tokens up to it, so whatever two co
 
 Where a conversation can go on is decided in places.mojo.
 
-When the engine ends, the last conversations go to the SSD (disk.mojo), and the next engine finds them there.
+When nobody asks for a while, and when the engine ends, the last conversations go to the SSD (disk.mojo), and the next engine finds them there.
 """
 
 from std.collections import Set
@@ -214,8 +214,8 @@ struct Conversations(Movable):
         self.now.held = List[Int](about.tokens[: stored.at])
         return True
 
-    def store(mut self) raises -> Int:
-        """Writes the last conversations to the SSD, this one first. How many are new there."""
+    def store(mut self, most: Int = SLOTS) raises -> Int:
+        """Writes the last conversations to the SSD, this one first, but no more than `most` that are new there. How many that were."""
         if not self.disk.folder:
             return 0
         self.layers.gpu.synchronize()
@@ -231,7 +231,7 @@ struct Conversations(Movable):
                 self.write(place[0], Kept(self.now.held.copy(), self.now.asked, [], points^))
                 written += 1
         for i in range(len(self.kept) - 1, -1, -1):
-            if len(taken) == SLOTS:
+            if len(taken) == SLOTS or written >= most:
                 break
             var k = self.kept[i].copy()
             if len(k.tokens) < LEAST_SAVED or common(k.tokens, self.now.held) >= k.asked - OVERLAP:
@@ -243,7 +243,7 @@ struct Conversations(Movable):
                 written += 1
         return written
 
-    def write(self, slot: Int, k: Kept) raises:
+    def write(mut self, slot: Int, k: Kept) raises:
         """`k` without `saved` is the conversation in VRAM."""
         var n = len(k.tokens)
         var firsts = List[Int]()

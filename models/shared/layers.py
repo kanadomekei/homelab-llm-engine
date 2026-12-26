@@ -7,13 +7,15 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType, ops
 from max.nn._graph_ops import moe_create_indices
 
+from models.shared.agreed import AGREED, numbered
+
 ROOT = Path(__file__).resolve().parents[2]
 KERNELS = [ROOT / "kernels"]  # the custom GPU operations a graph must list
 BF, F16, F32 = DType.bfloat16, DType.float16, DType.float32
 I8, U8, U16 = DType.int8, DType.uint8, DType.uint16
 GPU = DeviceRef.GPU()
-SILU, GELU, CLAMPED = 0, 1, 2  # an expert's activation, as in kernels/products/numbers.mojo
-Q4_0, MXFP4, Q4_K = 0, 1, 2  # the forms of 4-bit weights, as in kernels/products/weights.mojo
+SILU, GELU, CLAMPED = numbered("activations")  # an expert's
+Q4_0, MXFP4, Q4_K = numbered("weights")  # the forms of 4-bit weights
 
 
 def number(value, dtype=DType.uint32):
@@ -136,7 +138,7 @@ def mix_with_last(x, weight, memory, start, past, step=1):
     return out
 
 
-DELTA_HEADS, DELTA_KEYS, DELTA_HEAD = 32, 16, 128  # the sizes that kernels/attention/delta.mojo is made for
+DELTA_HEADS, DELTA_KEYS, DELTA_HEAD = (AGREED["delta"][name] for name in ("heads", "keys", "head"))
 DELTA_MIXED = (2 * DELTA_KEYS + DELTA_HEADS) * DELTA_HEAD  # a token's queries, keys and values
 DELTA_IN = DELTA_MIXED + DELTA_HEADS * DELTA_HEAD + 2 * DELTA_HEADS
 DELTA_MEMORY = (
