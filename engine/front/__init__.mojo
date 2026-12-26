@@ -1,1 +1,1 @@
-"""Interactive terminal chat, OpenAI HTTP server, and request/answer orchestration."""
+"""What the engine is asked, and writing the answers: for the server and in the terminal."""

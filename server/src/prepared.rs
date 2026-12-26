@@ -51,6 +51,12 @@ pub fn number_of(bytes: &[u8]) -> String {
     format!("{number:016x}")
 }
 
+/// The lines of pixi.toml that say which Mojo and which MAX there are: what one version has compiled, another may not be able to run.
+pub fn tools(root: &Path) -> String {
+    let all = fs::read_to_string(root.join("pixi.toml")).unwrap_or_default();
+    all.lines().filter(|line| line.starts_with("mojo = ") || line.starts_with("max = ")).collect::<Vec<_>>().join("\n")
+}
+
 /// All Mojo files in a folder and the folders in it, in a fixed order.
 pub fn mojo_files(folder: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
@@ -68,6 +74,12 @@ pub fn mojo_files(folder: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_versions_of_mojo_and_max_are_found() {
+        let tools = tools(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+        assert!(tools.starts_with("mojo = \"==") && tools.contains("\nmax = ") && tools.lines().count() == 2, "{tools}");
+    }
 
     #[test]
     fn all_languages_mean_the_same() {

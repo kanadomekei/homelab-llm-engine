@@ -27,10 +27,6 @@ def seconds() -> Float64:
     return Float64(perf_counter_ns()) / 1e9
 
 
-def move(to: Int, source: Int, n: Int):
-    _ = external_call["memcpy", Int](to, source, n)
-
-
 # Files
 
 

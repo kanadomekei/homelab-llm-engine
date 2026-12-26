@@ -34,7 +34,9 @@ def answer(number, asked):
         time.sleep(0.02)
         if asked.get("stream"):
             say(f'{number} event {{"n": {i}}}')
-    if asked.get("stream"):
+    if "fail" in text:
+        say(f"{number} whole 500 " + json.dumps({"error": {"message": "the engine failed", "type": "server_error"}}))
+    elif asked.get("stream"):
         say(f"{number} end")
     else:
         say(f"{number} whole 200 " + json.dumps({"choices": [{"message": {"content": "東京"}}]}))

@@ -2,7 +2,7 @@
 
 from base.json import *
 from base.system import *
-from runtime.weights import block, packed_size
+from runtime.weights import block
 
 comptime VERSION = 3  # of the prepared files; the same as in models/__main__.py and server/src/prepared.rs
 comptime NUMBER = 4  # bytes of a float32, and of an Int32

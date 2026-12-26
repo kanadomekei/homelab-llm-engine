@@ -95,9 +95,7 @@ pub fn list_models(root: &Path, folder: Option<&str>) -> Result<(), Problem> {
             println!("{word:5}  {}", m.name);
         }
     }
-    println!(
-        "(\"ready\": prepared, starts at once. Of the others only gpt-oss, Gemma 4 26B-A4B, Qwen3.6-35B-A3B, Qwen4-35B-A3B and LFM2.5-24B-A2B can be prepared, in the forms that models/ names.)"
-    );
+    println!("(\"ready\": prepared, starts at once. Of the others, those of the families that README.md names can be prepared.)");
     Ok(())
 }
 

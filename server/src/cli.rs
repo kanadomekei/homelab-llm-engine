@@ -25,13 +25,13 @@ fn words<const N: usize>(words: [&dyn AsRef<std::ffi::OsStr>; N]) -> Vec<OsStrin
     words.iter().map(|w| w.as_ref().to_os_string()).collect()
 }
 
-/// `data/bin/llm`, compiled again if its files have changed.
+/// `data/bin/llm`, compiled again if its files or Mojo itself have changed.
 fn engine(root: &Path) -> Result<PathBuf, Problem> {
     let bin = root.join("data/bin/llm");
     let stamp = root.join("data/bin/llm.sources");
     let mut files = prepared::mojo_files(&root.join("engine"));
     files.push(root.join("kernels/state.mojo")); // the engine reads what this describes
-    let mut all = vec![];
+    let mut all = prepared::tools(root).into_bytes();
     for file in &files {
         all.extend(file.strip_prefix(root)?.as_os_str().as_encoded_bytes());
         all.extend(fs::read(file)?);

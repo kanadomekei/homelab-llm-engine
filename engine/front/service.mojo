@@ -342,5 +342,4 @@ def serve(mut e: Engine, tok: Tokenizer, var name: String) raises:
                 e.past.leave()  # unknown what is in VRAM; the conversations in RAM are whole
                 print("the engine ends after this failure", flush=True)
                 return
-            e.forget()
         s.now = ""

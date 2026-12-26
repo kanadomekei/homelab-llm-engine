@@ -34,7 +34,7 @@ git show 0919d65:engine/engine.py
 | [feasibility.md](feasibility.md) | ゼロベース改善案 6 件の実現可能性と実測（MAX 26.8 / Mojo 1.3 / RTX 4070） |
 | [mojo-only.md](mojo-only.md) | 普段の実行をPythonからMojoへ移した |
 | [server.md](server.md) | エンジンの起動、切り替え、停止をするサーバーをRustで作った。長時間の試験 |
-| [lfm25.md](lfm25.md) | 4つ目のモデル LFM2.5 と、モデルを足すための道具 |
+| [lfm25.md](lfm25.md) | 5つ目のモデル LFM2.5 と、モデルを足すための道具 |
 | [gemma4.md](gemma4.md)、[gpt-oss.md](gpt-oss.md)、[qwen36.md](qwen36.md) | 3つのモデルを動かすまで |
 | [olmoe.md](olmoe.md) | 最初に作ったモデル。今のエンジンでは動かない |
 | [kernels.md](kernels.md) | GPUの計算を部品に分けた。数トークンずつ計算する費用と、先読みの見積もり |

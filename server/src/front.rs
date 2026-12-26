@@ -151,8 +151,10 @@ async fn hand_on(first: Said, mut question: Question, _engine: Use, engines: Rc<
         engines.used(); // the time without questions begins when an answer is over
         let sent = match said {
             Said::Event(content) => to.send(Some(format!("data: {content}\n\n"))),
-            _ => {
-                let _ = to.send(Some("data: [DONE]\n\n".into()));
+            over => {
+                // Without [DONE] nobody takes an answer that broke off for a whole one
+                let last = if let Said::Whole(_, why) = over { why } else { "[DONE]".into() };
+                let _ = to.send(Some(format!("data: {last}\n\n")));
                 let _ = to.send(None);
                 return;
             }

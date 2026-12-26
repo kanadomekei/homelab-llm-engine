@@ -2,7 +2,7 @@
 
 Running a mixture-of-experts model larger than VRAM on one home GPU: every expert stays in pinned RAM, and an LRU cache
 keeps the recently used ones in VRAM. The models come from Modular MAX's own library, the engine and the GPU's work are written in Mojo, and an
-OpenAI-compatible server makes it usable. Python only prepares a model, once. With the three models below it is faster than llama.cpp at the same VRAM. A learning project; the docs are in Japanese.
+OpenAI-compatible server makes it usable. Python only prepares a model, once. With Qwen3.6, gpt-oss-20b and Gemma 4 it is faster than llama.cpp at the same VRAM. A learning project; the docs are in Japanese.
 
 VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジンです。
 エキスパート（MoEの計算部品）は全部RAMに置き、最近使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。

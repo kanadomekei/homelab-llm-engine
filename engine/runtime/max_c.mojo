@@ -87,8 +87,8 @@ struct Inputs(Movable):
         self.map = m.lib.call["M_newAsyncTensorMap", Int](m.ctx)
         self.count = 0
 
-    def lend(mut self, m: Max, address: Int, var shape: List[Int], dtype: Int32, on_host: Bool = False, copy: Bool = False) raises:
-        """The next input. With `copy`, `address` is in RAM, and MAX makes a copy in VRAM."""
+    def lend(mut self, m: Max, address: Int, var shape: List[Int], dtype: Int32, on_host: Bool = False) raises:
+        """The next input."""
         var z = zero(String("input", self.count))
         var spec = m.lib.call["M_newTensorSpec", Int](Int(shape.unsafe_ptr()), Int64(len(shape)), dtype, Int(z.unsafe_ptr()), m.host if on_host else m.gpu)
         m.lib.call["M_borrowTensorInto"](self.map, address, spec, m.status)

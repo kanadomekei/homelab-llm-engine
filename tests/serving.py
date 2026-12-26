@@ -177,6 +177,11 @@ try:
     check("a stream is not cut off by a change", last == b"data: [DONE]\n" and took > 0.3, f"{parts} parts")
     check("and the change comes after it", "東京" in str(answer), answer)
 
+    if not REAL:
+        r = send("POST", "/v1/chat/completions", question(now, "Please fail.", stream=True)).getresponse()
+        text = r.read().decode()
+        check("a stream that breaks off says so", '"error"' in text and "[DONE]" not in text, text)
+
     # Clients that leave
     c = send("POST", "/v1/chat/completions", question(now))
     time.sleep(1.0)
