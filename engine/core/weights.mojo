@@ -3,7 +3,7 @@
 from std.math import ldexp
 from std.memory import bitcast
 
-from system import *
+from core.system import *
 
 comptime Q4_0 = 2  # GGUF's numbers of the forms
 comptime Q8_0 = 8

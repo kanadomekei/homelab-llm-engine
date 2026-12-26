@@ -17,7 +17,7 @@ first: if there is no way back to that place, it is read once more, and gets a r
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.collections import Set
 
-from disk_cache import (
+from core.disk_cache import (
     DISK_MAGIC,
     DISK_MIN,
     commit_disk_slot,
@@ -27,8 +27,8 @@ from disk_cache import (
     open_disk_dir,
     prefix_slot,
 )
-from model import Memory
-from system import File, Writer
+from core.model import Memory
+from core.system import File, Writer
 
 comptime Here = DeviceBuffer[DType.uint8]
 comptime There = HostBuffer[DType.uint8]

@@ -6,7 +6,7 @@ Usage: test_numbers PREPARED_FOLDER MODEL.gguf CASES    compares with CASES.ids 
 from std.os.path import exists
 from std.sys import argv, exit
 
-from engine import *
+from core.engine import *
 
 comptime READ = 300  # tokens of the prompt
 comptime WRITTEN = 100  # and after it, one by one

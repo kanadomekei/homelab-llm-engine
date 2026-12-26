@@ -5,8 +5,8 @@ The cases come from the forms that the engine had in Python (commit 0919d65), wh
 
 from std.sys import argv, exit
 
-from forms import *
-from system import read_text
+from text.forms import *
+from core.system import read_text
 
 
 def main() raises:

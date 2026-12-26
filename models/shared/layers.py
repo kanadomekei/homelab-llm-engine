@@ -26,43 +26,27 @@ def number(value, dtype=DType.uint32):
 
 def linear_8(x, whole, scale):
     """The product of x and a matrix with 8-bit weights and one scale for every 32 of them."""
-    out = [
-        TensorType(BF, [x.shape[0], whole.shape[0]], GPU),
-        TensorType(U8, [x.shape[0], rounded_size(int(x.shape[1]))], GPU),
-    ]
+    out = [TensorType(BF, [x.shape[0], whole.shape[0]], GPU)]
     return ops.custom("product.linear", device=GPU, values=[x, whole, scale], out_types=out)[0].tensor
 
 
 def linear_4(x, packed):
     """The same with 4-bit weights and their scales in one matrix (gguf.pack)."""
     unused = ops.constant(np.zeros((1, 1), np.float16), F16, device=GPU)
-    out = [
-        TensorType(BF, [x.shape[0], packed.shape[0]], GPU),
-        TensorType(U8, [x.shape[0], rounded_size(int(x.shape[1]))], GPU),
-    ]
+    out = [TensorType(BF, [x.shape[0], packed.shape[0]], GPU)]
     return ops.custom("product.linear", device=GPU, values=[x, packed, unused], out_types=out)[0].tensor
 
 
 def dense_4(x, gate_up, down, act):
     """An MLP with a gate, with packed 4-bit weights: `gate_up` holds the gate's matrix above the other one."""
-    n, dim, ffn = x.shape[0], int(x.shape[1]), int(gate_up.shape[0]) // 2
+    n, dim = x.shape[0], int(x.shape[1])
     return ops.custom(
         "product.dense",
         device=GPU,
         values=[x, gate_up, down],
         parameters={"ACT": act},
-        out_types=[
-            TensorType(BF, [n, dim], GPU),
-            TensorType(BF, [1, 2 * ffn], GPU),
-            TensorType(U8, [n, rounded_size(dim)], GPU),
-            TensorType(U8, [n, rounded_size(ffn)], GPU),
-        ],
+        out_types=[TensorType(BF, [n, dim], GPU)],
     )[0].tensor
-
-
-def rounded_size(k):
-    """Bytes of k values in 8 bits with their scales and sums, as `_rounded` in kernels/products/numbers.mojo."""
-    return k * 5 // 4
 
 
 # Attention
@@ -103,10 +87,7 @@ def choose(x, memory, extra, freq, start, budget):
         "attention.choose",
         device=GPU,
         values=[x, memory, extra, speed, ops.reshape(start.to(GPU), [1]), number(budget)],
-        out_types=[
-            TensorType(U16, [n, (positions + 63) // 64], GPU),
-            TensorType(F32, [n, int(x.shape[1]) // 5 * 4], GPU),
-        ],
+        out_types=[TensorType(U16, [n, (positions + 63) // 64], GPU)],
     )[0].tensor
 
 
@@ -117,7 +98,6 @@ def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None):
     `sinks` [heads]: each head's score for looking at nothing. `seen`: from `choose`, if a token does not see everything.
     """
     (_, heads, d), kv_heads = q.shape, int(kv.shape[2])
-    pieces = [128 // kv_heads * int(heads), int(d) + 2]  # for one token: the blocks' parts of the result
     name, more = "attention.step", [number(window)]
     if sinks is not None:
         name, more = "attention.step_with_sinks", [sinks, *more]
@@ -128,7 +108,7 @@ def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None):
         device=GPU,
         values=[q, kv, ops.reshape(start.to(GPU), [1]), *more],
         parameters={"HEAD": int(d), "SHARE": int(heads) // kv_heads, "SCALED": scaled},
-        out_types=[TensorType(BF, q.shape, GPU), TensorType(F32, pieces, GPU)],
+        out_types=[TensorType(BF, q.shape, GPU)],
     )[0].tensor
 
 
@@ -150,10 +130,7 @@ def delta(x, memory, mix, extra, start, sigmoid=False):
         device=GPU,
         values=[x, memory, mix, extra, ops.reshape(start.to(GPU), [1])],
         parameters={"SIGMOID": sigmoid},
-        out_types=[
-            TensorType(BF, [n, DELTA_HEADS * DELTA_HEAD], GPU),
-            TensorType(F32, [n, DELTA_MIXED + 2 * DELTA_HEADS], GPU),
-        ],
+        out_types=[TensorType(BF, [n, DELTA_HEADS * DELTA_HEAD], GPU)],
     )[0].tensor
 
 
@@ -180,18 +157,13 @@ def moe_while_copying(x, weight, index, l, state, pools, hosts, biases, c, act=S
     `biases` are the two matrices', and only read with MXFP4.
     """
     order, starts, restore, *_ = moe_create_indices(ops.reshape(index, [-1]), c.experts)
-    tokens, rows = x.shape[0], order.shape[0]
+    rows = order.shape[0]
     y = ops.inplace_custom(
         "expert_cache.moe",
         device=GPU,
         values=[x, order, starts, state, *pools, *hosts, *biases, number(l)],
         parameters={"ACT": act, "FORM": form, "K": c.k},
-        out_types=[
-            TensorType(BF, [rows, c.dim], GPU),
-            TensorType(BF, [8, 2 * c.ffn], GPU),
-            TensorType(U8, [tokens, rounded_size(c.dim)], GPU),
-            TensorType(U8, [rows, rounded_size(c.ffn)], GPU),
-        ],
+        out_types=[TensorType(BF, [rows, c.dim], GPU)],
     )[0].tensor
     return ops.custom(
         "expert_cache.join",

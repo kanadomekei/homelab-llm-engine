@@ -12,14 +12,14 @@ There is one thread. While it writes an answer, it looks after the other connect
 from std.ffi import external_call
 from std.os import getenv
 
-from answering import Answering
-from engine import Engine, tenths
-from forms import Form
-from json import *
-from readers import ANSWER, CALL, Piece, THINKING
-from requests import *
-from system import seconds
-from tokenizer import Tokenizer
+from front.answering import Answering
+from core.engine import Engine, tenths
+from text.forms import Form
+from core.json import *
+from text.readers import ANSWER, CALL, Piece, THINKING
+from front.requests import *
+from core.system import seconds
+from text.tokenizer import Tokenizer
 
 comptime LARGEST = 8 << 20  # bytes of a request
 comptime LARGEST_HEAD = 64 << 10

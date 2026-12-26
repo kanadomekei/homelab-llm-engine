@@ -6,10 +6,10 @@ A form is a grammar over bytes, made of the small pieces below. While the model 
 
 from std.collections import Dict
 
-from json import *
-from picking import Picker, likeliest
-from readers import AnswerReader
-from tokenizer import Tokenizer
+from core.json import *
+from core.picking import Picker, likeliest
+from text.readers import AnswerReader
+from text.tokenizer import Tokenizer
 
 # The pieces' kinds
 comptime ONE = 0  # one byte out of a set

@@ -6,10 +6,10 @@ Usage: test_answers PREPARED_FOLDER MODEL.gguf ANSWERS.json...    from make_refe
 from std.math import exp, log
 from std.sys import argv, exit
 
-from engine import *
-from json import *
-from picking import Logits, highest, likeliest
-from system import read_text
+from core.engine import *
+from core.json import *
+from core.picking import Logits, highest, likeliest
+from core.system import read_text
 
 comptime LENGTH = 4096
 comptime LIKELY = -7.0  # of llama.cpp's tokens, those with more than 0.1%

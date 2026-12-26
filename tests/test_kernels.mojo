@@ -3,12 +3,17 @@
 A new form in kernels/products/weights.mojo needs its line in `plain`, written from the form's description and not from the kernel.
 """
 
+from kernels.attention.tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
+from kernels.mixer import MIXER_THREADS, _up_mix_kernel
+from kernels.pointers import as_imm_from, as_mut
 from kernels.products.many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from kernels.products.numbers import SILU, _rounded, _swiglu
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
 from kernels.products.weights import FormOf, MXFP4, Q4_0, Q4_K, Weights, Whole8
 from max.gpu import block_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
+from std.math import exp
 from std.memory import bitcast, unsafe_stack_allocation
 from std.sys import exit
 from std.time import perf_counter_ns
@@ -256,6 +261,231 @@ def time[what: Int](ctx: DeviceContext, name: String) raises:
     print("       ", name, Float64(Int(best * 1000)) / 1000, "ms for 2048 tokens")
 
 
+def check_mixer(ctx: DeviceContext) raises -> Bool:
+    """Checks `mixer.up_mix` against a CPU Float64 reference for both single-token and multi-token inputs."""
+    comptime ROWS = 4
+    comptime DIM = 64
+    comptime RANK = 256
+    comptime GROUPS = RANK // 32
+    var chance = Chance()
+    var weight = List[Int8]()
+    var scale = List[Float16]()
+    for _ in range(ROWS * DIM * RANK):
+        weight.append(Int8(Int(chance.next() % 255) - 127))
+    for _ in range(ROWS * DIM * GROUPS):
+        scale.append((abs(chance.number()) / 50 + 0.001).cast[DType.float16]())
+    var gw = on_gpu(ctx, weight)
+    var gs = on_gpu(ctx, scale)
+    var worst = Float32(0)
+    var counts: List[Int] = [1, 5]
+    for c in range(len(counts)):
+        var tokens = counts[c]
+        var normed = List[Float32]()
+        var down = List[Float32]()
+        for _ in range(tokens * ROWS * DIM):
+            normed.append(chance.number())
+        for _ in range(tokens * RANK):
+            down.append(chance.number())
+        var gn = on_gpu(ctx, normed)
+        var gd = on_gpu(ctx, down)
+        var gy = ctx.enqueue_create_buffer[F](tokens * DIM)
+        var warps = MIXER_THREADS // 32
+        ctx.enqueue_function[_up_mix_kernel[ROWS]](
+            as_mut(gy.unsafe_ptr()),
+            as_imm_from(gn.unsafe_ptr()),
+            as_imm_from(gd.unsafe_ptr()),
+            as_imm_from(gw.unsafe_ptr()),
+            as_imm_from(gs.unsafe_ptr()),
+            Int32(tokens),
+            Int32(DIM),
+            Int32(RANK),
+            grid_dim=(tokens * DIM + warps - 1) // warps,
+            block_dim=MIXER_THREADS,
+        )
+        var got = back(ctx, gy)
+        var inv_rows = Float64(1) / Float64(ROWS)
+        for t in range(tokens):
+            for d in range(DIM):
+                var acc = Float64(0)
+                var mag = Float64(1)
+                for r in range(ROWS):
+                    var row_idx = r * DIM + d
+                    var u = Float64(0)
+                    for k in range(RANK):
+                        var raw = Float64(down[t * RANK + k]) * inv_rows
+                        var gx = raw / (Float64(1) + exp(-raw))
+                        u += gx * Float64(weight[row_idx * RANK + k]) * Float64(scale[row_idx * GROUPS + k // 32].cast[DType.float32]())
+                    var gate = Float64(1) / (Float64(1) + exp(-u))
+                    var nv = Float64(normed[t * ROWS * DIM + row_idx])
+                    acc += nv * gate
+                    mag += abs(nv)
+                var expected = Float32(acc * inv_rows)
+                var off = abs(got[t * DIM + d] - expected) / Float32(mag)
+                worst = max(worst, off if off == off else 1e9)
+    var good = worst < 1e-4
+    print("  OK  " if good else "  BAD ", "mixer.up_mix off by", worst)
+    return good
+
+
+def run_attention_path[KV: DType](
+    ctx: DeviceContext,
+    qkv_prefill: List[BFloat16],
+    qkv_decode: List[BFloat16],
+    extra: List[Float32],
+    speed: List[Float32],
+    prefill: Int,
+    heads: Int,
+    kv_heads: Int,
+    held: Int,
+) raises -> Tuple[List[Float32], List[Float32]]:
+    """Runs `attention.turn` and `attention.step` (prefill + single-token decode) for a given KV dtype."""
+    comptime HEAD = 64
+    comptime SHARE = 2
+    var cols = (heads + 2 * kv_heads) * HEAD
+    var g_qkv_p = on_gpu(ctx, qkv_prefill)
+    var g_qkv_d = on_gpu(ctx, qkv_decode)
+    var g_extra = on_gpu(ctx, extra)
+    var g_speed = on_gpu(ctx, speed)
+    var g_kv = ctx.enqueue_create_buffer[KV](2 * held * kv_heads * HEAD)
+    g_kv.enqueue_fill(0)
+    var g_q_p = ctx.enqueue_create_buffer[DType.bfloat16](prefill * heads * HEAD)
+    var g_y_p = ctx.enqueue_create_buffer[DType.bfloat16](prefill * heads * HEAD)
+    var g_pieces = ctx.enqueue_create_buffer[F](MOST_BLOCKS // kv_heads * heads * (HEAD + 2))
+    var start0: List[Int64] = [Int64(0)]
+    var g_start0 = on_gpu(ctx, start0)
+    var unused_f = as_imm_from(g_q_p.unsafe_ptr()).unsafe_bitcast[Float32]()
+    var unused_u = as_imm_from(g_q_p.unsafe_ptr()).unsafe_bitcast[UInt16]()
+    ctx.enqueue_function[_turn_kernel[HEAD, False, True, True, KV]](
+        as_mut(g_q_p.unsafe_ptr()),
+        as_mut(g_kv.unsafe_ptr()),
+        as_imm_from(g_qkv_p.unsafe_ptr()),
+        as_imm_from(g_extra.unsafe_ptr()),
+        as_imm_from(g_speed.unsafe_ptr()),
+        as_imm_from(g_start0.unsafe_ptr()),
+        Int32(prefill),
+        Int32(cols),
+        Int32(heads),
+        Int32(kv_heads),
+        Int32(held),
+        Int32(0),
+        grid_dim=(prefill * (cols // HEAD) + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
+        block_dim=TURN_THREADS,
+    )
+    ctx.enqueue_function[_kernel[HEAD, SHARE, True, False, False, True, KV]](
+        as_mut(g_y_p.unsafe_ptr()),
+        as_mut(g_pieces.unsafe_ptr()),
+        as_imm_from(g_q_p.unsafe_ptr()),
+        as_imm_from(g_kv.unsafe_ptr()),
+        Int32(prefill),
+        Int32(heads),
+        Int32(kv_heads),
+        Int32(held),
+        as_imm_from(g_start0.unsafe_ptr()),
+        Int32(0),
+        unused_f,
+        unused_u,
+        Int32(0),
+        grid_dim=(prefill * SHARE + MANY_ROWS - 1) // MANY_ROWS * kv_heads,
+        block_dim=_threads(True),
+    )
+    var g_q_d = ctx.enqueue_create_buffer[DType.bfloat16](heads * HEAD)
+    var g_y_d = ctx.enqueue_create_buffer[DType.bfloat16](heads * HEAD)
+    var start1: List[Int64] = [Int64(prefill)]
+    var g_start1 = on_gpu(ctx, start1)
+    ctx.enqueue_function[_turn_kernel[HEAD, False, True, True, KV]](
+        as_mut(g_q_d.unsafe_ptr()),
+        as_mut(g_kv.unsafe_ptr()),
+        as_imm_from(g_qkv_d.unsafe_ptr()),
+        as_imm_from(g_extra.unsafe_ptr()),
+        as_imm_from(g_speed.unsafe_ptr()),
+        as_imm_from(g_start1.unsafe_ptr()),
+        Int32(1),
+        Int32(cols),
+        Int32(heads),
+        Int32(kv_heads),
+        Int32(held),
+        Int32(0),
+        grid_dim=(cols // HEAD + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
+        block_dim=TURN_THREADS,
+    )
+    ctx.enqueue_function[_kernel[HEAD, SHARE, True, False, False, False, KV]](
+        as_mut(g_y_d.unsafe_ptr()),
+        as_mut(g_pieces.unsafe_ptr()),
+        as_imm_from(g_q_d.unsafe_ptr()),
+        as_imm_from(g_kv.unsafe_ptr()),
+        Int32(1),
+        Int32(heads),
+        Int32(kv_heads),
+        Int32(held),
+        as_imm_from(g_start1.unsafe_ptr()),
+        Int32(0),
+        unused_f,
+        unused_u,
+        Int32(0),
+        grid_dim=MOST_BLOCKS // kv_heads * kv_heads,
+        block_dim=_threads(False),
+    )
+    ctx.enqueue_function[_join_kernel[HEAD, False]](
+        as_mut(g_y_d.unsafe_ptr()),
+        as_imm_from(g_pieces.unsafe_ptr()),
+        Int32(heads),
+        Int32(kv_heads),
+        Int32(held),
+        as_imm_from(g_start1.unsafe_ptr()),
+        Int32(0),
+        unused_f,
+        grid_dim=(heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS,
+        block_dim=JOIN_THREADS,
+    )
+    var out_p = back(ctx, g_y_p)
+    var out_d = back(ctx, g_y_d)
+    var res_p = List[Float32]()
+    var res_d = List[Float32]()
+    for i in range(len(out_p)):
+        res_p.append(out_p[i].cast[DType.float32]())
+    for i in range(len(out_d)):
+        res_d.append(out_d[i].cast[DType.float32]())
+    return (res_p^, res_d^)
+
+
+def check_fp8_kv(ctx: DeviceContext) raises -> Bool:
+    """Checks FP8 (`float8_e4m3fn`) KV cache prefill and decode outputs against BF16 KV reference."""
+    comptime HEAD = 64
+    var prefill = 12
+    var heads = 4
+    var kv_heads = 2
+    var held = 32
+    var cols = (heads + 2 * kv_heads) * HEAD
+    var chance = Chance()
+    var qkv_p = List[BFloat16]()
+    var qkv_d = List[BFloat16]()
+    var extra = List[Float32]()
+    var speed = List[Float32]()
+    for _ in range(prefill * cols):
+        qkv_p.append(chance.number().cast[DType.bfloat16]())
+    for _ in range(cols):
+        qkv_d.append(chance.number().cast[DType.bfloat16]())
+    for _ in range(2 * HEAD):
+        extra.append(Float32(0.5) + abs(chance.number()) * Float32(0.5))
+    extra.append(Float32(1e-6))
+    for i in range(HEAD // 2):
+        speed.append(Float32(1.0) / Float32(i + 1))
+    speed.append(Float32(1.0))
+    var ref_pair = run_attention_path[DType.bfloat16](ctx, qkv_p, qkv_d, extra, speed, prefill, heads, kv_heads, held)
+    var fp8_pair = run_attention_path[DType.float8_e4m3fn](ctx, qkv_p, qkv_d, extra, speed, prefill, heads, kv_heads, held)
+    var off_p = Float32(0)
+    var off_d = Float32(0)
+    for i in range(len(ref_pair[0])):
+        var d = abs(fp8_pair[0][i] - ref_pair[0][i])
+        off_p = max(off_p, d if d == d else 1e9)
+    for i in range(len(ref_pair[1])):
+        var d = abs(fp8_pair[1][i] - ref_pair[1][i])
+        off_d = max(off_d, d if d == d else 1e9)
+    var good = off_p < 0.08 and off_d < 0.08
+    print("  OK  " if good else "  BAD ", "fp8 kv prefill off by", off_p, " decode", off_d)
+    return good
+
+
 def main() raises:
     var ctx = DeviceContext()
     comptime forms = 4
@@ -263,6 +493,8 @@ def main() raises:
     var names: List[String] = ["Q4_0 ", "MXFP4", "Q4_K ", "Q8_0 "]
     comptime for what in range(forms):
         good &= check[what](ctx, names[what])
+    good &= check_mixer(ctx)
+    good &= check_fp8_kv(ctx)
     comptime for what in range(forms):
         time[what](ctx, names[what])
     if not good:

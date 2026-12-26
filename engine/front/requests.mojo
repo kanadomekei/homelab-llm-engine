@@ -2,10 +2,10 @@
 
 from std.ffi import external_call
 
-from forms import Form
-from json import *
-from picking import Picker
-from tokenizer import Tokenizer
+from text.forms import Form
+from core.json import *
+from core.picking import Picker
+from text.tokenizer import Tokenizer
 
 comptime APART = "\x1f"  # between the parts of an error that goes to the client
 

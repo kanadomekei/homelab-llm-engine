@@ -3,16 +3,16 @@ answers once and shows where the time goes. The model must have been prepared on
 
 from std.sys import argv, exit
 
-from answering import Answering
-from chat import chat, message
-from engine import Engine, EngineConfig, tenths
-from json import *
-from model import Model
-from picking import Picker
-from readers import ANSWER
-from server import serve
-from system import MIB, seconds
-from tokenizer import Tokenizer
+from front.answering import Answering
+from front.chat import chat, message
+from core.engine import Engine, EngineConfig, tenths
+from core.json import *
+from core.model import Model
+from core.picking import Picker
+from text.readers import ANSWER
+from front.server import serve
+from core.system import MIB, seconds
+from text.tokenizer import Tokenizer
 
 comptime USAGE = """pixi run chat MODEL           a chat in the terminal
 pixi run serve MODEL          answers OpenAI-compatible requests at 127.0.0.1

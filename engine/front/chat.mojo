@@ -1,13 +1,13 @@
 """A chat in the terminal. The answer appears while it is written, Ctrl+C stops it, and only what is new is read each time."""
 
-from answering import Answering
-from engine import Engine, tenths
-from json import *
-from picking import Picker
-from readers import ANSWER
-from system import seconds
-from terminal import *
-from tokenizer import Tokenizer
+from front.answering import Answering
+from core.engine import Engine, tenths
+from core.json import *
+from core.picking import Picker
+from text.readers import ANSWER
+from core.system import seconds
+from front.terminal import *
+from text.tokenizer import Tokenizer
 
 comptime HELP = """/new 新しい会話   /bye 終わる   /help この説明   答えの途中で Ctrl+C を押すと止まる
 /think off 考えずにすぐ答える   /think on 考えてから答える"""

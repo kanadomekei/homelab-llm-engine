@@ -12,6 +12,8 @@ from max.gpu.host import DeviceContext
 from std.math import exp
 from std.utils import StaticTuple
 
+from .pointers import as_imm_from, as_mut
+
 comptime MIXER_THREADS = 128  # 4 warps per block, 1 warp per output column
 
 
@@ -92,11 +94,11 @@ struct MixerUpMix:
             raise Error("mixer.up_mix: shapes do not fit")
         var warps = MIXER_THREADS // 32
         ctx.enqueue_function[_up_mix_kernel[ROWS]](
-            out_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-            normed_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            down_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            w_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            s_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+            as_mut(out_t.unsafe_ptr()),
+            as_imm_from(normed_t.unsafe_ptr()),
+            as_imm_from(down_t.unsafe_ptr()),
+            as_imm_from(w_t.unsafe_ptr()),
+            as_imm_from(s_t.unsafe_ptr()),
             Int32(tokens),
             Int32(dim),
             Int32(rank),

@@ -1,8 +1,8 @@
 """What models/ has written about a model: its sizes, and where everything is."""
 
-from json import *
-from system import *
-from weights import block, packed_size
+from core.json import *
+from core.system import *
+from core.weights import block, packed_size
 
 comptime VERSION = 2  # of the prepared files; the same as in models/__main__.py
 comptime NUMBER = 4  # bytes of a float32, and of an Int32

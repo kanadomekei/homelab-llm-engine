@@ -4,8 +4,8 @@ Every model marks these in its own way. The reader gets the tokens one at a time
 A call's name comes first, and its arguments, all of them together one JSON object, after it. `end` gives what is left at the end.
 """
 
-from json import *
-from tokenizer import Tokenizer
+from core.json import *
+from text.tokenizer import Tokenizer
 
 comptime THINKING = 0
 comptime ANSWER = 1

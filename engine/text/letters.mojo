@@ -2,7 +2,7 @@
 
 from std.collections import Dict
 
-from json import add_letter, letter_at, letter_length
+from core.json import add_letter, letter_at, letter_length
 
 # Kinds of letters, as in models/shared/tokens.py. 0: everything else, signs mostly
 comptime UPPER = 1  # Lu, Lt

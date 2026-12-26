@@ -3,13 +3,13 @@
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.memory import ArcPointer
 
-from conversations import Conversations, Here, There
+from core.conversations import Conversations, Here, There
 from kernels.experts.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
-from loader import PAIRS_READERS, look_up_pairs, read_experts
-from max_c import *
-from model import Memory, Model, NUMBER, Tensor
-from system import *
-from weights import unpack
+from core.loader import PAIRS_READERS, look_up_pairs, read_experts
+from core.max_c import *
+from core.model import Memory, Model, NUMBER, Tensor
+from core.system import *
+from core.weights import unpack
 
 comptime DRAFT_MAX = 8  # most tokens verified in one speculative step
 

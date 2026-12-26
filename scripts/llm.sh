@@ -10,7 +10,7 @@ set -euo pipefail
 R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; BIN="$R/data/bin/llm"; LIMITED="$R/scripts/limited.sh"; mkdir -p "$R/data/bin" "$R/data/prepared"
 if [ ! -e "$BIN" ] || [ -n "$(find "$R/engine" "$R/kernels/experts/state.mojo" -name '*.mojo' -newer "$BIN" -print -quit)" ]; then
   echo "compiling the engine" >&2
-  "$LIMITED" mojo build -I "$R" "$R/engine/main.mojo" -o "$BIN.new" >&2 </dev/null
+  "$LIMITED" mojo build -I "$R/engine" -I "$R" "$R/engine/main.mojo" -o "$BIN.new" >&2 </dev/null
   mv "$BIN.new" "$BIN"
 fi
 DO="$1"

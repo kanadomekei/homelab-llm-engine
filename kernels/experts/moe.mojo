@@ -10,11 +10,14 @@ experts already in VRAM and as many new ones as fit, then the rest in their plac
 
 import extensibility
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from extensibility.workspace import Workspace
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
+from std.sys import size_of
 from std.utils import StaticTuple
 
+from ..pointers import align_256, as_imm_from, as_mut, imm_ptr, mut_ptr, ws_mut
 from ..products.many_tokens import TILE, _product_tile
 from ..products.numbers import SILU, _rounded
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
@@ -147,11 +150,27 @@ struct ExpertCacheMoe:
     """
 
     @staticmethod
+    def workspace_size[ACT: Int, FORM: Int, K: Int](
+        x: Some[Tensor],
+        order: Some[Tensor],
+        starts: Some[Tensor],
+        state: Some[Tensor],
+        pool_a: Some[Tensor],
+        pool_b: Some[Tensor],
+        host_a: Some[Tensor],
+        host_b: Some[Tensor],
+        bias_a: Some[Tensor],
+        bias_b: Some[Tensor],
+    ) -> Int:
+        var tokens = Int(x.shape()[0].value())
+        var rows = Int(order.shape()[0].value())
+        var dim = Int(pool_a.shape()[2].value()) // 9 * 16
+        var ffn = Int(pool_b.shape()[2].value()) // 9 * 16
+        return align_256(8 * 2 * ffn * size_of[Scalar[type_of(x).dtype]]()) + align_256(tokens * _rounded(dim)) + align_256(rows * _rounded(ffn))
+
+    @staticmethod
     def execute[ACT: Int, FORM: Int, K: Int](
         y: Some[Output & Tensor],
-        h: Some[Output & Tensor],
-        whole_x: Some[Output & Tensor],
-        whole_h: Some[Output & Tensor],
         x: Some[Input & Tensor],
         order: Some[Input & Tensor],
         starts: Some[Input & Tensor],
@@ -163,12 +182,10 @@ struct ExpertCacheMoe:
         bias_a: Some[Input & Tensor],
         bias_b: Some[Input & Tensor],
         layer: UInt32,
+        ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(y), TileTensorable)
-        comptime assert conforms_to(type_of(h), TileTensorable)
-        comptime assert conforms_to(type_of(whole_x), TileTensorable)
-        comptime assert conforms_to(type_of(whole_h), TileTensorable)
         comptime assert conforms_to(type_of(order), TileTensorable)
         comptime assert conforms_to(type_of(x), TileTensorable)
         comptime assert conforms_to(type_of(starts), TileTensorable)
@@ -212,41 +229,43 @@ struct ExpertCacheMoe:
         var rows = Int(order_t.dim[0]())
         var most = min(num_experts, rows)  # no more experts in use than rows
         var turns = min(num_slots, most)
-        var whole_x_t = whole_x.to_tile_tensor[.uint8]()
-        var whole_h_t = whole_h.to_tile_tensor[.uint8]()
         if rows != tokens * K:
             raise Error("expert_cache: `order` must have K rows for each token")
-        if Int(whole_x_t.dim[0]()) != tokens or Int(whole_x_t.dim[1]()) != _rounded(dim) or Int(whole_h_t.dim[0]()) != rows or Int(whole_h_t.dim[1]()) != _rounded(ffn) or Int(h.to_tile_tensor[D]().dim[0]()) < min(rows, 8):
-            raise Error("expert_cache: too little working space")
+        var off_wx = align_256(8 * 2 * ffn * size_of[Scalar[D]]())
+        var off_wh = off_wx + align_256(tokens * _rounded(dim))
+        var total = off_wh + align_256(rows * _rounded(ffn))
+        var h_p = ws_mut[D](ws, total, 0)
+        var whole_x_p = ws_mut[.uint8](ws, total, off_wx)
+        var whole_h_p = ws_mut[.uint8](ws, total, off_wh)
 
         def send[MANY: Bool]() raises {imm}:
             var up_blocks = turns * (2 * ffn // Columns[MANY])
             var down_blocks = turns * (dim // Columns[MANY])
             comptime for STAGE in range(3):
                 comptime if not Form.FLOATS and not MANY and STAGE > 0:  # what the step before made becomes the second matrix's input
-                    _round[True, ACT](whole_h_t.unsafe_ptr(), h.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), rows, ffn, _rounded(ffn), STAGE - 1, ctx)
-                var host = host_a.to_tile_tensor[.uint8]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+                    _round[True, ACT](whole_h_p, h_p.as_imm(), state_row.as_imm(), rows, ffn, _rounded(ffn), STAGE - 1, ctx)
+                var host = imm_ptr[.uint8](host_a)
                 comptime if STAGE == 1:
-                    host = host_b.to_tile_tensor[.uint8]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+                    host = imm_ptr[.uint8](host_b)
                 var grid = MOE_COPY_BLOCKS + up_blocks
                 comptime if STAGE == 1:
                     grid += down_blocks
                 comptime if STAGE == 2:
                     grid = down_blocks
                 ctx.enqueue_function[_moe_kernel[D, STAGE, ACT, MANY, Form, K]](
-                    y.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-                    h.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-                    x.to_tile_tensor[D]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                    whole_x_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                    whole_h_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-                    pa.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-                    pb.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-                    ba.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                    bb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                    mut_ptr[D](y),
+                    h_p,
+                    imm_ptr[D](x),
+                    whole_x_p.as_imm(),
+                    whole_h_p,
+                    as_mut(pa.unsafe_ptr()),
+                    as_mut(pb.unsafe_ptr()),
+                    as_imm_from(ba.unsafe_ptr()),
+                    as_imm_from(bb.unsafe_ptr()),
                     host,
-                    state_row.as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                    order_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-                    starts_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+                    as_imm_from(state_row),
+                    as_imm_from(order_t.unsafe_ptr()),
+                    as_imm_from(starts_t.unsafe_ptr()),
                     Int32(turns),
                     Int32(dim),
                     Int32(ffn),
@@ -255,7 +274,7 @@ struct ExpertCacheMoe:
                 )
 
         if most > 8 or not Form.FLOATS:
-            _round[False, SILU](whole_x_t.unsafe_ptr(), x.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), tokens, dim, _rounded(dim), 0, ctx)
+            _round[False, SILU](whole_x_p, x.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), tokens, dim, _rounded(dim), 0, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
             _resolve(starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, num_experts, num_slots, ctx, turn)
             if most <= 8:  # one token

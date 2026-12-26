@@ -2,7 +2,7 @@
 
 from std.ffi import OwnedDLHandle
 
-from system import *
+from core.system import *
 
 comptime FP8 = Int32(75)  # M_FLOAT8_E4M3FN
 comptime BF16 = Int32(80)

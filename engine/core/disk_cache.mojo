@@ -6,8 +6,8 @@ projects/prompts do not overwrite each other across restarts.
 
 from max.gpu.host import DeviceContext
 
-from model import Memory
-from system import File, Writer, make_dir, rename_file
+from core.model import Memory
+from core.system import File, Writer, make_dir, rename_file
 
 comptime DISK_MAGIC = Int64(0x4B56434143484531)  # "KVCACHE1"
 comptime DISK_MIN = 512  # prefixes shorter than this are faster to recompute than to save/load

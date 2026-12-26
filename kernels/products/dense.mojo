@@ -2,10 +2,13 @@
 
 import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
+from extensibility.workspace import Workspace
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
+from std.sys import size_of
 from std.utils import StaticTuple
 
+from ..pointers import align_256, as_imm_from, mut_ptr, ws_mut
 from .linear import _linear_kernel
 from .many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from .numbers import SILU, _rounded, _swiglu
@@ -50,20 +53,26 @@ struct ExpertCacheDense:
     """
 
     @staticmethod
+    def workspace_size[ACT: Int](
+        x: Some[Tensor],
+        up: Some[Tensor],
+        down: Some[Tensor],
+    ) -> Int:
+        var rows = Int(x.shape()[0].value())
+        var dim = Int(x.shape()[1].value())
+        var ffn = Int(up.shape()[0].value()) // 2
+        return align_256(2 * ffn * size_of[Scalar[type_of(x).dtype]]()) + align_256(rows * _rounded(dim)) + align_256(rows * _rounded(ffn))
+
+    @staticmethod
     def execute[ACT: Int](
         y: Some[Output & Tensor],
-        h: Some[Output & Tensor],
-        whole_x: Some[Output & Tensor],
-        whole_h: Some[Output & Tensor],
         x: Some[Input & Tensor],
         up: Some[Input & Tensor],
         down: Some[Input & Tensor],
+        ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(y), TileTensorable)
-        comptime assert conforms_to(type_of(h), TileTensorable)
-        comptime assert conforms_to(type_of(whole_x), TileTensorable)
-        comptime assert conforms_to(type_of(whole_h), TileTensorable)
         comptime assert conforms_to(type_of(x), TileTensorable)
         comptime assert conforms_to(type_of(up), TileTensorable)
         comptime assert conforms_to(type_of(down), TileTensorable)
@@ -71,22 +80,22 @@ struct ExpertCacheDense:
         var x_t = x.to_tile_tensor[D]()
         var up_t = up.to_tile_tensor[.uint8]()
         var down_t = down.to_tile_tensor[.uint8]()
-        var whole_x_t = whole_x.to_tile_tensor[.uint8]()
-        var whole_h_t = whole_h.to_tile_tensor[.uint8]()
         var rows = Int(x_t.dim[0]())
         var dim = Int(x_t.dim[1]())
         var ffn = Int(up_t.dim[0]()) // 2
         var fits = dim % TILE == 0 and ffn % TILE == 0 and Int(up_t.dim[1]()) == _packed(dim) and Int(down_t.dim[0]()) == dim and Int(down_t.dim[1]()) == _packed(ffn)
-        fits = fits and Int(whole_x_t.dim[1]()) == _rounded(dim) and Int(whole_h_t.dim[1]()) == _rounded(ffn) and Int(h.to_tile_tensor[D]().dim[1]()) == 2 * ffn
         if not fits:
             raise Error("product.dense: shapes do not fit")
-        var y_p = y.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-        var h_p = h.to_tile_tensor[D]().unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-        var x_p = x_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
-        var up_p = up_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
-        var down_p = down_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
-        var whole_x_p = whole_x_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-        var whole_h_p = whole_h_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var off_wx = align_256(2 * ffn * size_of[Scalar[D]]())
+        var off_wh = off_wx + align_256(rows * _rounded(dim))
+        var total = off_wh + align_256(rows * _rounded(ffn))
+        var y_p = mut_ptr[D](y)
+        var h_p = ws_mut[D](ws, total, 0)
+        var whole_x_p = ws_mut[.uint8](ws, total, off_wx)
+        var whole_h_p = ws_mut[.uint8](ws, total, off_wh)
+        var x_p = as_imm_from(x_t.unsafe_ptr())
+        var up_p = as_imm_from(up_t.unsafe_ptr())
+        var down_p = as_imm_from(down_t.unsafe_ptr())
         var up_scales = up_p.unsafe_offset(ffn * dim).unsafe_bitcast[Float16]()
         var down_scales = down_p.unsafe_offset(dim * ffn // 2).unsafe_bitcast[Float16]()
 

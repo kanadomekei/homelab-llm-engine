@@ -6,11 +6,11 @@ Usage: test_reuse PREPARED_FOLDER MODEL.gguf ANSWERS_LONG.json
 from std.math import exp, log
 from std.sys import argv, exit
 
-from conversations import TAIL, common
-from engine import *
-from json import *
-from picking import Logits, likeliest
-from system import read_text
+from core.conversations import TAIL, common
+from core.engine import *
+from core.json import *
+from core.picking import Logits, likeliest
+from core.system import read_text
 
 comptime CHUNK = 512
 

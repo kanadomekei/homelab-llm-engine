@@ -125,20 +125,20 @@ pixi.toml     道具の版と、命令の一覧
 | `engine/` | 内容 |
 |---|---|
 | `main.mojo` | 命令の入り口（会話、窓口、1回だけ答える） |
-| `engine.mojo` | **エンジンの本体**。設定（`EngineConfig`）、1回分の計算、サイズ別（1・2・4・8トークン）の記録と再生 |
-| `loader.mojo` | GGUFからエキスパートとQwen4のn-gram表を並列で読む |
-| `conversations.mojo`、`disk_cache.mojo` | 会話をVRAM/RAMで使い回す、長い先頭をSSDに保存・復帰する |
-| `max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える（`IQ4_NL` 含む） |
-| `tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語の分け方とUnicodeの正規化 |
-| `template.mojo` | モデルに付いてくる会話の形（Jinja）を実行する |
-| `readers.mojo`、`answering.mojo` | 考え、答え、道具の呼び出しに分ける、1つの答えを書き進める（N-gram先読み検証を含む） |
-| `picking.mojo`、`forms.mojo` | 次の言葉を選ぶ、決まった形（JSON）に合う言葉だけを選ぶ |
-| `server.mojo`、`requests.mojo`、`json.mojo` | OpenAI互換の窓口、依頼の確認、JSON |
-| `chat.mojo`、`terminal.mojo` | ターミナルの会話、行の入力 |
-| `system.mojo` | ファイル、空いているRAMとVRAM |
+| `core/engine.mojo` | **エンジンの本体**。設定（`EngineConfig`）、1回分の計算、サイズ別（1・2・4・8トークン）の記録と再生 |
+| `core/loader.mojo` | GGUFからエキスパートとQwen4のn-gram表を並列で読む |
+| `core/conversations.mojo`、`disk_cache.mojo` | 会話をVRAM/RAMで使い回す、長い先頭をSSDに保存・復帰する |
+| `core/max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える（`IQ4_NL` 含む） |
+| `core/picking.mojo`、`json.mojo`、`system.mojo` | 次の言葉を選ぶ、JSON、ファイル・空いているRAMとVRAM |
+| `text/tokenizer.mojo`、`letters.mojo`、`template.mojo` | 文字とトークンの変換、単語分割・Unicode正規化、会話の形（Jinja）の実行 |
+| `text/readers.mojo`、`forms.mojo` | 考え・答え・道具の呼び出しへの分離、決まった形（JSON）に合う言葉だけの制約 |
+| `front/answering.mojo` | 1つの答えを書き進める（N-gram先読み検証を含む） |
+| `front/server.mojo`、`requests.mojo` | OpenAI互換の窓口、依頼の確認 |
+| `front/chat.mojo`、`terminal.mojo` | ターミナルの会話、行の入力 |
 
 | `kernels/` | 内容 |
 |---|---|
+| `pointers.mojo` | GPUカーネル呼び出し用のポインタ変換と MAX `Workspace`（一時領域）の共通ヘルパー |
 | `experts/lookup.mojo`、`state.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
 | `experts/moe.mojo`、`join.mojo` | エキスパートを運びながら計算する、その答えを足し合わせる |
 | `products/weights.mojo`、`arch.mojo` | **重みの形式**（Q4_0、MXFP4、Q4_K、8bit）と、GPU固有命令の隔離先（`dp4a_s8`、`mma_s8`、`byte_permute`） |

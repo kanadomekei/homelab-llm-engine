@@ -5,10 +5,10 @@ The cases come from Hugging Face's tokenizers, from jinja2, and from the readers
 
 from std.sys import argv, exit
 
-from json import *
-from readers import *
-from system import read_text, seconds
-from tokenizer import Tokenizer
+from core.json import *
+from text.readers import *
+from core.system import read_text, seconds
+from text.tokenizer import Tokenizer
 
 comptime KINDS = ["thinking", "answer", "call", "arguments"]
 

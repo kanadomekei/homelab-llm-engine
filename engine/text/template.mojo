@@ -6,8 +6,8 @@ error with a name, never a wrong text.
 
 from std.ffi import external_call
 
-from json import *
-from system import zero
+from core.json import *
+from core.system import zero
 
 comptime METHOD = 8  # a function that belongs to a value: its name, and the value as the only item
 comptime MACRO = 9  # its tree is the only item

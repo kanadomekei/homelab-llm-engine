@@ -3,9 +3,9 @@
 from max.algorithm import sync_parallelize
 from max.gpu.host import HostBuffer
 
-from model import Model, NUMBER, Pairs
-from system import File, Room
-from weights import block, pack, unpack
+from core.model import Model, NUMBER, Pairs
+from core.system import File, Room
+from core.weights import block, pack, unpack
 
 comptime READERS = 4  # threads that read experts from the file
 comptime PAIRS_READERS = 8  # threads that read n-gram rows from disk in parallel

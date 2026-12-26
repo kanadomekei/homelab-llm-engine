@@ -1,11 +1,11 @@
 """One answer, a step at a time, so that others can do something between: show it, send it, or look whether it is still wanted."""
 
-from engine import Engine, Reading
-from forms import Form
-from picking import Logits, Picker
-from readers import AnswerReader, Piece
-from json import Value
-from tokenizer import Tokenizer
+from core.engine import Engine, Reading
+from text.forms import Form
+from core.picking import Logits, Picker
+from text.readers import AnswerReader, Piece
+from core.json import Value
+from text.tokenizer import Tokenizer
 
 
 comptime NGRAM = 3  # trailing tokens matched in conversation history for speculative draft

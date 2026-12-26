@@ -2,10 +2,10 @@
 
 from std.collections import Dict
 
-from json import *
-from system import *
-from template import render
-from letters import Composer, Cutter, Letters
+from core.json import *
+from core.system import *
+from text.template import render
+from text.letters import Composer, Cutter, Letters
 
 comptime NO_TOKEN = -1
 

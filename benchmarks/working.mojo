@@ -5,9 +5,9 @@ Usage: pixi run test MODEL working    (the model must be prepared; the number in
 
 from std.sys import argv
 
-from engine import Engine
-from model import Model
-from system import *
+from core.engine import Engine
+from core.model import Model
+from core.system import *
 
 comptime SLOTS = 4
 

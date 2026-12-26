@@ -11,12 +11,15 @@ and each block's key where its last token is. So whatever keeps or returns a ran
 import extensibility
 import max.gpu.primitives.warp as warp
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from extensibility.workspace import Workspace
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
 from std.math import cos, sin, sqrt
 from std.memory import bitcast, unsafe_stack_allocation
 from std.utils import StaticTuple
+
+from ..pointers import as_imm_from, as_mut, imm_ptr, ws_mut
 
 comptime D = 128  # numbers in a short key or query
 comptime HEADS = 4  # queries of a token
@@ -163,26 +166,34 @@ struct AttentionChoose:
     """
 
     @staticmethod
+    def workspace_size(
+        x: Some[Tensor],
+        memory: Some[Tensor],
+        extra: Some[Tensor],
+        speed: Some[Tensor],
+        start: Some[Tensor],
+    ) -> Int:
+        return Int(x.shape()[0].value()) * HEADS * D * 4
+
+    @staticmethod
     def execute(
         seen: Some[Output & Tensor],
-        asked: Some[Output & Tensor],
         x: Some[Input & Tensor],
         memory: Some[MutableInput & Tensor],
         extra: Some[Input & Tensor],
         speed: Some[Input & Tensor],
         start: Some[Input & Tensor],
         budget: UInt32,
+        ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(seen), TileTensorable)
-        comptime assert conforms_to(type_of(asked), TileTensorable)
         comptime assert conforms_to(type_of(x), TileTensorable)
         comptime assert conforms_to(type_of(memory), TileTensorable)
         comptime assert conforms_to(type_of(extra), TileTensorable)
         comptime assert conforms_to(type_of(speed), TileTensorable)
         comptime assert conforms_to(type_of(start), TileTensorable)
         var seen_t = seen.to_tile_tensor[.uint16]()
-        var asked_t = asked.to_tile_tensor[.float32]()
         var x_t = x.to_tile_tensor[.bfloat16]()
         var memory_t = memory.to_tile_tensor[.bfloat16]()
         var extra_t = extra.to_tile_tensor[.float32]()
@@ -190,20 +201,20 @@ struct AttentionChoose:
         var tokens = Int(x_t.dim[0]())
         var held = Int(memory_t.dim[1]())
         var words = Int(seen_t.dim[1]())
-        var fits = Int(x_t.dim[1]()) == IN and Int(asked_t.dim[1]()) == HEADS * D and Int(memory_t.dim[2]()) == 1 and Int(memory_t.dim[3]()) == D
+        var fits = Int(x_t.dim[1]()) == IN and Int(memory_t.dim[2]()) == 1 and Int(memory_t.dim[3]()) == D
         fits = fits and Int(extra_t.dim[0]()) == EXTRA and Int(speed_t.dim[0]()) == TURNED // 2 and words * BITS * BLOCK >= held
         if not fits:
             raise Error("attention.choose: shapes do not fit")
         if held > MOST * BLOCK:
             raise Error("this model's conversations can have up to ", MOST * BLOCK, " tokens here")
-        var asked_p = asked_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-        var memory_p = memory_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-        var start_p = start.to_tile_tensor[.int64]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        var asked_p = ws_mut[.float32](ws, tokens * HEADS * D * 4)
+        var memory_p = as_mut(memory_t.unsafe_ptr())
+        var start_p = imm_ptr[.int64](start)
         ctx.enqueue_function[_keys_kernel](
-            asked_p, memory_p, x_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            extra_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), speed_t.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+            asked_p, memory_p, as_imm_from(x_t.unsafe_ptr()),
+            as_imm_from(extra_t.unsafe_ptr()), as_imm_from(speed_t.unsafe_ptr()),
             start_p, Int32(tokens), Int32(held),
             grid_dim=(tokens * (HEADS + 1) + THREADS // 32 - 1) // (THREADS // 32), block_dim=THREADS)
         ctx.enqueue_function[_choose_kernel](
-            seen_t.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), asked_p.as_imm(), memory_p.as_imm(), start_p,
+            as_mut(seen_t.unsafe_ptr()), asked_p.as_imm(), memory_p.as_imm(), start_p,
             Int32(held), Int32(words), Int32(Int(budget)), grid_dim=tokens, block_dim=PICKERS)

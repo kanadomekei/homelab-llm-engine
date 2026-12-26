@@ -17,6 +17,7 @@ from std.memory import bitcast
 from std.utils import StaticTuple
 
 from ..experts.state import MISSES
+from ..pointers import as_imm, as_mut
 from .arch import dp4a_s8
 from .numbers import SILU, _rounded, _swiglu, _write_rounded
 from .weights import Group, Scales, Weights
@@ -232,8 +233,8 @@ def _round[
     ctx: DeviceContext,
 ) raises:
     ctx.enqueue_function[_round_kernel[dtype, SWIGLU, ACT]](
-        dst.unsafe_origin_cast[MutUntrackedOrigin](),
-        src.unsafe_origin_cast[ImmUntrackedOrigin](),
-        state_row.unsafe_origin_cast[ImmUntrackedOrigin](),
+        as_mut(dst),
+        as_imm(src),
+        as_imm(state_row),
         Int32(rows), Int32(k), Int32(stride), Int32(again),
         grid_dim=(rows * (k // 32) + MOE_THREADS - 1) // MOE_THREADS, block_dim=MOE_THREADS)

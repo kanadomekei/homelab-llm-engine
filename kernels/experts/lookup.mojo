@@ -17,6 +17,7 @@ from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
 from .state import *
+from ..pointers import as_imm, as_mut
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MAX_EXPERTS)))
@@ -133,8 +134,8 @@ def _resolve(
     if num_slots > MAX_EXPERTS or num_experts > MAX_EXPERTS:
         raise Error("expert_cache: at most ", MAX_EXPERTS, " experts and slots per layer")
     ctx.enqueue_function[_resolve_kernel](
-        starts.unsafe_origin_cast[ImmUntrackedOrigin](),
-        state_row.unsafe_origin_cast[MutUntrackedOrigin](),
+        as_imm(starts),
+        as_mut(state_row),
         Int32(num_experts),
         Int32(num_slots),
         Int32(turn),
