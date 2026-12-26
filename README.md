@@ -1,12 +1,12 @@
 # homelab-llm-engine
 
 Running a mixture-of-experts model larger than VRAM on one home GPU: every expert stays in pinned RAM, and an LRU cache
-keeps the recently used ones in VRAM. The models come from Modular MAX's own library, the engine and the GPU's work are written in Mojo, and an
+keeps the recently used ones in VRAM. The models are put together from Modular MAX's parts and our own, the engine and the GPU's work are written in Mojo, and an
 OpenAI-compatible server makes it usable. Python only prepares a model, once. With Qwen3.6, gpt-oss-20b and Gemma 4 it is faster than llama.cpp at the same VRAM. A learning project; the docs are in Japanese.
 
 VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジンです。
 エキスパート（MoEの計算部品）は全部RAMに置き、最近使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。
-モデルの組み立ては [Modular MAX](https://docs.modular.com/max) から借り、エンジンとGPUの処理はMojoで書いています。Pythonは、モデルを最初に1回準備するときだけ使います。MAX本体は改造していません。学習・研究用です。
+モデルは [Modular MAX](https://docs.modular.com/max) の部品と自作の部品で組み立て、エンジンとGPUの処理はMojoで書いています。Pythonは、モデルを最初に1回準備するときだけ使います。MAX本体は改造していません。学習・研究用です。
 
 ## 結果（2026-12-25）
 
@@ -93,7 +93,7 @@ pixi run serve
 | `--temperature`（チャットだけ） | 言葉の選び方の幅。0なら、いつも最有力の言葉 | モデルの推奨値 |
 | `--think`（チャットだけ） | `off` は考えずに答える、`on` は考えてから答える。gpt-ossは考えるのをやめられないので、`off` でも少し考える | モデルの普段どおり |
 | `--keep` | 離れている会話を覚えておくRAM（MiB） | 空いているRAMから自動（最大2048） |
-| `--disk` | エンジンが止まるときに、最近の会話（モデルごとに4つまで）をSSDに保存し、次に起動したときに使うか（`on` / `off`、または保存先のフォルダー） | 窓口は `on`、チャットは `off` |
+| `--disk` | 最近の会話（モデルごとに4つまで）を、静かになったときとエンジンが止まるときにSSDへ保存し、次に起動したときに使うか（`on` / `off`、または保存先のフォルダー） | 窓口は `on`、チャットは `off` |
 | `--spec` | 前に出た言葉の並びから続きを予想し、まとめて確かめるか（`on` / `off`）。得にならない文章では、自分で休む | `on` |
 
 **1回だけ答え、速さを表示する**（文章をいくつか並べると、1つの会話になる）:
@@ -113,9 +113,10 @@ cli/          命令、チャット、HTTPの窓口、モデル管理、systemd�
 engine/       計算の実行、会話の記憶、文字とトークン（Mojo）
 kernels/      GPUの計算（Mojo）
 models/       モデルの定義と準備（Python）。1系統1ファイルが families/、共通の部品は shared/
+format/       Rust・Mojo・Pythonの間の約束。番号や名前、伝言の見本。3つの言語の検査が、同じものを読む
 tests/        検査。engine/ はエンジン（Mojo）、server/ は窓口とチャット（Python）、cases/ は見本
 tools/        必要なときに動かす道具。new_model/ は新しいモデルを足すとき（1層ずつ比べる、見本を作る、VRAMを測る）、
-              measure/ は速さと賢さの測定（exams/ は試験の問題と採点のしかた）
+              measure/ は速さと賢さの測定（exams/ は試験の問題と採点のしかた）、texts/ は測定に使う文章
 docs/         今の説明。これまでの記録は log/
 data/         準備したモデルなど。Gitに入れない
 pixi.toml     道具の版と、命令の一覧
@@ -123,21 +124,22 @@ pixi.toml     道具の版と、命令の一覧
 
 | `cli/src/` | 内容 |
 |---|---|
-| `main.rs`、`cli.rs` | 命令の振り分け。エンジンのコンパイル、モデルの準備、エンジンの起動 |
-| `front.rs` | **HTTPの窓口はここだけ。** 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
-| `openai.rs` | **OpenAIのAPIの形はここだけ。** 依頼をエンジンへの質問に直し、エンジンの言葉を答えに直す |
-| `engine.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す。エンジンとは標準入出力で1行ずつやりとりする |
+| `main.rs` | 命令の振り分け |
+| `http/front.rs` | **HTTPの窓口はここだけ。** 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
+| `http/openai.rs` | **OpenAIのAPIの形はここだけ。** 依頼をエンジンへの質問に直し、エンジンの言葉を答えに直す |
+| `engine/running.rs`、`mod.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す |
+| `engine/process.rs`、`lines.rs` | エンジンのプログラム1つ、標準入出力の1行ずつの伝言 |
+| `chat/mod.rs`、`terminal.rs`、`client.rs` | ターミナルの会話と `say`、行の入力、動いている窓口のエンジンか自分で起動したエンジンに同じやり方で聞く |
+| `prepare/mod.rs`、`models.rs`、`prepared.rs` | エンジンのコンパイルとモデルの準備、GGUFのモデルを探す・一覧にする、準備が今のコードとMojo・MAXの版に合っているかの判定 |
 | `template.rs` | 会話を、モデルが学習した形の1つの文章に組み立てる（[minijinja](https://github.com/mitsuhiko/minijinja)） |
-| `chat.rs`、`terminal.rs` | ターミナルの会話と `say`、行の入力 |
-| `client.rs` | 動いている窓口のエンジンか、自分で起動したエンジンに、同じやり方で聞く |
-| `prepared.rs` | コンパイルや準備が、今のコードとMojo・MAXの版に合っているかを判定する |
 | `limited.rs` | `systemd-run` によるRAM・CPU・ネットワークの制限と、メモリの見張り |
-| `models.rs`、`checks.rs` | GGUFのモデルを探す・一覧にする、`pixi run test` |
+| `bin/llm-checks.rs` | `pixi run test`。使う人のプログラム（`llm-cli`）には入らない |
 
 | `engine/` | 内容 |
 |---|---|
 | `main.mojo` | 入り口。モデルを1つ読み、質問を待つ |
-| `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、サイズ別（1・2・4・8トークン）の記録と再生、VRAMの配分 |
+| `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、VRAMの配分 |
+| `runtime/runner.mojo` | GPUで計算を走らせる。MAX、設計図、入出力の場所、サイズ別（1・2・4・8トークン）の記録と再生 |
 | `runtime/reading.mojo` | 会話の新しい部分を、少しずつ読む |
 | `runtime/experts.mojo`、`words.mojo` | エキスパートの置き場（RAMとVRAM）、言葉の表とQwen4のn-gram表 |
 | `runtime/max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える |
@@ -148,31 +150,32 @@ pixi.toml     道具の版と、命令の一覧
 | `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
 | `text/grammar.mojo`、`schema.mojo`、`forms.mojo` | 決まった形（JSON）の文法、JSON Schemaを文法に直す、合う言葉だけに絞る |
 | `text/picking.mojo` | 次の言葉を選ぶ |
-| `front/service.mojo`、`question.mojo` | CLIとの1行ずつのやりとり、質問を計算の仕事に直す |
+| `front/arguments.mojo` | 起動のときの設定を読む |
+| `front/service.mojo`、`question.mojo` | CLIとの1行ずつのやりとり、会話をSSDに書く時機、質問を計算の仕事に直す |
 | `front/answering.mojo`、`drafts.mojo` | 1つの答えを書き進める、続きの予想 |
 | `base/json.mojo`、`system.mojo` | JSON、ファイルとメモリ |
 
 | `kernels/` | 内容 |
 |---|---|
 | `pointers.mojo` | GPUカーネル呼び出し用のポインタ変換と MAX `Workspace`（一時領域）の共通ヘルパー |
-| `state.mojo`、`experts/lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
+| `experts/state.mojo`、`lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
 | `experts/moe.mojo`、`join.mojo` | エキスパートを運びながら計算する、その答えを足し合わせる |
 | `products/weights.mojo`、`arch.mojo` | **重みの形式**（Q4_0、MXFP4、Q4_K、8bit）と、GPU固有命令の隔離先（`dp4a_s8`、`mma_s8`、`byte_permute`） |
 | `products/many_tokens.mojo` | 行列専用の回路（Tensor Core）と `TileTensor` で、たくさんのトークンをまとめて掛け算する |
 | `products/one_token.mojo` | 1トークンの掛け算 |
 | `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
 | `attention/step.mojo`、`tiles.mojo`、`turn.mojo`、`chosen.mojo` | 注意機構の入り口・計算・準備（BF16 / FP8 KVキャッシュ対応）、Qwen4の選択的注意機構 |
-| `attention/delta.mojo`、`mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
+| `attention/delta.mojo`、`products/mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
 
 | `models/` | 内容 |
 |---|---|
-| `families/gemma4.py`、`gpt_oss.py` | そのモデルだけのもの。大きさ、重みの名前、差し替える部品。層の組み立てはMAXのモデル集から借りる |
-| `families/qwen36.py`、`qwen4.py`、`lfm25.py` | 同じくQwen3.6、Qwen4、LFM2.5。設計図がないので、層の組み立ても自分で書いた |
+| `families/gemma4.py`、`gpt_oss.py`、`qwen36.py`、`qwen4.py`、`lfm25.py` | そのモデルだけのもの。大きさ、層の組み立て、重みの名前 |
+| `families/qwen.py` | Qwen3.6とQwen4に共通のもの |
 | `__main__.py` | 設計図と重みを、エンジンが読む形で保存する |
-| `shared/borrowed.py`、`modules.py`、`layers.py` | MAXのモデルを組み立てて自作の部品を差し込む、その部品、GPUの計算の呼び出し |
+| `shared/model.py`、`modules.py`、`layers.py` | どのモデルにも共通の骨組み（大きさ、層を順に通る道、重みを入れてグラフにする）、層の部品、GPUの計算の呼び出し |
 | `shared/memories.py` | 層が会話の何を覚えるか（全部・最近の分・決まった大きさ）。エンジンも同じ3つの名前を使う |
-| `shared/own.py` | 設計図がないモデルの、層の組み立ての共通部分 |
 | `shared/gguf.py`、`tokens.py`、`sources.py` | GGUFを読んで重みを取り出す、文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
+| `shared/agreed.py` | `format/` の約束を読む |
 
 | 文書 | 内容 |
 |---|---|
@@ -188,7 +191,9 @@ pixi.toml     道具の版と、命令の一覧
 | 命令 | すること | 目安 |
 |---|---|---|
 | `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 1分 |
-| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms places template text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
+| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms places template text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
+| `pixi run -e light check-light` | そのうち、MojoもGPUも要らないもの。GitHubも、変更のたびにこれを動かす（`.github/workflows/check.yml`） | 1分 |
+| `pixi run test-operations` | GPUの計算を1つずつ、NumPyの素直な計算と比べる（注意機構、選択、線形の注意機構、エキスパートの置き場、MLP）。モデルは要らない。`kernels/` を変えたらこれ | 1分 |
 | `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で。置き場所が分からず検査しなかったモデルは、名前を出す | 30秒 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
 | `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 30秒 |
@@ -211,6 +216,7 @@ pixi.toml     道具の版と、命令の一覧
 | 名前 | 確かめること | 比べる相手 |
 |---|---|---|
 | `kernels` | 重みの形式ごとに、GPUの掛け算が正しいか。かかる時間も出す | CPUで素直に計算した答え |
+| `format` | Mojoの番号や伝言の形が、RustとPythonと同じか | `format/` |
 | `picking` | 言葉を正しい割合で選ぶか | 計算した確率 |
 | `forms` | JSONの形に合う文章の判定 | `tests/cases/` に記録した例 |
 | `template` | 会話を1つの文章に組み立てる | `tests/cases/` に記録した、Jinja2の結果 |

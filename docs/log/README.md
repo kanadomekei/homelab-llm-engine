@@ -16,16 +16,21 @@
 | `engine/models/`、`models/gemma4.py` など | `models/families/` |
 | `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/shared/` |
 | `engine/core/` | `engine/runtime/`、`memory/`、`base/`、`text/picking.mojo` |
-| `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `cli/src/front.rs`） |
+| `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `cli/src/http/front.rs`） |
 | `server/` | `cli/` |
-| `engine/front/chat.mojo`、`terminal.mojo`、`requests.mojo` | `cli/src/chat.rs`、`terminal.rs`、`openai.rs` |
+| `engine/front/chat.mojo`、`terminal.mojo`、`requests.mojo` | `cli/src/chat/`、`cli/src/http/openai.rs` |
 | `engine/text/template.mojo` | `cli/src/template.rs` |
 | `engine/runtime/loader.mojo` | `engine/runtime/experts.mojo`、`words.mojo` |
-| `tests/run.sh` | `cli/src/checks.rs` |
+| `tests/run.sh`、`cli/src/checks.rs` | `cli/src/bin/llm-checks.rs` |
+| `cli/src/` の `front.rs`、`openai.rs` | `cli/src/http/` |
+| `cli/src/engine.rs` | `cli/src/engine/` の `running.rs`、`process.rs`、`lines.rs` |
+| `cli/src/` の `chat.rs`、`terminal.rs`、`client.rs` | `cli/src/chat/` |
+| `cli/src/` の `cli.rs`、`models.rs`、`prepared.rs` | `cli/src/prepare/` |
+| `models/shared/borrowed.py`、`own.py` | `models/shared/model.py`、`modules.py` |
 | `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/new_model/` |
 | `benchmarks/` の `servers.py`、`servers_llama.py`、`llama_server.py` | `tools/measure/`（`llama_server.py` は `tools/`） |
 | `tests/test_*.mojo`、`tests/server.py`、`serving.py` など | `tests/engine/`、`tests/server/`（`server.py` は `api.py`） |
-| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/mixer.mojo`、`kernels/state.mojo` |
+| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/products/mixer.mojo`、`kernels/experts/state.mojo` |
 | `./llm chat` など | `pixi run chat` など |
 | `run.sh`、Pythonの版のエンジン（`engine/*.py`）、OLMoE、`research/`、`support/`、`benchmarks/` と `tests/` のほかのPython | 今はない。Gitの履歴に残っている |
 
@@ -37,6 +42,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [review.md](review.md) | コード全体を見直し、不具合4件を直し、置き場所と約束を整理した（2026-12-27） |
 | [tools.md](tools.md) | 外の部品と道具を5つ試し、会話の組み立てをminijinjaに替え、点数を付ける道具（lm-eval）を入れた（2026-12-27） |
 | [redesign.md](redesign.md) | 会話の記憶、窓口、準備、フォルダーを作り直した（2026-12-26） |
 | [qwen4.md](qwen4.md) | Qwen4の答えがllama.cppとずれる原因を調べ、検査の基準を直した（2026-12-26） |

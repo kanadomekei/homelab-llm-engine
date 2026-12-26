@@ -6,7 +6,10 @@ The products alone are checked by tests/engine/test_kernels.mojo. The plain calc
 not from how they work, and in float64. They see a conversation as the engine reads it: in pieces, the last ones of a single token.
 """
 
+import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -429,8 +432,14 @@ CHECKS = {
     "experts": check_experts,
     "dense": check_dense,
 }
-for name in sys.argv[1:] or CHECKS:
-    print(f"== {name}")
-    CHECKS[name]()
-print("FAIL" if failed else "OK")
+if len(sys.argv) == 2:
+    CHECKS[sys.argv[1]]()
+else:  # each in a process of its own, a few at once: compiling the graphs takes the most time
+    names = sys.argv[1:] or [*CHECKS]
+    with ThreadPoolExecutor(3) as some:
+        run = partial(subprocess.run, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for name, done in zip(names, some.map(lambda name: run([sys.executable, __file__, name]), names)):
+            print(f"== {name}\n{done.stdout}", end="", flush=True)
+            failed += done.returncode != 0
+    print("FAIL" if failed else "OK")
 sys.exit(bool(failed))

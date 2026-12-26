@@ -15,8 +15,7 @@ from pathlib import Path
 
 import numpy as np
 from max import functional as F
-from max._core.driver import Usage
-from max.driver import CPU, Buffer
+from max.driver import CPU, Buffer, Usage
 from max.dtype import DType
 
 from models import model_class
