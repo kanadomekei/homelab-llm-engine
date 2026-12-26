@@ -17,15 +17,16 @@ from std.memory import unsafe_stack_allocation
 from std.sys import size_of
 from std.utils import StaticTuple
 
-from ..pointers import align_256, as_imm_from, as_mut, imm_ptr, mut_ptr, ws_mut
+from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, side_by_side, ws_mut
 from ..products.many_tokens import TILE, _product_tile
 from ..products.numbers import SILU, _rounded
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
 from ..products.weights import FormOf, Weights, _packed
 from .lookup import COPY_BLOCK, COPY_GRID, _resolve
-from .state import *
+from ..state import *
 
 comptime MOE_COPY_BLOCKS = COPY_GRID * COPY_BLOCK // MOE_THREADS  # as many reading threads as in lookup.mojo
+comptime FEW = 8  # up to so many experts in use, each block works for one alone: that is faster for a single token
 comptime Columns[MANY: Bool] = TILE if MANY else MOE_TILE  # how many output columns a block makes
 
 
@@ -135,6 +136,11 @@ def _check_pool(pool: Some[Tensor], host: Some[Tensor], num_slots: Int, num_expe
         raise Error("expert_cache: pool and host shapes do not match")
 
 
+def _pieces[dtype: DType](tokens: Int, rows: Int, dim: Int, ffn: Int) -> Tuple[Int, Int, Int]:
+    """The working space: `h`, `whole_x` and `whole_h`."""
+    return side_by_side(FEW * 2 * ffn * size_of[Scalar[dtype]](), tokens * _rounded(dim), rows * _rounded(ffn))
+
+
 @extensibility.register("expert_cache.moe")
 struct ExpertCacheMoe:
     """Finds a slot for every expert in use and computes the experts' SwiGLU while the missing ones are copied.
@@ -143,7 +149,7 @@ struct ExpertCacheMoe:
     and `starts` [experts + 1] says where each expert's begin. `y` is in that order.
     Takes as many passes as it needs when the experts do not all fit.
     `h`, `whole_x` and `whole_h` are working space: the first matrix's output, and both matrices' inputs in 8 bits, 5 / 4 bytes a number.
-    `h` has 8 rows and is not used for more. The new experts' weights arrive in `pool_a` and `pool_b`.
+    `h` has FEW rows and is not used for more. The new experts' weights arrive in `pool_a` and `pool_b`.
     `bias_a` and `bias_b` are [experts, output rows], for the forms that have biases. They are not read otherwise.
     ACT is the activation, as in products/numbers.mojo, and FORM the form of the weights, as in products/weights.mojo.
     The last dimension of the pools and hosts is in bytes, scales included: k * 9 / 16.
@@ -166,7 +172,7 @@ struct ExpertCacheMoe:
         var rows = Int(order.shape()[0].value())
         var dim = Int(pool_a.shape()[2].value()) // 9 * 16
         var ffn = Int(pool_b.shape()[2].value()) // 9 * 16
-        return align_256(8 * 2 * ffn * size_of[Scalar[type_of(x).dtype]]()) + align_256(tokens * _rounded(dim)) + align_256(rows * _rounded(ffn))
+        return _pieces[type_of(x).dtype](tokens, rows, dim, ffn)[2]
 
     @staticmethod
     def execute[ACT: Int, FORM: Int, K: Int](
@@ -231,9 +237,7 @@ struct ExpertCacheMoe:
         var turns = min(num_slots, most)
         if rows != tokens * K:
             raise Error("expert_cache: `order` must have K rows for each token")
-        var off_wx = align_256(8 * 2 * ffn * size_of[Scalar[D]]())
-        var off_wh = off_wx + align_256(tokens * _rounded(dim))
-        var total = off_wh + align_256(rows * _rounded(ffn))
+        var off_wx, off_wh, total = _pieces[D](tokens, rows, dim, ffn)
         var h_p = ws_mut[D](ws, total, 0)
         var whole_x_p = ws_mut[.uint8](ws, total, off_wx)
         var whole_h_p = ws_mut[.uint8](ws, total, off_wh)
@@ -260,12 +264,12 @@ struct ExpertCacheMoe:
                     whole_h_p,
                     as_mut(pa.unsafe_ptr()),
                     as_mut(pb.unsafe_ptr()),
-                    as_imm_from(ba.unsafe_ptr()),
-                    as_imm_from(bb.unsafe_ptr()),
+                    as_imm(ba.unsafe_ptr()),
+                    as_imm(bb.unsafe_ptr()),
                     host,
-                    as_imm_from(state_row),
-                    as_imm_from(order_t.unsafe_ptr()),
-                    as_imm_from(starts_t.unsafe_ptr()),
+                    as_imm(state_row),
+                    as_imm(order_t.unsafe_ptr()),
+                    as_imm(starts_t.unsafe_ptr()),
                     Int32(turns),
                     Int32(dim),
                     Int32(ffn),
@@ -273,11 +277,11 @@ struct ExpertCacheMoe:
                     block_dim=MOE_THREADS,
                 )
 
-        if most > 8 or not Form.FLOATS:
+        if most > FEW or not Form.FLOATS:
             _round[False, SILU](whole_x_p, x.to_tile_tensor[D]().unsafe_ptr().as_imm(), state_row.as_imm(), tokens, dim, _rounded(dim), 0, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
             _resolve(starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, num_experts, num_slots, ctx, turn)
-            if most <= 8:  # one token
+            if most <= FEW:
                 send[False]()
             else:
                 send[True]()

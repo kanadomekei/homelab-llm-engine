@@ -1,10 +1,11 @@
-"""Text to tokens and back, and a conversation to the tokens that a model has learned. What it needs comes from models/shared/tokens.py."""
+"""Text to tokens and back. What it needs comes from models/shared/tokens.py."""
 
 from std.collections import Dict
 
-from core.json import *
-from core.system import *
-from text.template import render
+from base.json import *
+from base.system import *
+from text.families.family import Family
+from text.families.known import family_of
 from text.letters import Composer, Cutter, Letters
 
 comptime NO_TOKEN = -1
@@ -72,13 +73,10 @@ struct Tokenizer(Movable):
     var letters: Dict[Int, Int]  # the token of a letter, for models that begin with letters
     var cutter: Optional[Cutter]
     var composer: Optional[Composer]
-    var style: String  # gpt-oss, gemma, qwen or lfm
-    var bos: String
+    var family: Family
     var ends: List[Int]  # tokens after which the model waits
     var answer_ends: List[Int]  # those of them that end an answer, not a call
-    var efforts: Value
     var usual: Value  # how the model's makers pick tokens by chance
-    var template: Value
 
     def __init__(out self, folder: String, about: Value) raises:
         var file = Mapped(folder + "/tokens.bin")
@@ -100,17 +98,14 @@ struct Tokenizer(Movable):
             self.letters[Int(pairs[i])] = Int(pairs[i + 1])
         self.cutter = Cutter(numbers("kinds")) if "kinds" in arrays else Optional[Cutter]()
         self.composer = Composer(numbers("parts"), numbers("wholes"), numbers("classes")) if about["nfc"].true() else Optional[Composer]()
-        self.style = about["style"].text
-        self.bos = about["bos"].text
+        self.family = family_of(about["style"].text)
         self.ends = List[Int]()
         self.answer_ends = List[Int]()
         for i in range(len(about["ends"])):
             self.ends.append(about["ends"][i].number)
         for i in range(len(about["answer_ends"])):
             self.answer_ends.append(about["answer_ends"][i].number)
-        self.efforts = about["efforts"]
         self.usual = about["usual"]
-        self.template = about["template"]
         var marks = numbers("marks")
         self.file = file^
         self.is_mark_ = List[Bool](length=len(self.ends_of), fill=False)
@@ -232,7 +227,7 @@ struct Tokenizer(Movable):
         var t = Letters(made)
         var i = 0
         while i < len(t.all):
-            var end = self.cutter.value().cut(t, i, self.style)
+            var end = self.family.cut(self.cutter.value(), t, i)
             var piece = List[Int](capacity=t.begins[end] - t.begins[i])
             for b in Span(made)[t.begins[i] : t.begins[end]]:
                 piece.append(self.bytes[Int(b)])
@@ -266,45 +261,16 @@ struct Tokenizer(Movable):
 
     # Conversations
 
-    def chat(self, messages: Value, tools: Value, effort: String) raises -> List[Int]:
-        """The tokens of a conversation, ready for the next answer.
-
-        `messages` as in OpenAI's API: {"role": ..., "content": text}, and for tools "tool_calls" (their arguments as objects),
-        "tool_call_id", and "reasoning_content" for the thoughts before a call. `tools`: their descriptions.
-        `effort`: how much to think, "none", "low", "medium" or "high". "" leaves it to the model.
-        """
-        var said = self.efforts[effort].own()
-        if tools.true():
-            said.put("tools", tools.copy())
-        var all = new_list()
-        for i in range(len(messages)):
-            var m = messages[i].own()
-            if not m.get("content").true():
-                m.put("content", "")
-            all.append(m^)
-        said.put("messages", arranged(all) if self.style == "gpt-oss" else all^)
-        said.put("add_generation_prompt", Value.of(True))
-        said.put("bos_token", self.bos)
-        return self.encode(render(self.template, said))
-
-    def thinks_the_same(self, a: String, b: String) raises -> Bool:
-        """Whether these two efforts make no difference to the model."""
-        return self.efforts[a] == self.efforts[b]
-
     def instead_of_answer(self, tools: Bool) -> Tuple[Int, Int]:
         """The marks of a thought and of a call, if they can come in the place of an answer's first word, else -1."""
-        if self.style == "gemma":
-            return (self.mark("<|channel>"), self.mark("<|tool_call>") if tools else -1)
-        if self.style == "qwen":
-            return (-1, self.mark("<tool_call>") if tools else -1)
-        if self.style == "lfm":
-            return (-1, self.mark("<|tool_call_start|>") if tools else -1)
-        return (-1, -1)
+        if self.family.headers:
+            return (-1, -1)
+        return (self.mark(self.family.thought[0]) if self.family.may_think_first else -1, self.mark(self.family.call[0]) if tools else -1)
 
     def in_thought(self, prompt: List[Int]) -> Bool:
-        """Whether `prompt` ends inside an unclosed `<think>` block."""
-        var open = self.mark("<think>")
-        var close = self.mark("</think>")
+        """Whether `prompt` ends inside a thought."""
+        var open = self.mark(self.family.thought[0])
+        var close = self.mark(self.family.thought[1])
         for i in range(len(prompt) - 1, -1, -1):
             if prompt[i] == close:
                 return False
@@ -314,46 +280,4 @@ struct Tokenizer(Movable):
 
     def begin_call(self, name: String, prompt: List[Int]) raises -> List[Int]:
         """What an answer to `prompt` begins with that calls this tool."""
-        if self.style == "gemma":
-            return self.encode("<|tool_call>call:" + name + "{")
-        if self.style == "qwen":
-            return self.encode(("</think>\n\n" if self.in_thought(prompt) else "") + "<tool_call>\n<function=" + name + ">\n")
-        if self.style == "lfm":
-            return self.encode(("</think>" if self.in_thought(prompt) else "") + "<|tool_call_start|>[" + name + "(")
-        return self.encode("<|channel|>commentary to=functions." + name + " <|constrain|>json<|message|>")
-
-
-def arranged(messages: Value) raises -> Value:
-    """gpt-oss's template knows one call for each message, and its result right after it. Thoughts stay only before a call."""
-    var done = List[String]()
-    var out = new_list()
-    for i in range(len(messages)):
-        var m = messages[i]
-        var calls = m.get("tool_calls")
-        if m["role"].text == "tool" and m.get("tool_call_id").text in done:
-            continue
-        if not calls.true():
-            var plain = new_object()
-            plain.put("role", m["role"])
-            plain.put("content", m["content"])
-            out.append(plain^)
-            continue
-        for k in range(len(calls)):
-            var before = String()
-            if k == 0:
-                before = m.get("reasoning_content").text
-                if m["content"].true():
-                    before += ("\n\n" if before else "") + m["content"].text
-            var one = new_object()
-            one.put("role", "assistant")
-            one.put("content", "")
-            one.put("thinking", before^)
-            one.put("tool_calls", Value.of([calls[k]]))
-            out.append(one^)
-            var id = calls[k].get("id")
-            for r in range(len(messages) - 1, -1, -1):  # the last one, if there are several
-                if messages[r]["role"].text == "tool" and messages[r].get("tool_call_id") == id:
-                    done.append(id.text)
-                    out.append(messages[r])
-                    break
-    return out^
+        return self.encode(self.family.begin_call(name, not self.family.headers and self.in_thought(prompt)))

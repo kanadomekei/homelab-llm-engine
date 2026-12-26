@@ -16,7 +16,7 @@ from max.gpu.sync import barrier
 from std.memory import bitcast
 from std.utils import StaticTuple
 
-from ..experts.state import MISSES
+from ..state import MISSES
 from ..pointers import as_imm, as_mut
 from .arch import dp4a_s8
 from .numbers import SILU, _rounded, _swiglu, _write_rounded
@@ -145,12 +145,6 @@ def _round_kernel[
 
 
 @always_inline
-def _dot4(a: UInt32, b: UInt32, sum: Int32) -> Int32:
-    """Multiplies four pairs of 8-bit whole numbers and adds them to `sum`, in one instruction."""
-    return dp4a_s8(a, b, sum)
-
-
-@always_inline
 def _gemv_whole[
     dtype: DType, //, Form: Weights, SHUFFLED: Int = 0
 ](
@@ -197,7 +191,7 @@ def _gemv_whole[
                     codes[i] = words[i]
                 var w = Form.stored(codes)
                 comptime for i in range(8):
-                    dot = _dot4(x[i], w[i], dot)
+                    dot = dp4a_s8(x[i], w[i], dot)
                 var two = Form.scale(scales, k // 32, n0 + j, part)
                 comptime if Form.LESS:
                     comptime assert Form.PLUS == 0

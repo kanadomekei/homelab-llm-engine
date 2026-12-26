@@ -2,7 +2,7 @@
 
 調べたこと、試したこと、測ったことを、その時のまま残している。今の説明は [design.md](../design.md)、[comparison.md](../comparison.md)、[next.md](../next.md)。
 
-**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。
+**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。12-27に、もう一度整理した。
 
 | 記録の中の名前 | 今の場所 |
 |---|---|
@@ -13,8 +13,19 @@
 | `attention.mojo`、`attention_tiles.mojo` | `attention/step.mojo`、`tiles.mojo` |
 | `expert_cache.linear`、`expert_cache.dense` | `product.linear`、`product.dense` |
 | `engine/prepare.py` | `models/__main__.py` |
-| `engine/models/` | `models/` |
+| `engine/models/`、`models/gemma4.py` など | `models/families/` |
 | `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/shared/` |
+| `engine/core/` | `engine/runtime/`、`memory/`、`base/`、`text/picking.mojo` |
+| `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `cli/src/front.rs`） |
+| `server/` | `cli/` |
+| `engine/front/chat.mojo`、`terminal.mojo`、`requests.mojo` | `cli/src/chat.rs`、`terminal.rs`、`openai.rs` |
+| `engine/text/template.mojo` | `cli/src/template.rs` |
+| `engine/runtime/loader.mojo` | `engine/runtime/experts.mojo`、`words.mojo` |
+| `tests/run.sh` | `cli/src/checks.rs` |
+| `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/new_model/` |
+| `benchmarks/` の `servers.py`、`servers_llama.py`、`llama_server.py` | `tools/measure/`（`llama_server.py` は `tools/`） |
+| `tests/test_*.mojo`、`tests/server.py`、`serving.py` など | `tests/engine/`、`tests/server/`（`server.py` は `api.py`） |
+| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/mixer.mojo`、`kernels/state.mojo` |
 | `./llm chat` など | `pixi run chat` など |
 | `run.sh`、Pythonの版のエンジン（`engine/*.py`）、OLMoE、`research/`、`support/`、`benchmarks/` と `tests/` のほかのPython | 今はない。Gitの履歴に残っている |
 
@@ -26,10 +37,13 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [tools.md](tools.md) | 外の部品と道具を5つ試し、会話の組み立てをminijinjaに替え、点数を付ける道具（lm-eval）を入れた（2026-12-27） |
+| [redesign.md](redesign.md) | 会話の記憶、窓口、準備、フォルダーを作り直した（2026-12-26） |
+| [qwen4.md](qwen4.md) | Qwen4の答えがllama.cppとずれる原因を調べ、検査の基準を直した（2026-12-26） |
 | [feasibility.md](feasibility.md) | ゼロベース改善案 6 件の実現可能性と実測（MAX 26.8 / Mojo 1.3 / RTX 4070） |
 | [mojo-only.md](mojo-only.md) | 普段の実行をPythonからMojoへ移した |
 | [server.md](server.md) | エンジンの起動、切り替え、停止をするサーバーをRustで作った。長時間の試験 |
-| [lfm25.md](lfm25.md) | 4つ目のモデル LFM2.5 と、モデルを足すための道具 |
+| [lfm25.md](lfm25.md) | 5つ目のモデル LFM2.5 と、モデルを足すための道具 |
 | [gemma4.md](gemma4.md)、[gpt-oss.md](gpt-oss.md)、[qwen36.md](qwen36.md) | 3つのモデルを動かすまで |
 | [olmoe.md](olmoe.md) | 最初に作ったモデル。今のエンジンでは動かない |
 | [kernels.md](kernels.md) | GPUの計算を部品に分けた。数トークンずつ計算する費用と、先読みの見積もり |

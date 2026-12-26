@@ -11,7 +11,7 @@ from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
-from ..pointers import as_imm_from, imm_ptr, mut_ptr, ws_mut
+from ..pointers import as_imm, imm_ptr, mut_ptr, ws_mut
 from .tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
 
 
@@ -60,8 +60,8 @@ def _attend[
     def send[MANY: Bool]() raises {imm}:
         ctx.enqueue_function[_kernel[HEAD, SHARE, SCALED, SINKS, CHOSEN, MANY, KV]](
             y_t, pieces_p,
-            as_imm_from(q_t.unsafe_ptr()),
-            as_imm_from(kv_t.unsafe_ptr()),
+            as_imm(q_t.unsafe_ptr()),
+            as_imm(kv_t.unsafe_ptr()),
             Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), sinks, seen, Int32(words),
             grid_dim=(tokens * SHARE + MANY_ROWS - 1) // MANY_ROWS * kv_heads if MANY else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(MANY))
 
@@ -82,7 +82,7 @@ struct AttentionStep:
     SHARE neighbouring heads have the same keys and values. SCALED divides the scores by the root of HEAD.
     A token sees the last `window` positions, itself included, or all of them when `window` is 0.
     With a window the memory may be shorter than the conversation: it is used in a circle, so it must hold the window and the new tokens.
-    `start` is in GPU memory, so a recorded step (Model.capture) can be replayed at another position. The caller keeps start + tokens within the cache.
+    `start` is in GPU memory, so a recorded step can be replayed at another position. The caller keeps start + tokens within the cache.
     """
 
     @staticmethod
@@ -137,7 +137,7 @@ struct AttentionStepWithSinks:
         var s = sinks.to_tile_tensor[.float32]()
         if Int(s.dim[0]()) != Int(q.to_tile_tensor[.bfloat16]().dim[1]()):
             raise Error("attention: one sink for each head")
-        _attend[HEAD, SHARE, SCALED, True](y, q, kv, start, ws, window, as_imm_from(s.unsafe_ptr()), imm_ptr[.bfloat16](q).unsafe_bitcast[UInt16](), 0, ctx)
+        _attend[HEAD, SHARE, SCALED, True](y, q, kv, start, ws, window, as_imm(s.unsafe_ptr()), imm_ptr[.bfloat16](q).unsafe_bitcast[UInt16](), 0, ctx)
 
 
 @extensibility.register("attention.step_over_chosen")
@@ -170,4 +170,4 @@ struct AttentionStepOverChosen:
         if Int(s.dim[0]()) != Int(q.to_tile_tensor[.bfloat16]().dim[0]()):
             raise Error("attention: `seen` must have a row for each token")
         _attend[HEAD, SHARE, SCALED, False, True](
-            y, q, kv, start, ws, 0, unused, as_imm_from(s.unsafe_ptr()), Int(s.dim[1]()), ctx)
+            y, q, kv, start, ws, 0, unused, as_imm(s.unsafe_ptr()), Int(s.dim[1]()), ctx)

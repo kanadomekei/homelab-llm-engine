@@ -16,7 +16,7 @@ from max.gpu.sync import barrier
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from .state import *
+from ..state import *
 from ..pointers import as_imm, as_mut
 
 

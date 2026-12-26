@@ -8,7 +8,7 @@ from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from ..pointers import as_imm_from, mut_ptr, ws_mut
+from ..pointers import as_imm, mut_ptr, ws_mut
 from .many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from .numbers import SILU, _rounded
 from .one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _round
@@ -41,7 +41,7 @@ def _linear_kernel[
 
 
 @extensibility.register("product.linear")
-struct ExpertCacheLinear:
+struct ProductLinear:
     """An ordinary product by the experts' method: `x` [tokens, k], 8-bit `weights` [n, k], `scales` [n, k / 32].
 
     4-bit weights are [n, k * 9 / 16] bytes with the scales inside, as for the experts, and `scales` is not read.
@@ -80,8 +80,8 @@ struct ExpertCacheLinear:
         var k = Int(w_t.dim[1]())
         comptime IN_4_BITS = W == DType.uint8
         comptime Form: Weights = Signed4 if IN_4_BITS else Whole8
-        var scales_p = as_imm_from(s_t.unsafe_ptr())
-        var w_p = as_imm_from(w_t.unsafe_ptr()).unsafe_bitcast[UInt8]()
+        var scales_p = as_imm(s_t.unsafe_ptr())
+        var w_p = as_imm(w_t.unsafe_ptr()).unsafe_bitcast[UInt8]()
         comptime if IN_4_BITS:
             k = k // 9 * 16
             scales_p = w_p.unsafe_offset(n * k // 2).unsafe_bitcast[Float16]()
@@ -95,7 +95,7 @@ struct ExpertCacheLinear:
         def send[MANY: Bool]() raises {imm}:
             ctx.enqueue_function[_linear_kernel[D, Form, MANY]](
                 mut_ptr[D](y),
-                as_imm_from(x_t.unsafe_ptr()),
+                as_imm(x_t.unsafe_ptr()),
                 whole_p.as_imm(),
                 w_p,
                 scales_p,

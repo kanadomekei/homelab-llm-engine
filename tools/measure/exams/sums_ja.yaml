@@ -1,0 +1,17 @@
+# The questions of lm-eval's mgsm in Japanese (gsm8k's first 250, translated), with a clear request for the answer
+task: sums_ja
+dataset_path: juletxara/mgsm
+dataset_name: ja
+test_split: test
+output_type: generate_until
+doc_to_text: "{{question}}\n\n順を追って計算してください。そのあと、最後の行に、数字だけをこの形で書いてください。答え: 数字"
+doc_to_target: "{{answer_number|string}}"
+process_results: !function sums.japanese
+generation_kwargs:
+  until: []
+metric_list:
+  - metric: right
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 1

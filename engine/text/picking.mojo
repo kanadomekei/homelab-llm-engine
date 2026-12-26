@@ -1,0 +1,168 @@
+"""Picks the next token from the logits: the likeliest, or one by chance, the likelier the oftener."""
+
+from std.math import exp, log
+from std.random import random_float64, seed
+
+from base.json import Value
+
+comptime WIDE = 16  # numbers looked at together
+comptime Logits = Span[Float32, MutUntrackedOrigin]
+
+
+def highest(logits: Logits) -> Float32:
+    var best = SIMD[DType.float32, WIDE](Float32.min)
+    var p = logits.unsafe_ptr()
+    var whole = len(logits) // WIDE * WIDE
+    for i in range(0, whole, WIDE):
+        best = max(best, p.unsafe_load[width=WIDE](i))
+    var out = best.reduce_max()
+    for i in range(whole, len(logits)):
+        out = max(out, logits[i])
+    return out
+
+
+def above(logits: Logits, least: Float32) -> List[Int]:
+    """All tokens with more than `least`, in their order."""
+    var out = List[Int]()
+    var p = logits.unsafe_ptr()
+    var whole = len(logits) // WIDE * WIDE
+    for i in range(0, whole, WIDE):
+        if p.unsafe_load[width=WIDE](i).reduce_max() > least:  # nearly never
+            for k in range(i, i + WIDE):
+                if logits[k] > least:
+                    out.append(k)
+    for i in range(whole, len(logits)):
+        if logits[i] > least:
+            out.append(i)
+    return out^
+
+
+def in_order(logits: Logits, var tokens: List[Int], most: Int) -> List[Int]:
+    """The `most` likeliest of these tokens, the likeliest first; the lower number first if two are the same."""
+
+    def before(a: Int, b: Int) {imm} -> Bool:
+        return logits[a] > logits[b] or (logits[a] == logits[b] and a < b)
+
+    sort(tokens, before)
+    if len(tokens) > most:
+        tokens.shrink(most)
+    return tokens^
+
+
+def likeliest(logits: Logits, n: Int) -> List[Int]:
+    """The `n` likeliest tokens, the likeliest first."""
+    var best = highest(logits)
+    for depth in [1, 2, 4, 6, 8, 12, 16, 32]:  # sorting them all would take longer than the GPU's work for a token
+        var near = above(logits, best - Float32(depth))
+        if len(near) >= n:
+            return in_order(logits, near^, n)
+    var all = List[Int](capacity=len(logits))
+    for i in range(len(logits)):
+        all.append(i)
+    return in_order(logits, all^, n)
+
+
+struct Picker(Movable):
+    """The lower the temperature, the likelier the likeliest. Of the others only these stay: the `top_k` likeliest (0: all), as many as
+    together reach `top_p`, and those at least `min_p` times as likely as the likeliest."""
+
+    var chance: Bool  # False: always the likeliest
+    var temperature: Float64
+    var top_k: Int
+    var top_p: Float64
+    var min_p: Float64
+
+    def __init__(out self, temperature: Float64 = 0, top_k: Int = 0, top_p: Float64 = 1, min_p: Float64 = 0, start: Int = -1):
+        """`start`: the same number gives the same answer again; -1 for a new one each time."""
+        self.chance = temperature > 0 and top_p > 0 and top_k != 1
+        self.temperature = temperature
+        self.top_k = top_k
+        self.top_p = top_p
+        self.min_p = min_p
+        if start >= 0:
+            seed(start)
+        else:
+            seed()
+
+    def pick(self, logits: Logits) -> Int:
+        var best = highest(logits)
+        if not self.chance:
+            for i in range(len(logits)):
+                if logits[i] == best:
+                    return i
+            return 0  # not a number anywhere
+        var least = max(log(self.min_p) if self.min_p > 0 else -20.0, -20.0)  # e**-20: all of them together would not matter
+        var floor = best + Float32(least * self.temperature)
+        if not self.top_k and self.top_p >= 1:
+            return self.any_above(logits, best, floor)
+        var all = 0.0 if self.top_k else self.shares(logits, best, floor, 0, len(logits))
+        var near = List[Int]()
+        for depth in [-1.5, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -10.0, -12.0, least]:  # a look costs less than sorting too many
+            near = above(logits, best + Float32(max(depth, least) * self.temperature))
+            if self.top_k and len(near) >= self.top_k:
+                break
+            if not self.top_k:
+                var found = 0.0
+                for t in near:
+                    found += exp(Float64(logits[t] - best) / self.temperature)
+                if found >= self.top_p * all:
+                    break
+        if len(near) == 0:
+            return Picker().pick(logits)
+        near = in_order(logits, near^, self.top_k if self.top_k else len(near))
+        var reached = List[Float64](capacity=len(near))
+        var sum = 0.0
+        for t in near:
+            sum += exp(Float64(logits[t] - best) / self.temperature)
+            reached.append(sum)
+        var n = len(near)
+        if self.top_p < 1:
+            var enough = self.top_p * (sum if self.top_k else all)
+            n = 0
+            while n < len(near) - 1 and reached[n] < enough:
+                n += 1
+            n += 1
+        var x = random_float64() * reached[n - 1]
+        for i in range(n):
+            if reached[i] > x:
+                return near[i]
+        return near[n - 1]
+
+    def shares(self, logits: Logits, best: Float32, floor: Float32, begin: Int, end: Int) -> Float64:
+        """How likely the tokens above `floor` are together, as a multiple of the likeliest one."""
+        comptime Wide = SIMD[DType.float32, WIDE]
+        var p = logits.unsafe_ptr()
+        var by = Float32(1 / self.temperature)
+        var out = 0.0
+        var i = begin
+        while i + WIDE <= end:
+            var x = p.unsafe_load[width=WIDE](i)
+            out += Float64(x.gt(floor).select(exp((x - best) * by), Wide(0)).reduce_add())
+            i += WIDE
+        for k in range(i, end):
+            if logits[k] > floor:
+                out += Float64(exp((logits[k] - best) * by))
+        return out
+
+    def any_above(self, logits: Logits, best: Float32, floor: Float32) -> Int:
+        """One of all tokens above `floor`: first finds its part of the vocabulary, then the token there."""
+        comptime PART = 1024
+        var reached = List[Float64](capacity=len(logits) // PART + 1)
+        var sum = 0.0
+        for begin in range(0, len(logits), PART):
+            sum += self.shares(logits, best, floor, begin, min(begin + PART, len(logits)))
+            reached.append(sum)
+        var x = random_float64() * sum
+        for part in range(len(reached)):
+            if reached[part] > x:
+                var at = reached[part - 1] if part else 0.0
+                var last = -1
+                for i in range(part * PART, min((part + 1) * PART, len(logits))):
+                    if logits[i] > floor:
+                        last = i
+                        at += exp(Float64(logits[i] - best) / self.temperature)
+                        if at > x:
+                            return i
+                if last >= 0:
+                    return last
+        return Picker().pick(logits)

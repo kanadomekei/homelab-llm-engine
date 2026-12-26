@@ -2,7 +2,7 @@
 
 from std.collections import Dict
 
-from core.json import add_letter, letter_at, letter_length
+from base.json import add_letter, letter_at, letter_length
 
 # Kinds of letters, as in models/shared/tokens.py. 0: everything else, signs mostly
 comptime UPPER = 1  # Lu, Lt
@@ -47,14 +47,6 @@ struct Cutter(Movable):
 
     def kind(self, t: Letters, i: Int) -> Int:
         return Int(self.kinds[t.all[i]]) if i < len(t.all) else 0
-
-    def cut(self, t: Letters, i: Int, style: String) -> Int:
-        """Where the piece that begins at letter `i` ends."""
-        if style == "gpt-oss":
-            return self.gpt_4o(t, i)
-        if style == "qwen":
-            return self.words(t, i, LETTER | MARK, 1)
-        return self.words(t, i, LETTER, 3)  # as Llama 3
 
     def ending(self, t: Letters, i: Int) -> Int:
         """'s 't 're 've 'm 'll 'd in either case, or nothing."""
