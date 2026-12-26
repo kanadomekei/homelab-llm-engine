@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn all_languages_mean_the_same() {
-        let agreed: Value = serde_json::from_str(include_str!("../../format/shared.json")).unwrap();
+        let agreed: Value = serde_json::from_str(include_str!("../../../format/shared.json")).unwrap();
         assert_eq!(agreed["prepared"], VERSION);
         let ours: Vec<_> = crate::ENGINE_SETTINGS.iter().map(|name| name.trim_start_matches("--")).collect();
         let all = agreed["engine_settings"].as_array().unwrap();

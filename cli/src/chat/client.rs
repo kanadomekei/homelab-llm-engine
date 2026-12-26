@@ -15,9 +15,9 @@ use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::engine::{About, Engine, Question, Said, Taken, Use};
-use crate::models::{self, Model};
-use crate::{Problem, cli};
+use crate::Problem;
+use crate::engine::{About, Engine, Failure, Question, Said, Taken, Use};
+use crate::prepare::{self, models, models::Model};
 
 pub struct Client {
     pub about: About,
@@ -30,14 +30,8 @@ enum Way {
     Server(Server),
 }
 
-/// Why there is no answer: OpenAI's code, or "", and words.
-pub struct Failure {
-    pub code: String,
-    pub message: String,
-}
-
 fn failure(message: impl ToString) -> Failure {
-    Failure { code: String::new(), message: message.to_string() }
+    Failure::new(503, "", message)
 }
 
 /// An answer that is being written. Dropped before its end, it tells the engine that nobody waits any more.
@@ -52,7 +46,7 @@ impl Client {
         let server = Server { port, key: std::env::var("ENGINE_API_KEY").unwrap_or_default() };
         let model = models::find_file(root, name)?;
         if std::env::var_os("ENGINE_CMD").is_none() {
-            cli::get_ready(root, name)?; // now, as it says much that is not for whoever chats
+            prepare::get_ready(root, name)?; // now, as it says much that is not for whoever chats
         }
         let running = server.running().await;
         if let Some(running) = running {
@@ -77,22 +71,21 @@ impl Client {
 
     /// Waits until the answer begins. Returns also how many of the oldest questions were left out. `question`: see `Template::question`.
     pub async fn ask(&self, question: &Value) -> Result<(Reply, usize), Failure> {
-        let ended = || failure("the engine ended before its answer");
         match &self.way {
             Way::Own(engine) => {
                 let share = engine.clone().with(self.model.clone()).await.map_err(failure)?;
-                let taken = share.as_ref().ok_or_else(ended)?.ask(question).await;
+                let taken = share.as_ref().ok_or_else(Failure::ended)?.ask(question).await;
                 match taken {
                     Taken::Begun { question, forgotten } => Ok((Reply::Own { question, _share: share }, forgotten)),
-                    Taken::Failed { code, message, .. } => Err(Failure { code, message }),
-                    Taken::Ended { .. } => Err(ended()),
+                    Taken::Failed(why) => Err(why),
+                    Taken::Ended { .. } => Err(Failure::ended()),
                 }
             }
             Way::Server(server) => {
                 let mut lines = server.post("/ask", &json!({"model": self.model.name, "question": question})).await?;
                 match lines.next().await {
                     Some(Said::Begin { forgotten }) => Ok((Reply::Server(lines), forgotten)),
-                    _ => Err(ended()),
+                    _ => Err(Failure::ended()),
                 }
             }
         }
@@ -126,7 +119,7 @@ impl Reply {
     }
 }
 
-/// The server of front.rs, on this PC.
+/// The server of http/, on this PC.
 struct Server {
     port: u16,
     key: String,
@@ -194,7 +187,7 @@ impl Server {
         }
         let why: Value = serde_json::from_slice(&answer.all().await).unwrap_or_default();
         let text = |name: &str| why["error"][name].as_str().unwrap_or("").to_string();
-        Err(Failure { code: text("code"), message: format!("the server on port {}: {}", self.port, text("message")) })
+        Err(Failure::new(503, &text("code"), format!("the server on port {}: {}", self.port, text("message"))))
     }
 
     async fn send(&self, method: &str, path: &str, body: String) -> Result<(bool, Lines), Problem> {

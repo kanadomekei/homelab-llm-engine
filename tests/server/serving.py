@@ -58,7 +58,7 @@ def running():
 
 def engines():
     """The process numbers of all that run."""
-    pattern = "data/bin/llm /" if REAL else "pretend_engine.py engine"
+    pattern = "data/bin/llm /" if REAL else f"pretend_engine.py engine {temporary.name}"
     out = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout
     name = "llm" if REAL else "python"
     return [int(p) for p in out.split() if comm(p).startswith(name)]

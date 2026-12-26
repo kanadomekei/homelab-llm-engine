@@ -1,13 +1,15 @@
 //! Compiles the engine when needed, prepares models, and starts the engine with one.
 
+pub mod models;
+pub mod prepared;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::Problem;
 use crate::limited::{self, Limits};
-use crate::models::{self, Model};
-use crate::prepared;
+use models::Model;
 
 /// The repository: `PIXI_PROJECT_ROOT`, or the nearest folder above with a pixi.toml.
 pub fn find_root() -> PathBuf {

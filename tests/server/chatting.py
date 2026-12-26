@@ -71,7 +71,9 @@ class Chat:
 
 
 def engines():
-    out = subprocess.run(["pgrep", "-f", "pretend_engine.py engine"], capture_output=True, text=True).stdout
+    out = subprocess.run(
+        ["pgrep", "-f", f"pretend_engine.py engine {folder}"], capture_output=True, text=True
+    ).stdout
     return len(out.split())
 
 
@@ -114,7 +116,7 @@ with tempfile.TemporaryDirectory() as folder:
     assert not engines(), "an engine is running already"
 
     chat = talk("an engine of its own")
-    subprocess.run(["pkill", "-KILL", "-f", "pretend_engine.py engine"])
+    subprocess.run(["pkill", "-KILL", "-f", f"pretend_engine.py engine {folder}"])
     time.sleep(0.5)
     chat.ask("the engine died: a new one is started", "hello", "AI: 東京")
     chat.type("/bye\r")

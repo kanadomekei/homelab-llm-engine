@@ -2,16 +2,19 @@
 //!
 //! The answer appears while it is written, Ctrl+C stops it, and only what is new is read each time.
 
+mod client;
+mod terminal;
+
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::time::{interval, sleep};
 
-use crate::client::{Client, Failure, Reply};
-use crate::engine::{End, Said};
-use crate::terminal::{Line, Terminal, faint, show};
+use crate::engine::{End, Failure, Said};
 use crate::{ENGINE_SETTINGS, PORT, Problem};
+use client::{Client, Reply};
+use terminal::{Line, Terminal, faint, show};
 
 const HELP: &str = "/new 新しい会話   /bye 終わる   /help この説明   答えの途中で Ctrl+C を押すと止まる
 /think off 考えずにすぐ答える   /think on 考えてから答える";
@@ -208,8 +211,8 @@ impl Chat {
                     }
                 }
                 Some(Said::End(end)) => break Some(end),
-                Some(Said::Failed { code, message, .. }) => {
-                    println!("\n{}", about(&Failure { code, message }));
+                Some(Said::Failed(why)) => {
+                    println!("\n{}", about(&why));
                     return None;
                 }
                 Some(_) => {}
@@ -264,7 +267,7 @@ async fn say_all(client: &Client, texts: &[String], temperature: f64, effort: &s
             match reply.next().await.ok_or("the engine ended before its answer")? {
                 Said::Answer(text) => shown += &text,
                 Said::End(end) => break end,
-                Said::Failed { message, .. } => return Err(message.into()),
+                Said::Failed(why) => return Err(why.message.into()),
                 _ => {}
             }
         };

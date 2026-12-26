@@ -267,6 +267,7 @@ struct Conversations(Movable):
 
         self.layers.gpu.synchronize()
         self.disk.write(slot, k.tokens, k.asked, firsts, ends, bytes, layers)
+        self.disk.look_at(slot)
 
     # While the engine reads and writes
 

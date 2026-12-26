@@ -14,7 +14,8 @@ use minijinja::value::{Object, ObjectRepr, ValueKind};
 use minijinja::{Environment, Error, ErrorKind, Value as Item};
 use serde_json::{Map, Value, json};
 
-use crate::{Problem, prepared};
+use crate::Problem;
+use crate::prepare::prepared;
 
 const GUARD: char = '\u{fdd0}'; // stands for no letter, and never will
 

@@ -1,4 +1,4 @@
-"""A question from the CLI, turned into a job for the engine. The CLI has checked its form (cli/src/openai.rs), and made one text
+"""A question from the CLI, turned into a job for the engine. The CLI has checked its form (cli/src/http/openai.rs), and made one text
 of its messages (cli/src/template.rs). What only the tokenizer or the grammar can tell is refused here."""
 
 from base.json import *

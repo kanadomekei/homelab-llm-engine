@@ -44,8 +44,8 @@ models = { cmd = "data/cargo/release/llm-cli models", depends-on = ["_cli"], des
 
 # For development
 check = { depends-on = ["check-light", "test-quick"], description = "All checks that need no GPU" }
-test = { cmd = "data/cargo/release/llm-cli test", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms places template text kernels numbers answers reuse saved drafts walk room]" }
-test-quick = { cmd = "data/cargo/release/llm-cli test", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
+test = { cmd = "data/cargo/release/llm-checks", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms places template text kernels numbers answers reuse saved drafts walk room]" }
+test-quick = { cmd = "data/cargo/release/llm-checks", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
 test-server = { cmd = "python tests/server/api.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }
 test-hours = { cmd = "python tests/server/endurance.py", depends-on = ["_cli"], description = "Uses the server for hours, with badly behaved clients: [HOURS] [MODEL...]" }
 test-memory = { cmd = "python tests/server/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }
@@ -60,7 +60,7 @@ sizes = { cmd = "du -shc data/* .pixi", description = "What takes how much room 
 clean = { cmd = "rm -rf data/tests data/cache data/bin", description = "Deletes what is made again by itself; models and test cases stay" }
 
 [feature.light.tasks]
-_cli = { cmd = "cargo build --release --locked --quiet --manifest-path cli/Cargo.toml", inputs = ["cli/Cargo.toml", "cli/Cargo.lock", "cli/src/**"], outputs = ["data/cargo/release/llm-cli"] }
+_cli = { cmd = "cargo build --release --locked --quiet --manifest-path cli/Cargo.toml", inputs = ["cli/Cargo.toml", "cli/Cargo.lock", "cli/src/**"], outputs = ["data/cargo/release/llm-cli", "data/cargo/release/llm-checks"] }
 test-serving = { cmd = "python tests/server/serving.py", depends-on = ["_cli"], description = "Checks that the server starts, changes and stops the engine as it should: [MODEL_A MODEL_B]" }
 test-chat = { cmd = "python tests/server/chatting.py", depends-on = ["_cli"], description = "Checks the chat in the terminal, with an engine that only pretends" }
 test-cli-code = { cmd = "cd cli && cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings && cargo test --release --locked", description = "Checks the Rust code" }

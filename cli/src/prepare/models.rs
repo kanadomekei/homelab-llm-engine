@@ -3,8 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::prepared;
 use crate::Problem;
-use crate::prepared;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {

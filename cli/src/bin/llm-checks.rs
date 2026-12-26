@@ -1,4 +1,6 @@
 //! `pixi run test`: compiles the engine's checks when something has changed, and runs them.
+//!
+//!   llm-checks [MODEL [NAME...]]
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -8,11 +10,10 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::Problem;
-use crate::limited::{self, Limits};
-use crate::models::{self, Model};
-use crate::prepared;
-use crate::template::{self, Template};
+use llm_cli::Problem;
+use llm_cli::limited::{self, Limits};
+use llm_cli::prepare::{self, models, models::Model, prepared};
+use llm_cli::template::{self, Template};
 
 const AT_ONCE: usize = 4; // compilers
 
@@ -73,8 +74,17 @@ const TO_WRITE: [&str; 3] = [
 ];
 const WORKING: Check = check("working", true, Given::Model); // no check but a measurement: only when named
 
-/// `test [MODEL [NAME...]]`: without a model, all that needs no GPU, with every prepared model.
-pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = run(&prepare::find_root(), &args).unwrap_or_else(|problem| {
+        eprintln!("{problem}");
+        1
+    });
+    std::process::exit(code);
+}
+
+/// Without a model, all that needs no GPU, with every prepared model.
+fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let (chosen, with): (Vec<&Check>, Vec<Model>) = match args {
         [] => (CHECKS.iter().filter(|c| !c.gpu).collect(), models::ready(root)?),
         [model] => (CHECKS.iter().collect(), vec![models::find_file(root, model)?]),
@@ -151,7 +161,7 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
             eprintln!("compiling {}", from.strip_prefix(root)?.display());
             let _ = fs::remove_file(stamp);
             // each in a process of its own, as one process can limit one program at a time
-            let mut command = Command::new(std::env::current_exe()?);
+            let mut command = Command::new(std::env::current_exe()?.with_file_name("llm-cli"));
             command.args(["limit", "mojo", "build", "-I"]).arg(root.join("engine")).arg("-I").arg(root).arg(from).arg("-o").arg(program);
             running.push((command.env("MEM", "6").stdin(Stdio::null()).spawn()?, stamp, number));
         }

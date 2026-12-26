@@ -12,7 +12,7 @@ TEXT = (
 
 
 def number_of(data):
-    """The same for the same bytes only (FNV-1a), as in cli/src/prepared.rs."""
+    """The same for the same bytes only (FNV-1a), as in cli/src/prepare/prepared.rs."""
     number = 0xCBF29CE484222325
     for b in data:
         number = (number ^ b) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
@@ -20,7 +20,7 @@ def number_of(data):
 
 
 def what_matters(code):
-    """A program without empty lines and those that only say something to people. As in cli/src/prepared.rs."""
+    """A program without empty lines and those that only say something to people. As in cli/src/prepare/prepared.rs."""
     lines = (line for line in code.split(b"\n") if line.strip() and not line.strip().startswith(b"#"))
     return b"".join(line + b"\n" for line in lines)
 

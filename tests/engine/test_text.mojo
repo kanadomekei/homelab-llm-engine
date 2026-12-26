@@ -88,7 +88,7 @@ def main() raises:
     for line in read_text(String(argv()[3]) + "/lines.txt").split("\n"):
         if line.startswith("> ask "):
             var v = parse(String(line.split(" ", 3)[3]))
-            var made: Optional[Question] = None
+            var made: Optional[Question]
             try:
                 made = Question(v, tok, 1000)
             except refusal:

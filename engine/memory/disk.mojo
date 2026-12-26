@@ -143,8 +143,9 @@ struct Disk(Movable):
                 return (slot, True)
         return (self.files[oldest].slot if oldest >= 0 else -1, True)
 
-    def write(mut self, slot: Int, tokens: List[Int], asked: Int, firsts: List[Int], ends: List[Int], bytes: Int, more: Some[def(mut w: Writer) raises -> None]) raises:
-        """`more` writes the layers, `bytes` in all. Until everything is there, the file has another name."""
+    def write(self, slot: Int, tokens: List[Int], asked: Int, firsts: List[Int], ends: List[Int], bytes: Int, more: Some[def(mut w: Writer) raises -> None]) raises:
+        """`more` writes the layers, `bytes` in all. Until everything is there, the file has another name.
+        Afterwards `look_at` must see it."""
         var numbers: List[Int64] = [Int64(MAGIC), Int64(self.model), 0, Int64(external_call["time", Int](0)), Int64(asked), Int64(len(tokens)), Int64(len(firsts))]
         for i in range(len(firsts)):
             numbers.append(Int64(firsts[i]))
@@ -161,7 +162,6 @@ struct Disk(Movable):
                 raise Error("the file has another size than it should")
             _ = w^
             rename_file(path + ".new", path)
-            self.look_at(slot)
         except problem:
             remove_file(path + ".new")
             raise problem^

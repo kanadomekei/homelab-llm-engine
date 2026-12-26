@@ -59,6 +59,11 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty())
 }
 
+/// What systemd calls the command that the process with this number runs.
+pub fn unit_of(pid: u32) -> String {
+    format!("llm-{pid}")
+}
+
 /// Executes a command inside `systemd-run --user` with resource limits and optional RAM watch.
 pub fn run(args: &[OsString], opts: &Limits) -> Result<i32, Problem> {
     if std::env::var_os("MODULAR_HOME").is_none_or(|v| v.is_empty()) {
@@ -69,7 +74,7 @@ pub fn run(args: &[OsString], opts: &Limits) -> Result<i32, Problem> {
     }
     let mem_gb = opts.memory.unwrap_or(8);
     let cpus = opts.cpus.unwrap_or(6);
-    let unit = format!("llm-{}", std::process::id());
+    let unit = unit_of(std::process::id());
     let cwd = std::env::current_dir()?;
 
     let mut cmd = Command::new("systemd-run");

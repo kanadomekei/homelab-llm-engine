@@ -29,9 +29,7 @@ EXAMS = {  # name: (what it is, which of its marks counts). The sums are in tool
     "ifeval": ("follows instructions, English", "prompt_level_strict_acc"),
 }
 QUICK, FULL = (["sums_en", "sums_ja"], 50), (list(EXAMS), 250)
-START = (
-    1000  # seconds; the engine's own limit is 900, as the first time it is compiled and the model prepared
-)
+START = 1000  # seconds: the first time, the engine is compiled and the model prepared
 MOST = 4096  # tokens in one answer, with what the model thinks
 
 

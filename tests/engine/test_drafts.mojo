@@ -91,7 +91,7 @@ def main() raises:
         e.drafts = True
         print(t"     {tenths(times[2])} -> {tenths(times[1])} ms a token at temperature {chance},", "the same text" if said[2] == said[1] else "another text", "for", name)
 
-    var prompts = parse(read_text(String(argv()[4])))  # from cli/src/checks.rs
+    var prompts = parse(read_text(String(argv()[4])))  # from cli/src/bin/llm-checks.rs
     write("changing a program", prompts[0].text, 0)
     write("changing a program", prompts[0].text, 0.7)
     write("a text about the seasons", prompts[1].text, 0)
