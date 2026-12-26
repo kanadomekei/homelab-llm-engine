@@ -31,12 +31,7 @@ fn engine(root: &Path) -> Result<PathBuf, Problem> {
     let stamp = root.join("data/bin/llm.sources");
     let mut files = prepared::mojo_files(&root.join("engine"));
     files.push(root.join("kernels/state.mojo")); // the engine reads what this describes
-    let mut all = prepared::tools(root).into_bytes();
-    for file in &files {
-        all.extend(file.strip_prefix(root)?.as_os_str().as_encoded_bytes());
-        all.extend(fs::read(file)?);
-    }
-    let number = prepared::number_of(&all);
+    let number = prepared::number_of_files(root, &files)?;
     if bin.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number) {
         return Ok(bin);
     }
@@ -94,9 +89,9 @@ pub fn run(root: &Path, action: &str, args: &[String]) -> Result<i32, Problem> {
             }
         }
     }
-    let ram = prepared::ready(root, &model.name).ok_or("the model is not ready, although it was prepared")?.ram;
+    let ram = prepared::ready(root, &model.name).ok_or("the model is not ready, although it was prepared")?.engine_ram();
     let mut command = words([&bin, &action, &model.file, &"--data", &root.join("data")]);
     command.extend(rest.iter().map(OsString::from));
     let from_env = Limits::from_env();
-    limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram + 7)), ..from_env })
+    limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram)), ..from_env })
 }

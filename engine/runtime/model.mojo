@@ -4,7 +4,7 @@ from base.json import *
 from base.system import *
 from runtime.weights import block
 
-comptime VERSION = 3  # of the prepared files; the same as in models/__main__.py and server/src/prepared.rs
+comptime VERSION = 3  # of the prepared files; the same as in models/__main__.py and cli/src/prepared.rs
 comptime NUMBER = 4  # bytes of a float32, and of an Int32
 
 
@@ -54,13 +54,6 @@ struct Memory(Copyable, Movable):
 
     def size(self) -> Int:
         return self.shape[0] * NUMBER if self.fixed() else 2 * self.positions() * self.row()
-
-
-def numbers_of(v: Value) -> List[Int]:
-    var out = List[Int]()
-    for i in range(len(v)):
-        out.append(v[i].number)
-    return out^
 
 
 struct Pairs(Copyable, Movable):

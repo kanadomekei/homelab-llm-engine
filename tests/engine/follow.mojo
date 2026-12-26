@@ -9,13 +9,6 @@ from runtime.engine import *
 from text.picking import Logits, likeliest
 
 
-def ids_of(v: Value) -> List[Int]:
-    var out = List[Int]()
-    for i in range(len(v)):
-        out.append(v[i].number)
-    return out^
-
-
 def plus(a: List[Int], b: List[Int]) -> List[Int]:
     var out = a.copy()
     out.extend(Span(b))
@@ -120,9 +113,9 @@ struct Texts(Movable):
         var rows = parse(read_text(path))
         for r in rows.items[]:
             if r["id"].text == "ja_notes_3000":
-                self.talk = Talk(ids_of(r["prompt"]), ids_of(r["ids"]))
+                self.talk = Talk(numbers_of(r["prompt"]), numbers_of(r["ids"]))
             elif r["id"].text == "code_900":
-                self.talk_2 = Talk(ids_of(r["prompt"]), ids_of(r["ids"]))
+                self.talk_2 = Talk(numbers_of(r["prompt"]), numbers_of(r["ids"]))
         self.question = List[Int](Span(self.talk_2.prompt)[300:400])
 
 

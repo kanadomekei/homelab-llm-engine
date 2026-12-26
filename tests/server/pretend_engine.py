@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Behaves like `server engine FILE`, but has no model: always the same answer, and a long one for long questions.
+"""Behaves like `llm-cli engine FILE`, but has no model: always the same answer, and a long one for long questions.
 
 What the lines mean that come in and go out is said in engine/front/service.mojo.
 """
@@ -35,7 +35,10 @@ def answer(number, asked):
         if asked.get("stream"):
             say(f'{number} event {{"n": {i}}}')
     if "fail" in text:
-        say(f"{number} whole 500 " + json.dumps({"error": {"message": "the engine failed", "type": "server_error"}}))
+        say(
+            f"{number} whole 500 "
+            + json.dumps({"error": {"message": "the engine failed", "type": "server_error"}})
+        )
     elif asked.get("stream"):
         say(f"{number} end")
     else:

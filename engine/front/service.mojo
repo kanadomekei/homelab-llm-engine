@@ -1,4 +1,4 @@
-"""Answers questions that come in through a pipe, for the server (server/src/), which does all that has to do with the network.
+"""Answers questions that come in through a pipe, for the server (cli/src/), which does all that has to do with the network.
 
 One line is one message. In:
 

@@ -1,13 +1,16 @@
 //! The command behind `pixi run`, and the server that programs made for OpenAI's API talk to.
 //!
-//!   server chat|say MODEL ...            the engine in the terminal
-//!   server serve [MODEL] [settings]      the server, for one model or for all that are prepared
-//!   server prepare MODEL [--fp8-kv on|off]
-//!   server models [FOLDER]
-//!   server model-find NAME               the file of a model, for scripts
-//!   server limit COMMAND [ARGS...]       any command with limits: MEM, CPUS, NET, WATCH
-//!   server engine FILE [settings]        an engine for the server itself
+//!   llm-cli chat|say MODEL ...            the engine in the terminal
+//!   llm-cli serve [MODEL] [settings]      the server, for one model or for all that are prepared
+//!   llm-cli prepare MODEL [--fp8-kv on|off]
+//!   llm-cli models [FOLDER]
+//!   llm-cli test [MODEL [NAME...]]        checks the engine
+//!   llm-cli model-find NAME               the file of a model, for scripts
+//!   llm-cli model-ram NAME                how many GB of RAM the engine may take with it, for scripts
+//!   llm-cli limit COMMAND [ARGS...]       any command with limits: MEM, CPUS, NET, WATCH
+//!   llm-cli engine FILE [settings]        an engine for the server itself
 
+mod checks;
 mod cli;
 mod engine;
 mod front;
@@ -28,7 +31,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 pub type Problem = Box<dyn std::error::Error>;
 
-const USAGE: &str = "usage: server chat|say|serve|prepare|models|model-find|limit ...";
+const USAGE: &str = "usage: llm-cli chat|say|serve|prepare|models|test|limit ...";
 pub const ENGINE_SETTINGS: [&str; 5] = ["--length", "--vram", "--keep", "--disk", "--spec"]; // engine/main.mojo reads them
 
 struct Settings {
@@ -86,10 +89,16 @@ fn run(raw: &[OsString]) -> Result<i32, Problem> {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             rt.block_on(tokio::task::LocalSet::new().run_until(serve(settings)))
         }
+        "test" => checks::run(&root, &args),
         "prepare" => cli::prepare(&root, &args),
         "models" => models::list_models(&root, args.first().map(String::as_str)).map(|()| 0),
         "model-find" => {
             println!("{}", models::find_file(&root, args.first().ok_or(USAGE)?)?.file.display());
+            Ok(0)
+        }
+        "model-ram" => {
+            let model = models::find_file(&root, args.first().ok_or(USAGE)?)?;
+            println!("{}", prepared::ready(&root, &model.name).ok_or("the model is not prepared")?.engine_ram());
             Ok(0)
         }
         "limit" => limited::run(rest, &limited::Limits::from_env()),

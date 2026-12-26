@@ -20,13 +20,6 @@ comptime NEAR = 0.1  # good enough for every model
 comptime AS_FAR = 1.25  # with one of 256 experts broken in every layer, Qwen4 is 1.4 times as far; without, 1.1 times
 
 
-def ids_of(v: Value) -> List[Int]:
-    var out = List[Int]()
-    for i in range(len(v)):
-        out.append(v[i].number)
-    return out^
-
-
 struct Tally(Movable):
     var steps: Int
     var same: Int  # where the likeliest token is the same
@@ -134,10 +127,10 @@ def main() raises:
         for r in rows.items[]:
             var one = Tally()
             e.forget()
-            var reading = Reading(e, ids_of(r["prompt"]))
+            var reading = Reading(e, numbers_of(r["prompt"]))
             while not reading.next(e):
                 pass
-            var ids = ids_of(r["ids"])
+            var ids = numbers_of(r["ids"])
             var at = len(reading.ids)
             var its = List[Float64](length=len(ids), fill=-1)
             var its_same = List[Bool](length=len(ids), fill=True)

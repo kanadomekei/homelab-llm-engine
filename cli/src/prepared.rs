@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::Problem;
+
 pub const VERSION: u64 = 3; // of prepared models; the same as in models/__main__.py and engine/runtime/model.mojo
 
 /// `ready.json`, which models/ writes last: without it a folder is not complete.
 pub struct Ready {
     version: u64,
-    pub ram: u64,                      // GB that can come to lie there
+    ram: u64,                          // GB of experts
     pub fp8_kv: bool,                  // whether conversations are kept in 8 bits
     sources: BTreeMap<String, String>, // the files of ours that it was made with
 }
@@ -39,6 +41,11 @@ pub fn any(root: &Path, model: &str) -> Option<Ready> {
 }
 
 impl Ready {
+    /// GB of RAM that the engine may take with this model: its experts, conversations, and what MAX needs.
+    pub fn engine_ram(&self) -> u64 {
+        self.ram + 7
+    }
+
     /// Whether our files have changed since.
     pub fn is_old(&self, root: &Path) -> bool {
         self.sources.iter().any(|(path, number)| fs::read(root.join(path)).map(|bytes| number_of(&bytes)).ok().as_ref() != Some(number))
@@ -51,8 +58,18 @@ pub fn number_of(bytes: &[u8]) -> String {
     format!("{number:016x}")
 }
 
+/// Stands for these files, and for the versions of what compiles them.
+pub fn number_of_files(root: &Path, files: &[PathBuf]) -> Result<String, Problem> {
+    let mut all = tools(root).into_bytes();
+    for file in files {
+        all.extend(file.strip_prefix(root)?.as_os_str().as_encoded_bytes());
+        all.extend(fs::read(file)?);
+    }
+    Ok(number_of(&all))
+}
+
 /// The lines of pixi.toml that say which Mojo and which MAX there are: what one version has compiled, another may not be able to run.
-pub fn tools(root: &Path) -> String {
+fn tools(root: &Path) -> String {
     let all = fs::read_to_string(root.join("pixi.toml")).unwrap_or_default();
     all.lines().filter(|line| line.starts_with("mojo = ") || line.starts_with("max = ")).collect::<Vec<_>>().join("\n")
 }

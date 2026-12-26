@@ -1,6 +1,6 @@
 """Records llama.cpp's answers, with the 20 likeliest tokens at every step, for test_answers.mojo and test_reuse.mojo.
 
-Usage: pixi run reference MODEL [again]        writes data/cases/MODEL/answers.json (tests/prompts.json, 128 tokens each) and answers_long.json
+Usage: pixi run reference MODEL [again]        writes data/cases/MODEL/answers.json (tools/prompts.json, 128 tokens each) and answers_long.json
 (five prompts of 800 to 3,000 tokens, cut from old versions of this repository's own files, 64 tokens each).
 
 It runs llama.cpp in a container for a few minutes, with about 7 GB of VRAM (Gemma 4). The K/V cache is not rounded.
@@ -93,7 +93,7 @@ def main():
     with LlamaServer(
         gguf, ARGS.split(), limits(6, room_for(gguf)), name="llama-reference", port=18098
     ) as server:
-        short = json.loads((ROOT / "tests/prompts.json").read_text())
+        short = json.loads((ROOT / "tools/prompts.json").read_text())
         for name, prompts, new in ("answers", short, 128), ("answers_long", long_prompts(server), 64):
             file = out / f"{name}.json"
             if again:

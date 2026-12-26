@@ -14,13 +14,6 @@ from text.tokenizer import Tokenizer
 comptime KINDS = ["thinking", "answer", "call", "arguments"]
 
 
-def ids_of(v: Value) -> List[Int]:
-    var out = List[Int]()
-    for i in range(len(v)):
-        out.append(v[i].number)
-    return out^
-
-
 struct Tally(Movable):
     var name: String
     var all: Int
@@ -65,7 +58,7 @@ def main() raises:
         var ids = tok.encode(text)
         took += seconds() - t
         tokens += len(ids)
-        var right = ids_of(some[i][1])
+        var right = numbers_of(some[i][1])
         var about = String()
         if ids != right:
             var k = 0
@@ -93,7 +86,7 @@ def main() raises:
         if c[3].kind == TEXT:
             chats.add(Bool(problem), String(i, ": no problem, where there should be ", c[3].text))
         else:
-            var right = ids_of(c[3])
+            var right = numbers_of(c[3])
             var fits = ids == right or undated(tok.decode_all(ids)) == undated(tok.decode_all(right))
             chats.add(fits, String(i, ": ", problem) if problem else String(i, ":\n", tok.decode_all(ids), "\n  instead of\n", tok.decode_all(right)))
     wrong += chats.end()
@@ -102,8 +95,8 @@ def main() raises:
     some = cases["read"]
     for i in range(len(some)):
         var c = some[i]
-        var ids = ids_of(c[0])
-        var r = AnswerReader(tok, ids_of(c[1]), c[2])
+        var ids = numbers_of(c[0])
+        var r = AnswerReader(tok, numbers_of(c[1]), c[2])
         var made = new_list()
 
         def note(pieces: List[Piece]) raises {mut made}:
@@ -143,7 +136,7 @@ def main() raises:
     var begins = Tally("calls on demand")
     some = cases["begin"]
     for i in range(len(some)):
-        begins.add(tok.begin_call("weather", ids_of(some[i][0])) == ids_of(some[i][1]), String(i))
+        begins.add(tok.begin_call("weather", numbers_of(some[i][0])) == numbers_of(some[i][1]), String(i))
     wrong += begins.end()
     if wrong:
         exit(1)

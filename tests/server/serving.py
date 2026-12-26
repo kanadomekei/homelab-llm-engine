@@ -1,6 +1,6 @@
 """Checks the server that starts and stops the engine: changing the model, stopping when idle, and recovering from what can go wrong.
 
-Usage: pixi run test-serving                      with an engine that only pretends (tests/pretend_engine.py): needs no GPU, 1 minute
+Usage: pixi run test-serving                      with an engine that only pretends (pretend_engine.py): needs no GPU, 1 minute
        pixi run test-serving MODEL_A MODEL_B      with two prepared models: 3 to 5 minutes, since the engine starts ten times
 """
 
@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 REAL = len(sys.argv) > 2
 A, B = sys.argv[1:3] if REAL else ("model-a", "model-b")
 PORT, KEY, IDLE = 8097, "test-key", 8 if REAL else 3
@@ -80,7 +80,7 @@ def wait_for(what, seconds):
 def pretend_root(folder):
     """A folder like this repository's, with dummy models for the pretending engine."""
     root = Path(folder)
-    code = (ROOT / "server/src/prepared.rs").read_text()
+    code = (ROOT / "cli/src/prepared.rs").read_text()
     version = int(re.search(r"VERSION: \w+ = (\d+)", code)[1])
     (root / "models").mkdir()
     for name in (A, B):
@@ -100,12 +100,12 @@ def vram():
 
 def start():
     env = os.environ | {"ENGINE_API_KEY": KEY}
-    cli = ROOT / "data/cargo/release/server"
+    cli = ROOT / "data/cargo/release/llm-cli"
     command = [cli, "serve", "--port", str(PORT), "--idle", str(IDLE / 60)]
     command += ["--disk", str(ROOT / "data/tests/conversations")]  # not among the user's own
     if not REAL:
         env["PIXI_PROJECT_ROOT"] = str(root)
-        env["ENGINE_CMD"] = str(ROOT / "tests/pretend_engine.py")
+        env["ENGINE_CMD"] = str(ROOT / "tests/server/pretend_engine.py")
     p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     threading.Thread(target=lambda: said.extend(p.stdout), daemon=True).start()
     wait_for(lambda: p.poll() is not None or any("ready at" in s for s in said), 120)
@@ -130,7 +130,7 @@ def together(*jobs):
     return out
 
 
-before = vram()
+before = vram() if REAL else 0
 temporary = tempfile.TemporaryDirectory()
 root = ROOT if REAL else pretend_root(temporary.name)
 assert not engines(), "an engine is running already"
@@ -207,7 +207,8 @@ try:
 
     # Stopping
     check("/unload", call("POST", "/unload")[0] == 200 and not engines() and running() is None)
-    check("the VRAM is free", wait_for(lambda: vram() < before + 100, 3), f"{before} -> {vram()} MiB")
+    if REAL:
+        check("the VRAM is free", wait_for(lambda: vram() < before + 100, 3), f"{before} -> {vram()} MiB")
     ask(now)
     t = time.time()
     check("it stays for a while", not wait_for(lambda: not engines(), IDLE - 2))

@@ -3,12 +3,13 @@
 Usage: pixi run layers MODEL [LAYERS]        the first 8 layers, without LAYERS
 
 Each layer gets the same input in both calculations, so one that is wrong does not make the ones after it look wrong. The plain one is
-in tests/plain/, written as directly as possible, with NumPy and without any rounding of our own. A layer adds something to what it
+in tools/plain/, written as directly as possible, with NumPy and without any rounding of our own. A layer adds something to what it
 gets: "off" is how far we are from the plain result, compared with the size of what was added. Rounding to 8 bits alone makes about 0.01.
 """
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,19 @@ from models.shared.layers import BF, F32
 from models.shared.modules import expert_shapes
 
 ROOT = Path(__file__).resolve().parents[1]
-STATE = 1544  # STATE_WIDTH in kernels/state.mojo; with another number our operation stops
+
+
+def state_width():
+    """STATE_WIDTH of kernels/state.mojo."""
+    known = {}
+    for name, value in re.findall(
+        r"^comptime (\w+) = ([^#\n]+)", (ROOT / "kernels/state.mojo").read_text(), re.M
+    ):
+        known[name] = eval(value, {}, known)
+    return known["STATE_WIDTH"]
+
+
+STATE = state_width()
 PIECES = 200, 40, 1, 1, 1  # tokens read at once
 LIMIT = 0.05
 SLOTS = 16
@@ -100,8 +113,8 @@ def standing_inputs(e, length):
 
 
 def plain_model(name):
-    """tests/plain/NAME.py"""
-    spec = importlib.util.spec_from_file_location(name + "_plain", ROOT / f"tests/plain/{name}.py")
+    """tools/plain/NAME.py"""
+    spec = importlib.util.spec_from_file_location(name + "_plain", ROOT / f"tools/plain/{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -109,7 +122,7 @@ def plain_model(name):
 
 def main(name, layers=8):
     path = subprocess.run(
-        [ROOT / "data/cargo/release/server", "model-find", name],
+        [ROOT / "data/cargo/release/llm-cli", "model-find", name],
         check=True,
         capture_output=True,
         text=True,

@@ -185,6 +185,14 @@ struct Value(Copyable, Equatable, Movable, Sized):
         return out^
 
 
+def numbers_of(v: Value) -> List[Int]:
+    """A list of whole numbers."""
+    var out = List[Int]()
+    for i in range(len(v)):
+        out.append(v[i].number)
+    return out^
+
+
 def new_object() -> Value:
     return Value(OBJECT)
 

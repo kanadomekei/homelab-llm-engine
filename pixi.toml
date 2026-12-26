@@ -32,24 +32,26 @@ CARGO_TARGET_DIR = "$PIXI_PROJECT_ROOT/data/cargo"
 
 # For daily use. MODEL is a part of a model's name, such as gpt-oss
 [tasks]
-_cli = { cmd = "cargo build --release --locked --quiet --manifest-path server/Cargo.toml", inputs = ["server/Cargo.toml", "server/Cargo.lock", "server/src/**"], outputs = ["data/cargo/release/server"] }
-chat = { cmd = "data/cargo/release/server chat", depends-on = ["_cli"], description = "A chat in the terminal: MODEL [settings]" }
-serve = { cmd = "data/cargo/release/server serve", depends-on = ["_cli"], description = "Answers programs made for OpenAI's API: [MODEL] [settings]" }
-say = { cmd = "data/cargo/release/server say", depends-on = ["_cli"], description = "Answers once and shows the speed: MODEL TEXT" }
-prepare = { cmd = "data/cargo/release/server prepare", depends-on = ["_cli"], description = "Prepares a model again, after a change in models/ or kernels/: MODEL [--fp8-kv on|off]" }
-models = { cmd = "data/cargo/release/server models", depends-on = ["_cli"], description = "Shows the models: [the folder they are in, only the first time]" }
+_cli = { cmd = "cargo build --release --locked --quiet --manifest-path cli/Cargo.toml", inputs = ["cli/Cargo.toml", "cli/Cargo.lock", "cli/src/**"], outputs = ["data/cargo/release/llm-cli"] }
+chat = { cmd = "data/cargo/release/llm-cli chat", depends-on = ["_cli"], description = "A chat in the terminal: MODEL [settings]" }
+serve = { cmd = "data/cargo/release/llm-cli serve", depends-on = ["_cli"], description = "Answers programs made for OpenAI's API: [MODEL] [settings]" }
+say = { cmd = "data/cargo/release/llm-cli say", depends-on = ["_cli"], description = "Answers once and shows the speed: MODEL TEXT" }
+prepare = { cmd = "data/cargo/release/llm-cli prepare", depends-on = ["_cli"], description = "Prepares a model again, after a change in models/ or kernels/: MODEL [--fp8-kv on|off]" }
+models = { cmd = "data/cargo/release/llm-cli models", depends-on = ["_cli"], description = "Shows the models: [the folder they are in, only the first time]" }
 
 # For development
-test = { cmd = "tests/run.sh", depends-on = ["_cli"], description = "Checks the engine: MODEL [kernels picking forms text answers reuse saved drafts walk room numbers]" }
-test-server = { cmd = "python tests/server.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }
-test-serving = { cmd = "python tests/serving.py", depends-on = ["_cli"], description = "Checks that the server starts, changes and stops the engine as it should: [MODEL_A MODEL_B]" }
-test-server-code = { cmd = "cd server && cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings && cargo test --release --locked", description = "Checks the server's Rust code" }
-test-hours = { cmd = "python tests/endurance.py", depends-on = ["_cli"], description = "Uses the server for hours, with badly behaved clients: [HOURS] [MODEL...]" }
-test-memory = { cmd = "python tests/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }
+check = { depends-on = ["lint", "test-cli-code", "test-quick", "test-serving"], description = "All checks that need no GPU" }
+test = { cmd = "data/cargo/release/llm-cli test", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms text kernels numbers answers reuse saved drafts walk room]" }
+test-quick = { cmd = "data/cargo/release/llm-cli test", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
+test-server = { cmd = "python tests/server/api.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }
+test-serving = { cmd = "python tests/server/serving.py", depends-on = ["_cli"], description = "Checks that the server starts, changes and stops the engine as it should: [MODEL_A MODEL_B]" }
+test-cli-code = { cmd = "cd cli && cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings && cargo test --release --locked", description = "Checks the Rust code" }
+test-hours = { cmd = "python tests/server/endurance.py", depends-on = ["_cli"], description = "Uses the server for hours, with badly behaved clients: [HOURS] [MODEL...]" }
+test-memory = { cmd = "python tests/server/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }
 test-alone = { cmd = "tests/without_python.sh", depends-on = ["_cli"], description = "Whether the engine runs in plain Ubuntu, without Python: MODEL" }
-layers = { cmd = "data/cargo/release/server limit python tests/layers.py", depends-on = ["_cli"], env = { MEM = "20", WATCH = "1" }, description = "Compares a new model layer by layer with a plain calculation: MODEL [LAYERS]" }
-cases = { cmd = "python tests/make_cases.py", description = "Records a model's own tokenizer and chat template for the tests: MODEL.gguf TOKENIZER.json NAME" }
-reference = { cmd = "python tests/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL [again]" }
+layers = { cmd = "data/cargo/release/llm-cli limit python tools/layers.py", depends-on = ["_cli"], env = { MEM = "20", WATCH = "1" }, description = "Compares a new model layer by layer with a plain calculation: MODEL [LAYERS]" }
+cases = { cmd = "python tools/make_cases.py", description = "Records a model's own tokenizer and chat template for the tests: MODEL.gguf TOKENIZER.json NAME" }
+reference = { cmd = "python tools/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL [again]" }
 bench = { cmd = "python benchmarks/servers.py", description = "Times a running server: [URL] [KEY] [ROUNDS]" }
 bench-llama = { cmd = "python benchmarks/servers_llama.py", depends-on = ["_cli"], description = "The same for llama.cpp: MODEL CACHE_MIB [ROUNDS]" }
 lint = { cmd = "ruff check . && ruff format --check .", description = "Looks for mistakes in the Python code" }

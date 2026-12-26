@@ -60,7 +60,7 @@ pub fn run(args: &[OsString], opts: &Limits) -> Result<i32, Problem> {
         return Err("start this with pixi run".into());
     }
     if args.is_empty() {
-        return Err("usage: server limit COMMAND [ARGS...]".into());
+        return Err("usage: llm-cli limit COMMAND [ARGS...]".into());
     }
     let mem_gb = opts.memory.unwrap_or(8);
     let cpus = opts.cpus.unwrap_or(6);

@@ -14,7 +14,7 @@ from text.picking import Picker
 from text.pieces import ANSWER
 from text.tokenizer import Tokenizer
 
-comptime USAGE = """This is the engine itself. The server starts it (server/src/): pixi run chat, say or serve.
+comptime USAGE = """This is the engine itself. The server starts it (cli/src/): pixi run chat, say or serve.
 llm chat|say|serve MODEL.gguf [TEXT...] with the settings --data, --length, --vram, --keep, --spec, --disk, --temperature and --think"""
 comptime KNOWN = ["data", "length", "vram", "keep", "spec", "disk", "temperature", "think"]
 
