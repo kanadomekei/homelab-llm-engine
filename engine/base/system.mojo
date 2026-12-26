@@ -1,10 +1,11 @@
 """What the engine asks of Linux: files, memory, time and settings. Addresses are whole numbers here."""
 
-from std.ffi import OwnedDLHandle, external_call
+from std.ffi import external_call
 from std.time import perf_counter_ns
 
 comptime Bytes = Pointer[UInt8, MutUntrackedOrigin]
 comptime PAGE = 4096
+comptime MIB = 1 << 20
 
 
 def at(address: Int) -> Bytes:
@@ -81,14 +82,14 @@ struct File(Movable):
 
 
 struct Writer(Movable):
-    """Creates or overwrites a file sequentially."""
+    """Makes a new file, from its beginning to its end, that only its owner can read."""
 
     var fd: Int32
     var at: Int
 
     def __init__(out self, path: String) raises:
         var z = zero(path)
-        self.fd = external_call["open64", Int32](Int(z.unsafe_ptr()), Int32(0x241), Int32(0o644))  # O_WRONLY | O_CREAT | O_TRUNC
+        self.fd = external_call["open64", Int32](Int(z.unsafe_ptr()), Int32(0x241), Int32(0o600))  # O_WRONLY | O_CREAT | O_TRUNC
         self.at = 0
         _ = z^
         if self.fd < 0:
@@ -97,29 +98,39 @@ struct Writer(Movable):
     def __deinit__(deinit self):
         _ = external_call["close", Int32](self.fd)
 
-    def write(mut self, source: Int, n: Int) -> Bool:
+    def write(mut self, source: Int, n: Int) raises:
         var sent = 0
         while sent < n:
             var more = external_call["pwrite64", Int](self.fd, source + sent, n - sent, self.at)
             if more <= 0:
-                return False
+                raise Error("cannot write: is the disk full?")
             sent += more
             self.at += more
-        return True
 
 
 def make_dir(path: String):
-    var z = zero(path)
-    _ = external_call["mkdirat", Int32](Int32(-100), Int(z.unsafe_ptr()), UInt32(0o755))  # AT_FDCWD
-    _ = z^
+    """A folder that only its owner can look into, with those above it."""
+    for i in range(1, path.byte_length() + 1):
+        if i == path.byte_length() or path.as_bytes()[i] == 47:
+            var z = zero(String(StringSpan(unsafe_from_utf8=path.as_bytes()[:i])))
+            _ = external_call["mkdirat", Int32](Int32(-100), Int(z.unsafe_ptr()), UInt32(0o700))  # AT_FDCWD
+            _ = z^
 
 
-def rename_file(src: String, dst: String):
-    var a = zero(src)
-    var b = zero(dst)
-    _ = external_call["rename", Int32](Int(a.unsafe_ptr()), Int(b.unsafe_ptr()))
+def rename_file(source: String, to: String) raises:
+    var a = zero(source)
+    var b = zero(to)
+    var bad = external_call["rename", Int32](Int(a.unsafe_ptr()), Int(b.unsafe_ptr()))
     _ = a^
     _ = b^
+    if bad:
+        raise Error("cannot rename ", source)
+
+
+def remove_file(path: String):
+    var z = zero(path)
+    _ = external_call["unlink", Int32](Int(z.unsafe_ptr()))
+    _ = z^
 
 
 def read_text(path: String) raises -> String:
@@ -168,55 +179,3 @@ def set_variable(name: String, value: String):
     _ = external_call["setenv", Int32](Int(n.unsafe_ptr()), Int(v.unsafe_ptr()), Int32(1))
     _ = n^
     _ = v^
-
-
-# How much of the GPU's memory the engine takes, and how much RAM for conversations. Left alone, MAX takes all that is free when it
-# records a step, and nothing says how many experts would have fitted. So the engine adds up what it needs, gives the rest to the
-# experts, and tells MAX where to stop.
-
-comptime MIB = 1 << 20
-comptime SPARE = 300 * MIB  # left free for the screen and other programs
-comptime CONTEXT = 200 * MIB  # what CUDA takes for itself and the kernels' code
-comptime SLACK = 48 * MIB  # lost between the pieces
-comptime MANAGER = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_"
-
-
-def free_vram() raises -> Int:
-    """Bytes of the first GPU's memory that nobody uses, from NVIDIA's management library. Asked before MAX starts."""
-    var nvml = OwnedDLHandle("libnvidia-ml.so.1")
-    if nvml.call["nvmlInit_v2", Int32]() != 0:
-        raise Error("NVIDIA's driver does not answer")
-    var device: List[Int] = [0]
-    var sizes: List[Int] = [0, 0, 0]  # all, free, used
-    _ = nvml.call["nvmlDeviceGetHandleByIndex_v2", Int32](UInt32(0), Int(device.unsafe_ptr()))
-    var bad = nvml.call["nvmlDeviceGetMemoryInfo", Int32](device[0], Int(sizes.unsafe_ptr()))
-    _ = nvml.call["nvmlShutdown", Int32]()
-    if bad:
-        raise Error("the GPU does not say how much memory is free")
-    return sizes[1]
-
-
-def fit(fixed: Int, each: Int, most: Int, vram: Int) raises -> Int:
-    """How many experts of each layer fit: `fixed` bytes are needed without any, `each` for one in every layer.
-
-    `vram`: the most bytes to use; 0 for all that is free but a little.
-    """
-    var room = vram if vram else free_vram() - SPARE
-    var slots = min(most, (room - CONTEXT - SLACK - fixed) // each)
-    if slots < 1:
-        raise Error(room // MIB, " MiB of free VRAM are too few; ", (fixed + CONTEXT + SLACK + each) // MIB, " are needed")
-    set_variable(MANAGER + "SIZE", String(fixed + slots * each + SLACK))
-    set_variable(MANAGER + "VMM_PAGE_MB", "2")  # it takes memory in pieces of this size
-    return slots
-
-
-def spare_ram() raises -> Int:
-    """How many bytes of RAM other conversations may take, once the experts are loaded: up to 2 GB, with 5 GB left for other programs.
-
-    MAX takes such memory in pieces of 1.3 GB, so up to twice as much can go.
-    """
-    for line in read_text("/proc/meminfo").split("\n"):
-        if line.startswith("MemAvailable:"):
-            var available = atol(String(line).split(":")[1].replace("kB", "").strip()) << 10
-            return max(min(2048 * MIB, (available - (5 << 30)) // 2), 0)
-    return 0

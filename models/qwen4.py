@@ -14,17 +14,14 @@ import numpy as np
 from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
-from max.nn.sequential import ModuleList
-from max.pipelines.architectures.gpt_oss_modulev3.gpt_oss import gather_variable_rows
-from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMesh
+from max.tensor import Tensor
 
 from models import qwen36
 from models.qwen36 import Experts, LinearAttention, linear_extra
-from models.shared.borrowed import Borrowed, Whole
 from models.shared.gguf import pack_k, to_8
 from models.shared.layers import BF, F32, attend, choose, mixer_up_mix, turn
 from models.shared.modules import Linear8
+from models.shared.own import Own, Stack
 
 SHORT = 128  # numbers in a short key, as in kernels/attention/chosen.mojo
 SHORT_QUERIES = 4
@@ -159,7 +156,7 @@ class Mixer(Module):
     def forward(self, x):
         x = normed(x, self.weight, self.rows, self.eps)
         one = up_mix(x, self.down(x), self.up.weight, self.up.scale, self.rows)
-        return one, None if self.inject is None else x @ self.inject
+        return one if self.inject is None else (one, x @ self.inject)
 
 
 class Attention(qwen36.Attention):
@@ -207,40 +204,26 @@ class Layer(Module):
         return spread(x, self.experts(one), much)
 
 
-class Model(Module):
-    def __init__(self, c, places, mesh):
-        super().__init__()
-        self.mesh = mesh
+class Rows(Stack):
+    """A stack with several rows of numbers for each token."""
+
+    def __init__(self, c, layers, mesh):
+        super().__init__(c, layers, Mixer(c, last=True), mesh)
         self.rows, self.dim = c.rows, c.dim
-        self.layers = ModuleList([Layer(l, c, places) for l in range(c.layers)])
-        self.last = Mixer(c, last=True)
-        self.head = Linear8(c.vocab, c.dim, F32)
 
-    def forward(self, x, conversation, offsets, return_n_logits):
+    def first(self, x, conversation):
         conversation.beside = x[:, self.dim :]
-        x = F.concat([x[:, : self.dim]] * self.rows, axis=-1)
-        for layer in self.layers:
-            x = layer(x, conversation)
-        rows, _ = gather_variable_rows(x, offsets, return_n_logits, self.mesh)
-        return self.head(self.last(rows)[0])
+        return F.concat([x[:, : self.dim]] * self.rows, axis=-1)
 
 
-def run(model, rows, conversation, offsets, return_n_logits):
-    return model(rows, conversation, offsets, return_n_logits)
-
-
-class Qwen4(Borrowed):
+class Qwen4(Own):
     Config = Config
-    working = 600_000
-    speculative = True
+    working = 615_000
     pack = staticmethod(pack_k)
 
-    def build(self):
-        mesh, places = DeviceMesh((self.dev,), (1,), ("tp",)), {}
-        with F.lazy(), default_dtype(F32), default_device(mesh):
-            return Whole(
-                Model(self.c, places, mesh), places, run, memories=len(self.c.fixed), speculative=True
-            )
+    def stack(self, places, mesh):
+        c = self.c
+        return Rows(c, [Layer(l, c, places) for l in range(c.layers)], mesh)
 
     def weights(self):
         f, c, out = self.file, self.c, {}
@@ -299,10 +282,6 @@ class Qwen4(Borrowed):
             norms = [f.floats(f"{blk}indexer.{m}_norm.weight") for m in "qk"]
             out[name + "attention.short_extra"] = np.append(np.concatenate(norms), c.eps).astype(np.float32)
         return out
-
-    def expert_files(self, l):
-        name = "blk.{}.ffn_{}_exps.weight".format
-        return [name(l, "gate"), name(l, "up")], [name(l, "down")]
 
     def pairs(self, tensor):
         m = lambda k: self.file.meta[f"{Config.kind}.ple.{k}"]

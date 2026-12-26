@@ -20,7 +20,6 @@ const KEEP_ENV: &[&str] = &[
     "PYTHONSAFEPATH",
     "PYTHONDONTWRITEBYTECODE",
     "CARGO_TARGET_DIR",
-    "ENGINE_API_KEY",
 ];
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -29,52 +28,42 @@ extern "C" fn handle_stop_signal(_: libc::c_int) {
     STOP_REQUESTED.store(true, Ordering::SeqCst);
 }
 
-#[derive(Default)]
-pub struct LimitOpts {
-    pub mem_gb: Option<u64>,
+/// What a command may take.
+pub struct Limits {
+    pub memory: Option<u64>, // GB; 8 if nothing is said
     pub cpus: Option<u64>,
     pub net: bool,
-    pub watch: bool,
-    pub extra_env: Vec<(String, String)>,
-    pub inherit_stdin: bool,
+    pub watch: bool, // end it when the PC runs short of RAM
+    pub stdin: bool, // whether it gets our input
 }
 
-impl LimitOpts {
-    /// Reads default limits from the current process environment.
+impl Limits {
+    /// MEM, CPUS, NET and WATCH.
     pub fn from_env() -> Self {
-        Self {
-            mem_gb: env_u64("MEM"),
-            cpus: env_u64("CPUS"),
-            net: env_flag("NET"),
-            watch: env_flag("WATCH"),
-            extra_env: Vec::new(),
-            inherit_stdin: true,
-        }
+        Self { memory: env_u64("MEM"), cpus: env_u64("CPUS"), net: env_flag("NET"), watch: env_flag("WATCH"), stdin: true }
     }
 }
 
 /// Parses an unsigned integer environment variable if present and non-empty.
-pub fn env_u64(name: &str) -> Option<u64> {
+fn env_u64(name: &str) -> Option<u64> {
     std::env::var(name).ok().filter(|v| !v.is_empty()).and_then(|v| v.parse().ok())
 }
 
 /// Returns whether a boolean-style environment variable is set and non-empty.
-pub fn env_flag(name: &str) -> bool {
+fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty())
 }
 
 /// Executes a command inside `systemd-run --user` with resource limits and optional RAM watch.
-pub fn run(args: &[OsString], opts: &LimitOpts) -> Result<i32, Problem> {
+pub fn run(args: &[OsString], opts: &Limits) -> Result<i32, Problem> {
     if std::env::var_os("MODULAR_HOME").is_none_or(|v| v.is_empty()) {
         return Err("start this with pixi run".into());
     }
     if args.is_empty() {
         return Err("usage: server limit COMMAND [ARGS...]".into());
     }
-    let mem_gb = opts.mem_gb.or_else(|| env_u64("MEM")).unwrap_or(8);
-    let cpus = opts.cpus.or_else(|| env_u64("CPUS")).unwrap_or(6);
-    let net = opts.net || env_flag("NET");
-    let watch = opts.watch || env_flag("WATCH");
+    let mem_gb = opts.memory.unwrap_or(8);
+    let cpus = opts.cpus.unwrap_or(6);
     let unit = format!("llm-{}", std::process::id());
     let cwd = std::env::current_dir()?;
 
@@ -86,9 +75,6 @@ pub fn run(args: &[OsString], opts: &LimitOpts) -> Result<i32, Problem> {
         if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
             cmd.arg(format!("--setenv={var}"));
         }
-    }
-    for (k, v) in &opts.extra_env {
-        cmd.arg(format!("--setenv={k}={v}"));
     }
     cmd.args([
         "-p",
@@ -104,13 +90,13 @@ pub fn run(args: &[OsString], opts: &LimitOpts) -> Result<i32, Problem> {
         "-p",
         "NoNewPrivileges=yes",
     ]);
-    if !net {
+    if !opts.net {
         cmd.args(["-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK"]);
     }
-    let is_tty = opts.inherit_stdin && unsafe { libc::isatty(0) != 0 && libc::isatty(1) != 0 };
+    let is_tty = opts.stdin && unsafe { libc::isatty(0) != 0 && libc::isatty(1) != 0 };
     cmd.arg(if is_tty { "--pty" } else { "--pipe" });
     cmd.args(args);
-    if !opts.inherit_stdin {
+    if !opts.stdin {
         cmd.stdin(Stdio::null());
     }
 
@@ -132,7 +118,7 @@ pub fn run(args: &[OsString], opts: &LimitOpts) -> Result<i32, Problem> {
             let _ = child.wait();
             return Ok(130);
         }
-        if watch && last_check.elapsed() >= Duration::from_secs(1) {
+        if opts.watch && last_check.elapsed() >= Duration::from_secs(1) {
             last_check = Instant::now();
             if let Some((free_mib, pressure)) = check_memory_low() {
                 eprintln!("stopped: the PC has only {free_mib} MiB of RAM left (pressure {pressure})");
@@ -150,7 +136,8 @@ fn stop_unit(unit: &str) {
     let _ = Command::new("systemctl").args(["--user", "stop", unit]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-/// Returns `(free_mib, pressure_avg10)` when host RAM is critically low.
+/// `(free MiB, pressure)` when the PC is short of RAM: when little is free, or not much while programs already wait for it. Pressure alone says
+/// nothing: a program that reaches its own limit makes it too.
 fn check_memory_low() -> Option<(u64, u64)> {
     let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
     let free_kib = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()?;
@@ -164,5 +151,5 @@ fn check_memory_low() -> Option<(u64, u64)> {
         .and_then(|v| v.split('.').next())
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
-    if free_mib < 4000 || pressure > 35 { Some((free_mib, pressure)) } else { None }
+    if free_mib < 4000 || (free_mib < 8000 && pressure > 35) { Some((free_mib, pressure)) } else { None }
 }

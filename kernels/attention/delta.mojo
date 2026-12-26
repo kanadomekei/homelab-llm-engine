@@ -20,7 +20,7 @@ from max.gpu.host import DeviceContext
 from std.math import exp, log, sqrt
 from std.utils import StaticTuple
 
-from .pointers import as_imm_from, as_mut, imm_ptr, ws_mut
+from ..pointers import as_imm, as_mut, imm_ptr, ws_mut
 
 comptime D = 128  # numbers in a head: a query, a key, a value, and a row of S
 comptime KEYS = 16  # heads with queries and keys of their own; the others use them in turn, 0 to 15 and again, as GGUF files order them
@@ -231,14 +231,14 @@ struct DeltaStep:
         if not fits:
             raise Error("delta.step: shapes do not fit")
         var ready_p = ws_mut[.float32](ws, tokens * READY * 4)
-        var x_p = as_imm_from(x_t.unsafe_ptr())
+        var x_p = as_imm(x_t.unsafe_ptr())
         var state_p = as_mut(memory_t.unsafe_ptr())
         var window_p = state_p.unsafe_offset(STATE)
-        var extra_p = as_imm_from(extra_t.unsafe_ptr())
+        var extra_p = as_imm(extra_t.unsafe_ptr())
         var start_p = imm_ptr[.int64](start)
         comptime WARPS = THREADS // 32
         ctx.enqueue_function[_mix_kernel](
-            ready_p, x_p, window_p.as_imm(), as_imm_from(mix_t.unsafe_ptr()), extra_p, start_p, Int32(tokens),
+            ready_p, x_p, window_p.as_imm(), as_imm(mix_t.unsafe_ptr()), extra_p, start_p, Int32(tokens),
             grid_dim=(tokens * (MIXED // D + 1) + WARPS - 1) // WARPS, block_dim=THREADS)
         ctx.enqueue_function[_walk_kernel](
             ready_p, state_p, start_p, Int32(tokens), grid_dim=HEADS, block_dim=D * SHARE)

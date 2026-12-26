@@ -1,10 +1,10 @@
 """What models/ has written about a model: its sizes, and where everything is."""
 
-from core.json import *
-from core.system import *
-from core.weights import block, packed_size
+from base.json import *
+from base.system import *
+from runtime.weights import block, packed_size
 
-comptime VERSION = 2  # of the prepared files; the same as in models/__main__.py
+comptime VERSION = 3  # of the prepared files; the same as in models/__main__.py and server/src/prepared.rs
 comptime NUMBER = 4  # bytes of a float32, and of an Int32
 
 
@@ -105,8 +105,17 @@ def parts_of(path: String, count: Int) raises -> List[String]:
     return out^
 
 
+def hash_of(text: String) -> Int:
+    """The same number for the same text only (FNV-1a)."""
+    var h = UInt64(14695981039346656037)
+    for b in text.as_bytes():
+        h = (h ^ UInt64(b)) * 1099511628211
+    return Int(h >> 1)
+
+
 struct Model(Movable):
     var folder: String
+    var identity: Int  # another one after another preparation: what was computed before does not fit then
     var paths: List[String]  # the model's own file, or its parts
     var chunk: Int  # the most tokens read at once
     var layers: Int
@@ -121,7 +130,6 @@ struct Model(Movable):
     var words: Tensor
     var words_scale: Float32
     var pairs: Optional[Pairs]
-    var speculative: Bool  # whether the graph takes return_n_logits and returns multi-token argmax
     var expert_shapes: List[List[Int]]  # an expert's two matrices, in bytes
     var expert_files: List[List[List[Tensor]]]  # for each layer that has experts, and matrix: what lies one above the other
     var weight_names: List[String]
@@ -132,7 +140,9 @@ struct Model(Movable):
     def __init__(out self, var folder: String, var path: String) raises:
         var v: Value
         try:
-            v = parse(read_text(folder + "/model.json"))
+            var text = read_text(folder + "/model.json")
+            self.identity = hash_of(text)
+            v = parse(text)
         except:
             raise Error("this model is not prepared yet: there is no ", folder, "/model.json")
         if v["version"].number != VERSION:
@@ -148,12 +158,12 @@ struct Model(Movable):
         self.vocab = v["vocab"].number
         self.experts = v["experts"].number
         self.window = v["window"].number
-        var kv_fp8 = v.get("kv_fp8").true()
+        var fp8_kv = v["fp8_kv"].true()
         self.near = List[Bool]()
         self.memories = List[Memory]()
         for m in range(len(v["memories"])):
             self.near.append(v["near"][m].true())
-            self.memories.append(Memory(numbers_of(v["memories"][m]), 1 if kv_fp8 and m < self.layers else 2))
+            self.memories.append(Memory(numbers_of(v["memories"][m]), 1 if fp8_kv and m < self.layers else 2))
         self.expert_shapes = List[List[Int]]()
         self.expert_files = List[List[List[Tensor]]]()
         for l in range(self.layers):
@@ -171,7 +181,6 @@ struct Model(Movable):
         self.working = v["working"].number
         self.words = Tensor(v["words"])
         self.words_scale = Float32(v["words_scale"].as_float())
-        self.speculative = v.get("speculative").true()
         if v["pairs"].kind == OBJECT:
             var p = Pairs(v["pairs"])
             self.beside = p.beside()

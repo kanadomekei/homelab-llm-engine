@@ -26,7 +26,7 @@ from models.shared.layers import BF, F32
 from models.shared.modules import expert_shapes
 
 ROOT = Path(__file__).resolve().parents[1]
-STATE = 1544  # STATE_WIDTH in kernels/experts/state.mojo; with another number our operation stops
+STATE = 1544  # STATE_WIDTH in kernels/state.mojo; with another number our operation stops
 PIECES = 200, 40, 1, 1, 1  # tokens read at once
 LIMIT = 0.05
 SLOTS = 16
@@ -129,8 +129,7 @@ def main(name, layers=8):
     for n in PIECES:
         new = [x[start : start + n], np.array([0, n], np.uint32), np.array([start], np.int64)]
         gpu_in = [Buffer.from_numpy(np.ascontiguousarray(a)).to(e.dev) for a in new]
-        if e.speculative:
-            gpu_in.append(Buffer.from_numpy(np.array([1], np.int64)))
+        gpu_in.append(Buffer.from_numpy(np.array([1], np.int64)))
         out = e.model.execute(*gpu_in, *rest)
         parts.append([np.array(o.to(CPU()).to_numpy()) for o in out[2:]])
         start += n

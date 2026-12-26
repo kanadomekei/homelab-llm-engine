@@ -1,41 +1,50 @@
 #!/usr/bin/env python
-"""Behaves like `server serve FILE --port N`, but has no model: always the same answer, and a long one for long questions."""
+"""Behaves like `server engine FILE`, but has no model: always the same answer, and a long one for long questions.
+
+What the lines mean that come in and go out is said in engine/front/service.mojo.
+"""
 
 import json
-import os
+import queue
 import sys
+import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-port = int(sys.argv[sys.argv.index("--port") + 1])
 
 
-class Handler(BaseHTTPRequestHandler):
-    def do_POST(self):
-        assert self.headers["Authorization"] == "Bearer " + os.environ["ENGINE_API_KEY"]
-        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        text = asked["messages"][0]["content"]
-        steps = 300 if "story" in text else 60 if "Count" in text else 1
-        self.send_response(200)
-        if asked.get("stream"):
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for i in range(steps):
-                time.sleep(0.02)
-                self.wfile.write(b'data: {"n": %d}\n\n' % i)
-            self.wfile.write(b"data: [DONE]\n\n")
+def say(line):
+    print(line, flush=True)
+
+
+def listen():
+    for line in sys.stdin:
+        word, number, *body = line.rstrip("\n").split(" ", 2)
+        if word == "ask":
+            questions.put((number, json.loads(body[0])))
+        else:
+            left.add(number)
+    left.add("all")
+    questions.put(None)
+
+
+def answer(number, asked):
+    text = asked["messages"][0]["content"]
+    for i in range(300 if "story" in text else 60 if "Count" in text else 1):
+        if left & {number, "all"}:
             return
-        time.sleep(0.02 * steps)
-        body = json.dumps({"choices": [{"message": {"content": "東京"}}]}).encode()
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *_):
-        pass
+        time.sleep(0.02)
+        if asked.get("stream"):
+            say(f'{number} event {{"n": {i}}}')
+    if asked.get("stream"):
+        say(f"{number} end")
+    else:
+        say(f"{number} whole 200 " + json.dumps({"choices": [{"message": {"content": "東京"}}]}))
 
 
-print("pretending with", sys.argv[2], flush=True)
+questions, left = queue.Queue(), set()
+assert sys.argv[1] == "engine"
+print("pretending with", sys.argv[2], file=sys.stderr, flush=True)
 time.sleep(1.5)
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+threading.Thread(target=listen, daemon=True).start()
+say("ready 4096")
+while question := questions.get():
+    answer(*question)

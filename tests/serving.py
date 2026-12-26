@@ -7,6 +7,7 @@ Usage: pixi run test-serving                      with an engine that only prete
 import http.client
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -56,7 +57,7 @@ def running():
 
 def engines():
     """The process numbers of all that run."""
-    pattern = "data/bin/llm serve" if REAL else "pretend_engine.py serve"
+    pattern = "data/bin/llm serve" if REAL else "pretend_engine.py engine"
     out = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout
     name = "llm" if REAL else "python"
     return [int(p) for p in out.split() if comm(p).startswith(name)]
@@ -79,11 +80,14 @@ def wait_for(what, seconds):
 def pretend_root(folder):
     """A folder like this repository's, with dummy models for the pretending engine."""
     root = Path(folder)
+    code = (ROOT / "server/src/prepared.rs").read_text()
+    version = int(re.search(r"VERSION: \w+ = (\d+)", code)[1])
     (root / "models").mkdir()
     for name in (A, B):
         (root / f"models/{name}.gguf").touch()
         (root / "data/prepared" / name).mkdir(parents=True)
-        (root / "data/prepared" / name / "model.json").touch()
+        ready = {"version": version, "ram": 1, "fp8_kv": False, "sources": {}}
+        (root / "data/prepared" / name / "ready.json").write_text(json.dumps(ready))
     (root / "models/not-prepared.gguf").touch()
     (root / "data/model_folder").write_text(f"{root}/models\n")
     return root
@@ -98,8 +102,9 @@ def start():
     env = os.environ | {"ENGINE_API_KEY": KEY}
     cli = ROOT / "data/cargo/release/server"
     command = [cli, "serve", "--port", str(PORT), "--idle", str(IDLE / 60)]
+    command += ["--disk", str(ROOT / "data/tests/conversations")]  # not among the user's own
     if not REAL:
-        command[:2] = [cli, root]
+        env["PIXI_PROJECT_ROOT"] = str(root)
         env["ENGINE_CMD"] = str(ROOT / "tests/pretend_engine.py")
     p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     threading.Thread(target=lambda: said.extend(p.stdout), daemon=True).start()
@@ -125,10 +130,6 @@ def together(*jobs):
     return out
 
 
-subprocess.run(
-    ["cargo", "build", "--release", "--locked", "--manifest-path", str(ROOT / "server/Cargo.toml")],
-    check=True,
-)
 before = vram()
 temporary = tempfile.TemporaryDirectory()
 root = ROOT if REAL else pretend_root(temporary.name)
@@ -206,6 +207,26 @@ try:
     t = time.time()
     check("it stays for a while", not wait_for(lambda: not engines(), IDLE - 2))
     check("and stops when nobody asks", wait_for(lambda: not engines(), 10), f"{time.time() - t:.1f} s")
+    if REAL:  # what the engine puts on the SSD when it stops
+        notes = f"Notes of {time.time()}. " + "".join(
+            f"Bird {i} sings at {i % 24} o'clock. " for i in range(200)
+        )
+        talk = [{"role": "user", "content": notes + "Say OK."}]
+        first = call("POST", "/v1/chat/completions", question(now, messages=talk))[1]
+        call("POST", "/unload")
+        talk += [{"role": "assistant", "content": first["choices"][0]["message"]["content"]}]
+        talk += [{"role": "user", "content": "At what time does bird 5 sing? Only the number."}]
+        again = call("POST", "/v1/chat/completions", question(now, messages=talk))[1]
+        read, known = (
+            again["usage"]["prompt_tokens"],
+            again["usage"]["prompt_tokens_details"]["cached_tokens"],
+        )
+        text = again["choices"][0]["message"]["content"]
+        check(
+            "a conversation goes on after the engine was stopped",
+            known > 0.9 * read and "5" in text,
+            f"{known} of {read}",
+        )
     ask(now)
     server.send_signal(signal.SIGTERM)
     server.wait(20)

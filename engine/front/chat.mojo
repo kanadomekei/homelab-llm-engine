@@ -1,11 +1,10 @@
 """A chat in the terminal. The answer appears while it is written, Ctrl+C stops it, and only what is new is read each time."""
 
 from front.answering import Answering
-from core.engine import Engine, tenths
-from core.json import *
-from core.picking import Picker
-from text.readers import ANSWER
-from core.system import seconds
+from runtime.engine import Engine, tenths
+from base.json import *
+from text.picking import Picker
+from text.pieces import ANSWER
 from front.terminal import *
 from text.tokenizer import Tokenizer
 
@@ -56,26 +55,24 @@ def fit(e: Engine, tok: Tokenizer, mut messages: List[Value], effort: String) ra
 
 def answer(mut e: Engine, tok: Tokenizer, mut t: Terminal, var ids: List[Int], var picker: Picker) raises -> String:
     """Writes the answer to the screen as it comes, and returns its text."""
-    var start = seconds()
-    var first = start
     var shown = String()
     var stopped = False
-    var a = Answering(e, tok, ids^, e.length, picker^, Value(), None, [])
+    var told = False
+    var a = Answering(e, tok, ids^, e.length, picker^)
     while not a.finished and not stopped:
         for p in a.next(e, tok):
             if p.kind == ANSWER:
                 say(p.text, end="")
                 shown += p.text
-        if len(a.written) == 1:
-            first = seconds()
-        if not shown and len(a.written) == 8:
+        if not shown and not told and len(a.written) >= 8:
             say(faint("（考え中）"))
+            told = True
         stopped = t.stop_asked()
     var n = len(a.written)
-    var ms = (seconds() - first) * 1e3 / Float64(max(n - 1, 1))
+    var ms = a.token_ms()
     say("")
     var how = "止めました。" if stopped else "" if a.complete else "書ける長さがなくなりました。"
-    var read = Float64(Int((first - start) * 100 + 0.5)) / 100
+    var read = Float64(Int(a.reading_ms() / 10 + 0.5)) / 100
     say(faint(String(t"（{how}読む: {a.tokens()}トークンのうち新しい{a.tokens() - a.reading.reused}を{read}秒、書く: {n}トークン、1つ{tenths(ms)}ms）")))
     return shown^
 

@@ -1,7 +1,7 @@
-//! What programs made for OpenAI's API see.
+//! What programs made for OpenAI's API see. All HTTP is here; the engine gets the questions through a pipe (engine.rs).
 //!
 //!   GET  /v1/models              all prepared models, whether they run or not
-//!   POST /v1/chat/completions    passed on to the engine, which answers it (engine/server.mojo)
+//!   POST /v1/chat/completions    text only, in one piece or as a stream
 //!   POST /unload                 stops the engine, to have the GPU for something else
 //!   GET  /health                 also says which model is running
 //!
@@ -13,24 +13,23 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use http_body_util::{BodyExt, Either, Full, Limited};
-use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
-use hyper::client::conn::http1;
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderMap};
+use hyper::body::{Body, Bytes, Frame, Incoming};
+use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap};
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::engine::{Engine, Use};
-use crate::models;
+use crate::engine::{Engine, Question, Said, Use};
+use crate::models::{self, Model};
 
-const LARGEST: usize = 8 << 20; // bytes of a request, as in engine/server.mojo
+const LARGEST: usize = 8 << 20; // bytes of a request
 
-type Answer = Response<Either<Full<Bytes>, PassedOn>>;
+type Answer = Response<Either<Full<Bytes>, Events>>;
 
 pub struct Front {
     root: PathBuf,
     key: String,
+    only: Option<Model>, // then it answers all questions, whatever model they name
     pub engine: Rc<Engine>,
 }
 
@@ -41,8 +40,8 @@ fn refused(status: StatusCode, code: &'static str, message: impl Into<String>) -
 }
 
 impl Front {
-    pub fn new(root: PathBuf, key: String, settings: Vec<String>) -> Front {
-        Front { engine: Engine::new(root.clone(), settings), root, key }
+    pub fn new(root: PathBuf, key: String, only: Option<Model>, settings: Vec<String>) -> Front {
+        Front { engine: Engine::new(root.clone(), settings), root, key, only }
     }
 
     pub async fn answer(self: Rc<Self>, request: Request<Incoming>) -> Result<Answer, std::convert::Infallible> {
@@ -56,13 +55,20 @@ impl Front {
     async fn try_to(&self, request: Request<Incoming>) -> Result<Answer, Refused> {
         let path = request.uri().path().to_string();
         if request.method() == Method::GET && path == "/health" {
-            return Ok(whole(StatusCode::OK, json!({"status": "ok", "running": self.engine.now()})));
+            return Ok(whole(StatusCode::OK, json!({"status": "ok", "running": self.engine.now().map(|now| now.0)})));
         }
         self.allow(request.headers())?;
         match (request.method(), path.as_str()) {
             (&Method::GET, "/v1/models") => {
-                let all: Vec<_> =
-                    self.models()?.iter().map(|m| json!({"id": m.name, "object": "model", "created": 0, "owned_by": "homelab-llm-engine"})).collect();
+                let (now, length) = self.engine.now().unwrap_or_default();
+                let about = |m: &Model| {
+                    let mut one = json!({"id": m.name, "object": "model", "created": 0, "owned_by": "homelab-llm-engine"});
+                    if m.name == now {
+                        one["max_model_len"] = length.into();
+                    }
+                    one
+                };
+                let all: Vec<_> = self.models()?.iter().map(about).collect();
                 Ok(whole(StatusCode::OK, json!({"object": "list", "data": all})))
             }
             (&Method::POST, "/v1/chat/completions") => self.chat(request).await,
@@ -74,7 +80,10 @@ impl Front {
         }
     }
 
-    fn models(&self) -> Result<Vec<models::Model>, Refused> {
+    fn models(&self) -> Result<Vec<Model>, Refused> {
+        if let Some(only) = &self.only {
+            return Ok(vec![only.clone()]);
+        }
         models::ready(&self.root).map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, "", e.to_string()))
     }
 
@@ -95,85 +104,92 @@ impl Front {
         let body = Limited::new(request.into_body(), LARGEST).collect().await;
         let body = body.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "", format!("a request can have {LARGEST} bytes")))?.to_bytes();
         let asked: Value = serde_json::from_slice(&body).map_err(|_| refused(StatusCode::BAD_REQUEST, "", "the request is not JSON"))?;
-        let name = asked["model"].as_str().unwrap_or("");
-        let all = self.models()?;
-        let model = models::find(&all, name).ok_or_else(|| {
-            let names: Vec<_> = all.iter().map(|m| m.name.as_str()).collect();
-            refused(
-                StatusCode::NOT_FOUND,
-                "model_not_found",
-                format!("there is no model \"{name}\", or more than one; there are: {}", names.join(", ")),
-            )
-        })?;
-        let lost = |e: &dyn std::fmt::Display| refused(StatusCode::BAD_GATEWAY, "", format!("the engine does not answer: {e}"));
-        let (engine, socket) = loop {
+        if !asked.is_object() {
+            return Err(refused(StatusCode::BAD_REQUEST, "", "the request must be a JSON object"));
+        }
+        let model = self.wanted(asked["model"].as_str().unwrap_or(""))?;
+        loop {
             let engine = self.engine.clone().with(model.clone()).await;
             let engine = engine.map_err(|e| refused(StatusCode::SERVICE_UNAVAILABLE, "", format!("the engine did not start: {e}")))?;
-            let running = engine.as_ref().expect("whoever has a share has an engine");
-            match TcpStream::connect(("127.0.0.1", running.port)).await {
-                Ok(socket) => break (engine, socket),
-                Err(_) if running.is_ending().await => continue, // it has just died: another one is started
-                Err(e) => return Err(lost(&e)),
+            let mut question = engine.as_ref().expect("whoever has a share has an engine").ask(&body);
+            let first = question.said.recv().await; // if the client leaves now, hyper drops all this, and so the question
+            self.engine.used();
+            return match first {
+                Some(Said::Whole(status, content)) => {
+                    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                    Ok(answer(status, "application/json", Either::Left(Full::new(content.into()))))
+                }
+                Some(first) => {
+                    let (to, events) = unbounded_channel();
+                    tokio::task::spawn_local(hand_on(first, question, engine, self.engine.clone(), to));
+                    Ok(answer(StatusCode::OK, "text/event-stream; charset=utf-8", Either::Right(Events(events))))
+                }
+                None if question.never_begun() => continue, // the engine died before it got the question: another one is started
+                None => Err(refused(StatusCode::BAD_GATEWAY, "", "the engine ended before its answer")),
+            };
+        }
+    }
+
+    fn wanted(&self, name: &str) -> Result<Model, Refused> {
+        if let Some(only) = &self.only {
+            return Ok(only.clone());
+        }
+        let all = self.models()?;
+        models::find(&all, name).cloned().ok_or_else(|| {
+            let names: Vec<_> = all.iter().map(|m| m.name.as_str()).collect();
+            let message = format!("there is no model \"{name}\", or more than one; there are: {}", names.join(", "));
+            refused(StatusCode::NOT_FOUND, "model_not_found", message)
+        })
+    }
+}
+
+/// Passes a stream on as it is written. Until the engine is done with it, the engine keeps its model; a client that reads slowly holds up
+/// nobody after that. If the client leaves, the question is dropped, and that stops the engine's writing.
+async fn hand_on(first: Said, mut question: Question, _engine: Use, engines: Rc<Engine>, to: UnboundedSender<Option<String>>) {
+    let mut next = Some(first);
+    while let Some(said) = next {
+        engines.used(); // the time without questions begins when an answer is over
+        let sent = match said {
+            Said::Event(content) => to.send(Some(format!("data: {content}\n\n"))),
+            _ => {
+                let _ = to.send(Some("data: [DONE]\n\n".into()));
+                let _ = to.send(None);
+                return;
             }
         };
-        let running = engine.as_ref().expect("whoever has a share has an engine");
-        let _ = socket.set_nodelay(true);
-        let (mut ask, connection) = http1::handshake(TokioIo::new(socket)).await.map_err(|e| lost(&e))?;
-        tokio::task::spawn_local(connection);
-        let request = Request::post("/v1/chat/completions")
-            .header(HOST, "127.0.0.1")
-            .header(CONTENT_TYPE, "application/json")
-            .header(AUTHORIZATION, format!("Bearer {}", running.key))
-            .body(Full::new(body))
-            .expect("nothing in it can be wrong");
-        let answer = ask.send_request(request).await.map_err(|e| lost(&e))?;
-        let mut out = Response::builder().status(answer.status());
-        if let Some(kind) = answer.headers().get(CONTENT_TYPE) {
-            out = out.header(CONTENT_TYPE, kind).header("cache-control", "no-cache");
+        if sent.is_err() {
+            return;
         }
-        let body = PassedOn { body: answer.into_body(), _engine: engine, last: Last(self.engine.clone()) };
-        Ok(out.body(Either::Right(body)).expect("nothing in it can be wrong"))
+        next = tokio::select! {
+            said = question.said.recv() => said,
+            _ = to.closed() => return,
+        };
     }
 }
 
-/// The engine's answer on its way to the client. While it exists, the engine keeps its model. If the client leaves, it is dropped, which
-/// closes the connection to the engine, and that stops writing.
-pub struct PassedOn {
-    body: Incoming,
-    last: Last,
-    _engine: Use,
-}
+/// The body of a stream. `None` is its right end; without one the engine has died, and the client must hear of it.
+pub struct Events(UnboundedReceiver<Option<String>>);
 
-/// The time without questions begins when an answer is over, not when it began.
-struct Last(Rc<Engine>);
-
-impl Drop for Last {
-    fn drop(&mut self) {
-        self.0.used();
-    }
-}
-
-impl Body for PassedOn {
+impl Body for Events {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = std::io::Error;
 
-    fn poll_frame(mut self: Pin<&mut Self>, turn: &mut Context) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        self.last.0.used();
-        Pin::new(&mut self.body).poll_frame(turn)
+    fn poll_frame(mut self: Pin<&mut Self>, turn: &mut Context) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        self.0.poll_recv(turn).map(|next| match next {
+            Some(Some(text)) => Some(Ok(Frame::data(text.into()))),
+            Some(None) => None,
+            None => Some(Err(std::io::Error::other("the engine ended"))),
+        })
     }
+}
 
-    fn is_end_stream(&self) -> bool {
-        self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
-    }
+fn answer(status: StatusCode, kind: &str, body: Either<Full<Bytes>, Events>) -> Answer {
+    let out = Response::builder().status(status).header(CONTENT_TYPE, kind).header(CACHE_CONTROL, "no-cache");
+    out.body(body).expect("nothing in it can be wrong")
 }
 
 fn whole(status: StatusCode, content: Value) -> Answer {
-    let body = Either::Left(Full::new(Bytes::from(content.to_string())));
-    Response::builder().status(status).header(CONTENT_TYPE, "application/json").body(body).expect("nothing in it can be wrong")
+    answer(status, "application/json", Either::Left(Full::new(content.to_string().into())))
 }
 
 /// Always takes as long, so that the time says nothing about the key.

@@ -133,7 +133,7 @@ def form(model, r):
     wanted = {"type": "json_schema", "json_schema": {"name": "city", "schema": schema}}
     question = f"A city in {r.choice(['France', 'Japan', 'Brazil', 'Kenya'])} and how many live there."
     status, m, *_ = ask(
-        model, question, response_format=wanted, max_tokens=1500, temperature=0.8, seed=r.randrange(1000)
+        model, question, response_format=wanted, max_tokens=4000, temperature=0.8, seed=r.randrange(1000)
     )
     try:
         assert status == 200 and json.loads(m["content"]).keys() == {"city", "people"}
@@ -231,20 +231,12 @@ def speed(model):
 
 
 def main():
-    subprocess.run(
-        [
-            "cargo",
-            "build",
-            "--release",
-            "--locked",
-            "--manifest-path",
-            str(ROOT / "server/Cargo.toml"),
-        ],
-        check=True,
-    )
     log = open(ROOT / "data/tests/endurance.log", "w")
     server = subprocess.Popen(
-        [ROOT / "data/cargo/release/server", "serve", "--port", str(PORT), "--idle", str(IDLE)],
+        [
+            *(ROOT / "data/cargo/release/server", "serve", "--port", str(PORT), "--idle", str(IDLE)),
+            *("--disk", ROOT / "data/tests/conversations"),  # not among the user's own
+        ],
         env=os.environ | {"ENGINE_API_KEY": KEY, "WATCH": "1"},
         stdout=log,
         stderr=log,

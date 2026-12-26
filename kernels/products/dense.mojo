@@ -8,7 +8,7 @@ from max.gpu.host import DeviceContext
 from std.sys import size_of
 from std.utils import StaticTuple
 
-from ..pointers import align_256, as_imm_from, mut_ptr, ws_mut
+from ..pointers import as_imm, mut_ptr, side_by_side, ws_mut
 from .linear import _linear_kernel
 from .many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from .numbers import SILU, _rounded, _swiglu
@@ -45,6 +45,11 @@ def _gate_kernel[dtype: DType, ACT: Int](h: MutPointer[Scalar[dtype], MutUntrack
         h.unsafe_offset(i).unsafe_store[width=8, alignment=16](0, _swiglu[ACT](gate, up).cast[dtype]())
 
 
+def _pieces[dtype: DType](rows: Int, dim: Int, ffn: Int) -> Tuple[Int, Int, Int]:
+    """The working space: `h`, `whole_x` and `whole_h`."""
+    return side_by_side(2 * ffn * size_of[Scalar[dtype]](), rows * _rounded(dim), rows * _rounded(ffn))
+
+
 @extensibility.register("product.dense")
 struct ExpertCacheDense:
     """`x` [tokens, dim]; `up` is the gate's matrix above the other one, [2 * ffn, dim], and `down` [dim, ffn], both packed (models/shared/gguf.py).
@@ -61,7 +66,7 @@ struct ExpertCacheDense:
         var rows = Int(x.shape()[0].value())
         var dim = Int(x.shape()[1].value())
         var ffn = Int(up.shape()[0].value()) // 2
-        return align_256(2 * ffn * size_of[Scalar[type_of(x).dtype]]()) + align_256(rows * _rounded(dim)) + align_256(rows * _rounded(ffn))
+        return _pieces[type_of(x).dtype](rows, dim, ffn)[2]
 
     @staticmethod
     def execute[ACT: Int](
@@ -86,16 +91,14 @@ struct ExpertCacheDense:
         var fits = dim % TILE == 0 and ffn % TILE == 0 and Int(up_t.dim[1]()) == _packed(dim) and Int(down_t.dim[0]()) == dim and Int(down_t.dim[1]()) == _packed(ffn)
         if not fits:
             raise Error("product.dense: shapes do not fit")
-        var off_wx = align_256(2 * ffn * size_of[Scalar[D]]())
-        var off_wh = off_wx + align_256(rows * _rounded(dim))
-        var total = off_wh + align_256(rows * _rounded(ffn))
+        var off_wx, off_wh, total = _pieces[D](rows, dim, ffn)
         var y_p = mut_ptr[D](y)
         var h_p = ws_mut[D](ws, total, 0)
         var whole_x_p = ws_mut[.uint8](ws, total, off_wx)
         var whole_h_p = ws_mut[.uint8](ws, total, off_wh)
-        var x_p = as_imm_from(x_t.unsafe_ptr())
-        var up_p = as_imm_from(up_t.unsafe_ptr())
-        var down_p = as_imm_from(down_t.unsafe_ptr())
+        var x_p = as_imm(x_t.unsafe_ptr())
+        var up_p = as_imm(up_t.unsafe_ptr())
+        var down_p = as_imm(down_t.unsafe_ptr())
         var up_scales = up_p.unsafe_offset(ffn * dim).unsafe_bitcast[Float16]()
         var down_scales = down_p.unsafe_offset(dim * ffn // 2).unsafe_bitcast[Float16]()
 

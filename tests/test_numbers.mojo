@@ -6,14 +6,14 @@ Usage: test_numbers PREPARED_FOLDER MODEL.gguf CASES    compares with CASES.ids 
 from std.os.path import exists
 from std.sys import argv, exit
 
-from core.engine import *
+from runtime.engine import *
 
 comptime READ = 300  # tokens of the prompt
 comptime WRITTEN = 100  # and after it, one by one
 
 
 def main() raises:
-    var e = Engine(Model(String(argv()[1]), String(argv()[2])), 4096, keep=0)
+    var e = Engine(Model(String(argv()[1]), String(argv()[2])), Settings(4096, keep=0))
     var cases = String(argv()[3])
     var vocab = e.about.vocab
     var ids = List[Int]()

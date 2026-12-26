@@ -137,7 +137,7 @@ def tree(x):
 
 
 def kinds_of_letters():
-    """[first letter, kind] of every run of letters of one kind, as bits: see engine/letters.mojo."""
+    """[first letter, kind] of every run of letters of one kind, as bits: see engine/text/letters.mojo."""
     bits = {
         "Lu": 1,
         "Lt": 1,

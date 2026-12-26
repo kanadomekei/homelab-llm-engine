@@ -34,13 +34,13 @@ CARGO_TARGET_DIR = "$PIXI_PROJECT_ROOT/data/cargo"
 [tasks]
 _cli = { cmd = "cargo build --release --locked --quiet --manifest-path server/Cargo.toml", inputs = ["server/Cargo.toml", "server/Cargo.lock", "server/src/**"], outputs = ["data/cargo/release/server"] }
 chat = { cmd = "data/cargo/release/server chat", depends-on = ["_cli"], description = "A chat in the terminal: MODEL [settings]" }
-serve = { cmd = "data/cargo/release/server serve", depends-on = ["_cli"], description = "Answers programs made for OpenAI's API: MODEL [settings]" }
+serve = { cmd = "data/cargo/release/server serve", depends-on = ["_cli"], description = "Answers programs made for OpenAI's API: [MODEL] [settings]" }
 say = { cmd = "data/cargo/release/server say", depends-on = ["_cli"], description = "Answers once and shows the speed: MODEL TEXT" }
-prepare = { cmd = "data/cargo/release/server prepare", depends-on = ["_cli"], description = "Prepares a model again, after a change in models/ or kernels/: MODEL" }
+prepare = { cmd = "data/cargo/release/server prepare", depends-on = ["_cli"], description = "Prepares a model again, after a change in models/ or kernels/: MODEL [--fp8-kv on|off]" }
 models = { cmd = "data/cargo/release/server models", depends-on = ["_cli"], description = "Shows the models: [the folder they are in, only the first time]" }
 
 # For development
-test = { cmd = "tests/run.sh", depends-on = ["_cli"], description = "Checks the engine: MODEL [kernels picking forms text answers reuse numbers]" }
+test = { cmd = "tests/run.sh", depends-on = ["_cli"], description = "Checks the engine: MODEL [kernels picking forms text answers reuse saved drafts walk room numbers]" }
 test-server = { cmd = "python tests/server.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }
 test-serving = { cmd = "python tests/serving.py", depends-on = ["_cli"], description = "Checks that the server starts, changes and stops the engine as it should: [MODEL_A MODEL_B]" }
 test-server-code = { cmd = "cd server && cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings && cargo test --release --locked", description = "Checks the server's Rust code" }

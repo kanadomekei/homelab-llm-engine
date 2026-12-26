@@ -1,37 +1,13 @@
 """One answer, a step at a time, so that others can do something between: show it, send it, or look whether it is still wanted."""
 
-from core.engine import Engine, Reading
+from base.json import Value
+from base.system import seconds
+from front.drafts import Drafts
+from runtime.engine import Engine, Reading, TRIED
 from text.forms import Form
-from core.picking import Logits, Picker
+from text.picking import Logits, Picker
 from text.readers import AnswerReader, Piece
-from core.json import Value
 from text.tokenizer import Tokenizer
-
-
-comptime NGRAM = 3  # trailing tokens matched in conversation history for speculative draft
-comptime VERIFY = 4  # tokens verified in one CUDA Graph replay (1 known + 3 drafted)
-
-
-def propose(prompt: List[Int], written: List[Int]) -> List[Int]:
-    """Finds the most recent 3-gram match in `prompt + written` and proposes `VERIFY` tokens `[last, d1, d2, d3]`."""
-    var p = len(prompt)
-    var w = len(written)
-    var total = p + w
-    if total < NGRAM + VERIFY:
-        return []
-
-    def at(idx: Int) {imm} -> Int:
-        return prompt[idx] if idx < p else written[idx - p]
-
-    var a = at(total - 3)
-    var b = at(total - 2)
-    var c = at(total - 1)
-    # Search backwards so the most recent matching phrase (e.g. edited code) wins
-    var limit = max(0, total - 4096)
-    for i in range(total - VERIFY - 1, limit + 1, -1):
-        if at(i) == c and at(i - 1) == b and at(i - 2) == a:
-            return [c, at(i + 1), at(i + 2), at(i + 3)]
-    return []
 
 
 struct Answering(Movable):
@@ -41,17 +17,34 @@ struct Answering(Movable):
     var openings: List[List[Int]]  # the answer must begin with one of these
     var reader: AnswerReader
     var marks: Tuple[Int, Int]  # of a thought and of a call, if they can come before the answer
+    var drafts: Drafts
     var written: List[Int]
     var most: Int  # tokens to write
     var finished: Bool
     var complete: Bool  # the model has said that it is
+    var began: Float64
+    var first: Float64  # when the first token was there
 
-    def __init__(out self, mut e: Engine, tok: Tokenizer, var ids: List[Int], most: Int, var picker: Picker, tools: Value, var form: Optional[Form], var openings: List[List[Int]]) raises:
+    def __init__(
+        out self,
+        mut e: Engine,
+        tok: Tokenizer,
+        var ids: List[Int],
+        most: Int,
+        var picker: Picker,
+        tools: Value = Value(),
+        var form: Optional[Form] = None,
+        var openings: List[List[Int]] = [],
+    ) raises:
+        self.began = seconds()
+        self.first = self.began
         self.picker = picker^
         self.form = form^
         self.openings = openings^
         self.reader = AnswerReader(tok, ids, tools)
+        self.reader.can_call = tools.true()
         self.marks = tok.instead_of_answer(tools.true())
+        self.drafts = Drafts(e.draft_cost())
         self.written = List[Int]()
         self.most = most
         self.finished = False
@@ -63,53 +56,53 @@ struct Answering(Movable):
         return len(self.reading.ids)
 
     def next(mut self, mut e: Engine, tok: Tokenizer) raises -> List[Piece]:
-        """Reads some of the conversation, or writes one (or up to VERIFY speculatively) token(s)."""
+        """Reads some of the conversation, or writes a token, or several if a draft was right."""
         var n = len(self.written)
         if n == 0:
             if not self.reading.next(e):
                 return []
-        else:
-            var by_chance = self.picker.chance or Bool(self.form) or len(self.openings) > 0
-            var pos = self.tokens() + n - 1
-            if not by_chance and e.speculative and n + VERIFY <= self.most and pos + VERIFY < e.length:
-                var draft = propose(self.reading.ids, self.written)
-                if len(draft) == VERIFY:
-                    if e.past.fixed:
-                        e.past.snapshot_fixed()
-                    e.step(Span(draft), pos, False)
-                    var out = List[Piece]()
-                    var accepted = 0
-                    for k in range(VERIFY):
-                        var pred = e.predicted(k)
-                        self.written.append(pred)
-                        accepted += 1
-                        for piece in self.reader.add(tok, pred):
-                            out.append(piece.copy())
-                        self.complete = tok.is_end(pred)
-                        self.finished = self.complete or len(self.written) >= self.most or pos + accepted >= e.length
-                        if self.finished or k + 1 == VERIFY or pred != draft[k + 1]:
-                            break
-                    if accepted < VERIFY:
-                        if e.past.fixed:
-                            e.past.restore_fixed()
-                            if not self.finished:
-                                e.step(Span(draft)[0:accepted], pos, False)
-                        elif len(e.past.held) > pos + accepted:
-                            e.past.held.shrink(pos + accepted)
-                    return out^
-            e.step([self.written[n - 1]], pos, by_chance)
-        var token = self.pick(e, tok)
+            var out = self.write(tok, self.pick(e, tok, e.last_logits(), e.likeliest()), e.length)
+            self.first = seconds()
+            return out^
+        var logits = self.picker.chance or Bool(self.form) or len(self.openings) > 0
+        var at = self.tokens() + n - 1  # of the last token, which has not been read yet
+        if e.drafts and n + TRIED <= self.most and at + TRIED < e.length:
+            var draft = self.drafts.next(self.reading.ids, self.written)
+            if len(draft):
+                return self.try_out(e, tok, draft, at, logits)
+        e.step([self.written[n - 1]], at, logits)
+        var token = self.pick(e, tok, e.last_logits(), e.likeliest())
+        self.drafts.compare(token)
+        return self.write(tok, token, e.length)
+
+    def try_out(mut self, mut e: Engine, tok: Tokenizer, draft: List[Int], at: Int, logits: Bool) raises -> List[Piece]:
+        """Every token is picked as if it had come alone. While that gives the draft's next token, the numbers for the one after it are
+        right too."""
+        var out = List[Piece]()
+        e.try_out(draft, at, logits)
+        var right = 0
+        while right < len(draft):
+            var token = self.pick(e, tok, e.logits_after(right), e.predicted(right))
+            out.extend(self.write(tok, token, e.length))
+            right += 1
+            if self.finished or (right < len(draft) and token != draft[right]):
+                break
+        self.drafts.note(right)
+        if right < len(draft):
+            e.take_back(draft, at, right, go_on=not self.finished)
+        return out^
+
+    def write(mut self, tok: Tokenizer, token: Int, length: Int) raises -> List[Piece]:
         self.written.append(token)
         self.complete = tok.is_end(token)
-        self.finished = self.complete or n + 1 >= self.most or self.tokens() + n >= e.length
+        self.finished = self.complete or len(self.written) >= self.most or self.tokens() + len(self.written) > length
         return self.reader.add(tok, token)
 
     def rest(mut self, tok: Tokenizer) raises -> List[Piece]:
         """What was held back until the end."""
         return self.reader.end(tok)
 
-    def pick(mut self, mut e: Engine, tok: Tokenizer) raises -> Int:
-        var logits = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(e.logits.unsafe_ptr())), length=e.about.vocab)
+    def pick(mut self, e: Engine, tok: Tokenizer, logits: Logits, likeliest: Int) raises -> Int:
         if len(self.openings):
             var n = len(self.written)
             var best = -1
@@ -126,4 +119,14 @@ struct Answering(Movable):
                 return best
         if self.form:
             return self.form.value().pick(logits, tok, self.reader, self.marks, self.picker)
-        return self.picker.pick(logits) if self.picker.chance else e.likeliest()
+        return self.picker.pick(logits) if self.picker.chance else likeliest
+
+    # How long it took
+
+    def reading_ms(self) -> Float64:
+        """Until the first token was there."""
+        return (self.first - self.began) * 1e3
+
+    def token_ms(self) -> Float64:
+        """For each token after the first one, so far."""
+        return (seconds() - self.first) * 1e3 / Float64(max(len(self.written) - 1, 1))

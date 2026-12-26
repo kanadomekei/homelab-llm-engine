@@ -6,7 +6,7 @@ from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
-from ..pointers import as_imm_from, mut_ptr
+from ..pointers import as_imm, mut_ptr
 
 comptime THREADS = 128
 comptime WIDE = 4  # numbers a thread makes
@@ -66,8 +66,8 @@ struct ExpertCacheJoin:
             raise Error("expert_cache.join: shapes do not fit")
         ctx.enqueue_function[_join_experts[D, K]](
             mut_ptr[D](total),
-            as_imm_from(y_t.unsafe_ptr()),
-            as_imm_from(places_t.unsafe_ptr()),
-            as_imm_from(weight_t.unsafe_ptr()),
+            as_imm(y_t.unsafe_ptr()),
+            as_imm(places_t.unsafe_ptr()),
+            as_imm(weight_t.unsafe_ptr()),
             Int32(tokens), Int32(dim),
             grid_dim=(tokens * dim // WIDE + THREADS - 1) // THREADS, block_dim=THREADS)

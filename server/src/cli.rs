@@ -1,170 +1,102 @@
-//! Builds the Mojo engine when needed, prepares models, and runs chat/say/serve commands.
+//! Compiles the engine when needed, prepares models, and starts the engine with one.
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use crate::Problem;
-use crate::limited::{self, LimitOpts};
-use crate::models;
+use crate::limited::{self, Limits};
+use crate::models::{self, Model};
+use crate::prepared;
 
-/// Locates the repository root from `PIXI_PROJECT_ROOT` or by walking up to `pixi.toml`.
+/// The repository: `PIXI_PROJECT_ROOT`, or the nearest folder above with a pixi.toml.
 pub fn find_root() -> PathBuf {
-    if let Ok(p) = std::env::var("PIXI_PROJECT_ROOT")
-        && !p.is_empty()
-    {
-        return PathBuf::from(p);
+    if let Some(root) = std::env::var_os("PIXI_PROJECT_ROOT").filter(|p| !p.is_empty()) {
+        return root.into();
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        for dir in cwd.ancestors() {
-            if dir.join("pixi.toml").exists() {
-                return dir.to_path_buf();
-            }
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for dir in exe.ancestors() {
-            if dir.join("pixi.toml").exists() {
-                return dir.to_path_buf();
-            }
-        }
-    }
-    PathBuf::from(".")
+    [std::env::current_dir(), std::env::current_exe()]
+        .into_iter()
+        .flatten()
+        .find_map(|from| from.ancestors().find(|dir| dir.join("pixi.toml").exists()).map(Path::to_path_buf))
+        .unwrap_or_else(|| ".".into())
 }
 
-/// Builds `data/bin/llm` if missing or older than any Mojo source in `engine/` or `state.mojo`.
-pub fn ensure_engine_built(root: &Path) -> Result<PathBuf, Problem> {
-    let bin_dir = root.join("data/bin");
-    fs::create_dir_all(&bin_dir)?;
-    fs::create_dir_all(root.join("data/prepared"))?;
-    let bin = bin_dir.join("llm");
-    let bin_mtime = fs::metadata(&bin).and_then(|m| m.modified()).ok();
-    let needs_build = match bin_mtime {
-        None => true,
-        Some(t) => has_newer(&root.join("engine"), t, Some("mojo")) || is_newer(&root.join("kernels/experts/state.mojo"), t),
-    };
-    if needs_build {
-        eprintln!("compiling the engine");
-        let tmp = bin_dir.join("llm.new");
-        let args = vec![
-            OsString::from("mojo"),
-            OsString::from("build"),
-            OsString::from("-I"),
-            root.join("engine").into_os_string(),
-            OsString::from("-I"),
-            root.as_os_str().to_os_string(),
-            root.join("engine/main.mojo").into_os_string(),
-            OsString::from("-o"),
-            tmp.clone().into_os_string(),
-        ];
-        let mut opts = LimitOpts::from_env();
-        opts.inherit_stdin = false;
-        let code = limited::run(&args, &opts)?;
-        if code != 0 {
-            return Err(format!("mojo build failed with status {code}").into());
-        }
-        fs::rename(&tmp, &bin)?;
+fn words<const N: usize>(words: [&dyn AsRef<std::ffi::OsStr>; N]) -> Vec<OsString> {
+    words.iter().map(|w| w.as_ref().to_os_string()).collect()
+}
+
+/// `data/bin/llm`, compiled again if its files have changed.
+fn engine(root: &Path) -> Result<PathBuf, Problem> {
+    let bin = root.join("data/bin/llm");
+    let stamp = root.join("data/bin/llm.sources");
+    let mut files = prepared::mojo_files(&root.join("engine"));
+    files.push(root.join("kernels/state.mojo")); // the engine reads what this describes
+    let mut all = vec![];
+    for file in &files {
+        all.extend(file.strip_prefix(root)?.as_os_str().as_encoded_bytes());
+        all.extend(fs::read(file)?);
     }
+    let number = prepared::number_of(&all);
+    if bin.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number) {
+        return Ok(bin);
+    }
+    eprintln!("compiling the engine");
+    fs::create_dir_all(root.join("data/bin"))?;
+    let new = root.join("data/bin/llm.new");
+    let command = words([&"mojo", &"build", &"-I", &root.join("engine"), &"-I", &root, &root.join("engine/main.mojo"), &"-o", &new]);
+    let code = limited::run(&command, &Limits { stdin: false, ..Limits::from_env() })?;
+    if code != 0 {
+        return Err(format!("mojo build failed with status {code}").into());
+    }
+    fs::rename(&new, &bin)?;
+    fs::write(&stamp, number)?;
     Ok(bin)
 }
 
-/// Runs `chat`, `say`, `prepare`, or single-model `serve` through the compiled Mojo engine.
-pub fn run_llm_action(root: &Path, action: &str, args: &[String]) -> Result<i32, Problem> {
-    let bin = ensure_engine_built(root)?;
-    if args.is_empty() {
-        let mut opts = LimitOpts::from_env();
-        opts.inherit_stdin = true;
-        return limited::run(&[bin.into_os_string()], &opts);
-    }
-    let file = models::find_file(root, &args[0])?;
-    let stem = file.file_stem().and_then(|s| s.to_str()).ok_or("invalid model file name")?;
-    let ready = root.join("data/prepared").join(stem);
-    let model_json = ready.join("model.json");
+/// `prepare MODEL [--fp8-kv on|off]`. Without the setting it stays as it was.
+pub fn prepare(root: &Path, args: &[String]) -> Result<i32, Problem> {
+    let (name, fp8_kv) = match args {
+        [name] => (name, None),
+        [name, setting] if setting == "--fp8-kv" => (name, Some(true)),
+        [name, setting, value] if setting == "--fp8-kv" && ["on", "off"].contains(&value.as_str()) => (name, Some(value == "on")),
+        _ => return Err("usage: pixi run prepare MODEL [--fp8-kv on|off]".into()),
+    };
+    make_ready(root, &models::find_file(root, name)?, fp8_kv)
+}
 
-    if action == "prepare" || !model_json.exists() {
-        let fp8_kv = args.get(1).is_some_and(|a| a == "--fp8-kv") || limited::env_flag("KV_FP8");
-        let note = if fp8_kv { " (FP8 KV)" } else { "" };
-        eprintln!("preparing {}, once{note}", file.file_name().unwrap_or_default().to_string_lossy());
-        let mut opts = LimitOpts::from_env();
-        opts.mem_gb = opts.mem_gb.or(Some(14));
-        opts.inherit_stdin = false;
-        if fp8_kv {
-            opts.extra_env.push(("KV_FP8".into(), "1".into()));
+fn make_ready(root: &Path, model: &Model, fp8_kv: Option<bool>) -> Result<i32, Problem> {
+    let fp8_kv = fp8_kv.unwrap_or_else(|| prepared::any(root, &model.name).is_some_and(|r| r.fp8_kv));
+    eprintln!("preparing {}, once{}", model.name, if fp8_kv { " (conversations in 8 bits)" } else { "" });
+    let mut command = words([&"python", &"-u", &"-m", &"models", &model.file, &prepared::folder(root, &model.name)]);
+    if fp8_kv {
+        command.push("--fp8-kv".into());
+    }
+    let from_env = Limits::from_env();
+    limited::run(&command, &Limits { memory: from_env.memory.or(Some(14)), stdin: false, ..from_env })
+}
+
+/// Runs the engine with a model until it ends. `action`: chat, say, or serve, which answers through its input and output.
+pub fn run(root: &Path, action: &str, args: &[String]) -> Result<i32, Problem> {
+    let [name, rest @ ..] = args else {
+        return Err(format!("usage: pixi run {action} MODEL ...").into());
+    };
+    let bin = engine(root)?;
+    let model = models::find_file(root, name)?;
+    match prepared::ready(root, &model.name) {
+        Some(ready) if ready.is_old(root) => {
+            eprintln!("(the model's definition has changed since it was prepared: pixi run prepare {name})");
         }
-        let prep_args = vec![
-            OsString::from("python"),
-            OsString::from("-u"),
-            OsString::from("-m"),
-            OsString::from("models"),
-            file.clone().into_os_string(),
-            ready.clone().into_os_string(),
-        ];
-        let code = limited::run(&prep_args, &opts)?;
-        if code != 0 || action == "prepare" {
-            return Ok(code);
-        }
-    } else if let Ok(json_mtime) = fs::metadata(&model_json).and_then(|m| m.modified())
-        && (has_newer(&root.join("models"), json_mtime, None) || has_newer(&root.join("kernels"), json_mtime, None))
-    {
-        eprintln!("(the model's definition has changed since it was prepared: pixi run prepare {})", args[0]);
-    }
-
-    let ram_gb = model_ram_gb(&model_json, &file);
-    let mut opts = LimitOpts::from_env();
-    opts.mem_gb = opts.mem_gb.or(Some(ram_gb + 7));
-    opts.net = opts.net || action == "serve";
-    opts.inherit_stdin = true;
-
-    let mut run_args = vec![
-        bin.into_os_string(),
-        OsString::from(action),
-        file.into_os_string(),
-        OsString::from("--prepared"),
-        root.join("data/prepared").into_os_string(),
-    ];
-    for extra in &args[1..] {
-        run_args.push(OsString::from(extra));
-    }
-    limited::run(&run_args, &opts)
-}
-
-/// Reads the prepared model's RAM estimate in GB, falling back to the GGUF file size.
-fn model_ram_gb(model_json: &Path, file: &Path) -> u64 {
-    if let Ok(text) = fs::read_to_string(model_json)
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
-        && let Some(ram) = val.get("ram").and_then(|v| v.as_u64())
-    {
-        return ram;
-    }
-    fs::metadata(file).map(|m| m.len() / 1_000_000_000).unwrap_or(8)
-}
-
-/// Checks whether a single file has a modification time strictly newer than `since`.
-fn is_newer(path: &Path, since: SystemTime) -> bool {
-    fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t > since)
-}
-
-/// Recursively checks whether any file under `dir` (optionally matching `ext`) is newer than `since`.
-fn has_newer(dir: &Path, since: SystemTime, ext: Option<&str>) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else { return false };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else { continue };
-        if meta.is_dir() {
-            if has_newer(&path, since, ext) {
-                return true;
-            }
-        } else if meta.is_file() {
-            if let Some(want) = ext
-                && path.extension().and_then(|e| e.to_str()) != Some(want)
-            {
-                continue;
-            }
-            if meta.modified().is_ok_and(|t| t > since) {
-                return true;
+        Some(_) => {}
+        None => {
+            let code = make_ready(root, &model, None)?;
+            if code != 0 {
+                return Ok(code);
             }
         }
     }
-    false
+    let ram = prepared::ready(root, &model.name).ok_or("the model is not ready, although it was prepared")?.ram;
+    let mut command = words([&bin, &action, &model.file, &"--data", &root.join("data")]);
+    command.extend(rest.iter().map(OsString::from));
+    let from_env = Limits::from_env();
+    limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram + 7)), ..from_env })
 }

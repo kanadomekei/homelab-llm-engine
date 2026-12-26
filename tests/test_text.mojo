@@ -5,9 +5,10 @@ The cases come from Hugging Face's tokenizers, from jinja2, and from the readers
 
 from std.sys import argv, exit
 
-from core.json import *
+from base.json import *
+from text.pieces import *
 from text.readers import *
-from core.system import read_text, seconds
+from base.system import read_text, seconds
 from text.tokenizer import Tokenizer
 
 comptime KINDS = ["thinking", "answer", "call", "arguments"]
@@ -75,7 +76,7 @@ def main() raises:
         if tok.composer:  # NFC has changed some texts, but changes nothing a second time
             back.add(tok.encode(tok.decode_all(ids)) == ids, String("text ", i))
         else:
-            back.add(tok.decode_all(ids) == (text.replace("▁", " ") if tok.style == "gemma" else text), String("text ", i))
+            back.add(tok.decode_all(ids) == (text.replace("▁", " ") if not tok.cutter else text), String("text ", i))
     print("    ", Int(Float64(tokens) / took), "tokens a second")
     wrong += texts.end() + back.end()
 
@@ -119,6 +120,25 @@ def main() raises:
         note(r.end(tok))
         answers.add(made == c[3], String(i, ": ", made.json(), "\n  instead of ", c[3].json(), "\n  from ", tok.decode_all(ids)))
     wrong += answers.end()
+
+    var ends = Tally("where a call's arguments end")
+    var parts: List[List[String]] = [["{}?", "", "{}"], ['{"a": "}{', '\\"]"}\n{}', '{"a": "}{\\"]"}'], ['{"a": [1, {"b": 2}]', "} x", '{"a": [1, {"b": 2}]}'], ["[1]", "{} x", "[1]{} x"]]
+    for p in parts:
+        var object = Object()
+        var text = object.part(p[0]) + object.part(p[1])
+        ends.add(text == p[2], text)
+    wrong += ends.end()
+
+    if tok.family.headers:  # gpt-oss may take the form it was asked for to be a tool
+        var r = AnswerReader(tok, [], Value())
+        r.can_call = False
+        var said = String()
+        for id in tok.encode("<|channel|>commentary to=functions.city <|constrain|>json<|message|>{}"):
+            for p in r.add(tok, id):
+                said += String(p.kind, p.text, " ")
+        var one = Tally("a call without tools is the answer")
+        one.add(said == String(ANSWER, "{} "), said)
+        wrong += one.end()
 
     var begins = Tally("calls on demand")
     some = cases["begin"]

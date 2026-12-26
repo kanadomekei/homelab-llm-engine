@@ -10,12 +10,11 @@ import sys
 import urllib.request
 
 port, key, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
-listening = subprocess.run(["ss", "-ltnpH", f"sport = :{port}"], capture_output=True, text=True).stdout
-pid = listening.split("pid=")[1].split(",")[0]
+pid = subprocess.run(["pgrep", "-x", "llm"], capture_output=True, text=True, check=True).stdout.split()[0]
 
 
 def ask(words, tokens, **more):
-    body = {"model": "x", "max_tokens": tokens, "messages": [{"role": "user", "content": words}], **more}
+    body = {"max_tokens": tokens, "messages": [{"role": "user", "content": words}], **more}
     head = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
     with urllib.request.urlopen(
         urllib.request.Request(

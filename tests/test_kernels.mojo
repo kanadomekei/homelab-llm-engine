@@ -5,8 +5,8 @@ A new form in kernels/products/weights.mojo needs its line in `plain`, written f
 
 from kernels.attention.tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
 from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
-from kernels.mixer import MIXER_THREADS, _up_mix_kernel
-from kernels.pointers import as_imm_from, as_mut
+from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
+from kernels.pointers import as_imm, as_mut
 from kernels.products.many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from kernels.products.numbers import SILU, _rounded, _swiglu
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
@@ -292,10 +292,10 @@ def check_mixer(ctx: DeviceContext) raises -> Bool:
         var warps = MIXER_THREADS // 32
         ctx.enqueue_function[_up_mix_kernel[ROWS]](
             as_mut(gy.unsafe_ptr()),
-            as_imm_from(gn.unsafe_ptr()),
-            as_imm_from(gd.unsafe_ptr()),
-            as_imm_from(gw.unsafe_ptr()),
-            as_imm_from(gs.unsafe_ptr()),
+            as_imm(gn.unsafe_ptr()),
+            as_imm(gd.unsafe_ptr()),
+            as_imm(gw.unsafe_ptr()),
+            as_imm(gs.unsafe_ptr()),
             Int32(tokens),
             Int32(DIM),
             Int32(RANK),
@@ -353,15 +353,15 @@ def run_attention_path[KV: DType](
     var g_pieces = ctx.enqueue_create_buffer[F](MOST_BLOCKS // kv_heads * heads * (HEAD + 2))
     var start0: List[Int64] = [Int64(0)]
     var g_start0 = on_gpu(ctx, start0)
-    var unused_f = as_imm_from(g_q_p.unsafe_ptr()).unsafe_bitcast[Float32]()
-    var unused_u = as_imm_from(g_q_p.unsafe_ptr()).unsafe_bitcast[UInt16]()
+    var unused_f = as_imm(g_q_p.unsafe_ptr()).unsafe_bitcast[Float32]()
+    var unused_u = as_imm(g_q_p.unsafe_ptr()).unsafe_bitcast[UInt16]()
     ctx.enqueue_function[_turn_kernel[HEAD, False, True, True, KV]](
         as_mut(g_q_p.unsafe_ptr()),
         as_mut(g_kv.unsafe_ptr()),
-        as_imm_from(g_qkv_p.unsafe_ptr()),
-        as_imm_from(g_extra.unsafe_ptr()),
-        as_imm_from(g_speed.unsafe_ptr()),
-        as_imm_from(g_start0.unsafe_ptr()),
+        as_imm(g_qkv_p.unsafe_ptr()),
+        as_imm(g_extra.unsafe_ptr()),
+        as_imm(g_speed.unsafe_ptr()),
+        as_imm(g_start0.unsafe_ptr()),
         Int32(prefill),
         Int32(cols),
         Int32(heads),
@@ -374,13 +374,13 @@ def run_attention_path[KV: DType](
     ctx.enqueue_function[_kernel[HEAD, SHARE, True, False, False, True, KV]](
         as_mut(g_y_p.unsafe_ptr()),
         as_mut(g_pieces.unsafe_ptr()),
-        as_imm_from(g_q_p.unsafe_ptr()),
-        as_imm_from(g_kv.unsafe_ptr()),
+        as_imm(g_q_p.unsafe_ptr()),
+        as_imm(g_kv.unsafe_ptr()),
         Int32(prefill),
         Int32(heads),
         Int32(kv_heads),
         Int32(held),
-        as_imm_from(g_start0.unsafe_ptr()),
+        as_imm(g_start0.unsafe_ptr()),
         Int32(0),
         unused_f,
         unused_u,
@@ -395,10 +395,10 @@ def run_attention_path[KV: DType](
     ctx.enqueue_function[_turn_kernel[HEAD, False, True, True, KV]](
         as_mut(g_q_d.unsafe_ptr()),
         as_mut(g_kv.unsafe_ptr()),
-        as_imm_from(g_qkv_d.unsafe_ptr()),
-        as_imm_from(g_extra.unsafe_ptr()),
-        as_imm_from(g_speed.unsafe_ptr()),
-        as_imm_from(g_start1.unsafe_ptr()),
+        as_imm(g_qkv_d.unsafe_ptr()),
+        as_imm(g_extra.unsafe_ptr()),
+        as_imm(g_speed.unsafe_ptr()),
+        as_imm(g_start1.unsafe_ptr()),
         Int32(1),
         Int32(cols),
         Int32(heads),
@@ -411,13 +411,13 @@ def run_attention_path[KV: DType](
     ctx.enqueue_function[_kernel[HEAD, SHARE, True, False, False, False, KV]](
         as_mut(g_y_d.unsafe_ptr()),
         as_mut(g_pieces.unsafe_ptr()),
-        as_imm_from(g_q_d.unsafe_ptr()),
-        as_imm_from(g_kv.unsafe_ptr()),
+        as_imm(g_q_d.unsafe_ptr()),
+        as_imm(g_kv.unsafe_ptr()),
         Int32(1),
         Int32(heads),
         Int32(kv_heads),
         Int32(held),
-        as_imm_from(g_start1.unsafe_ptr()),
+        as_imm(g_start1.unsafe_ptr()),
         Int32(0),
         unused_f,
         unused_u,
@@ -427,11 +427,11 @@ def run_attention_path[KV: DType](
     )
     ctx.enqueue_function[_join_kernel[HEAD, False]](
         as_mut(g_y_d.unsafe_ptr()),
-        as_imm_from(g_pieces.unsafe_ptr()),
+        as_imm(g_pieces.unsafe_ptr()),
         Int32(heads),
         Int32(kv_heads),
         Int32(held),
-        as_imm_from(g_start1.unsafe_ptr()),
+        as_imm(g_start1.unsafe_ptr()),
         Int32(0),
         unused_f,
         grid_dim=(heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS,

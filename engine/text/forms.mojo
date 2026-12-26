@@ -6,12 +6,14 @@ A form is a grammar over bytes, made of the small pieces below. While the model 
 
 from std.collections import Dict
 
-from core.json import *
-from core.picking import Picker, likeliest
+from base.json import *
+from text.pieces import ARGUMENTS
+from text.picking import Picker, likeliest
 from text.readers import AnswerReader
 from text.tokenizer import Tokenizer
 
 # The pieces' kinds
+comptime LONGEST_HEADER = 32  # tokens of a header that still make sense
 comptime ONE = 0  # one byte out of a set
 comptime ALL = 1  # all parts, one after the other
 comptime ANY = 2  # one of the parts
@@ -455,10 +457,14 @@ struct Form(Movable):
     def pick(mut self, logits: Span[Float32, MutUntrackedOrigin], tok: Tokenizer, reader: AnswerReader, marks: Tuple[Int, Int], mut picker: Picker) raises -> Int:
         """Picks a token like `picker`, but in the answer only one that fits. `reader` says what is being written. `marks`: those of a
         thought and of a call that may come instead of the answer's beginning, or -1."""
+        if reader.family.headers and reader.inside and len(reader.inside.value()) >= LONGEST_HEADER:
+            return reader.close  # it has lost its way in there
         if self.called or not reader.answering():
             if not self.called and not self.begun:  # no end without an answer
-                for end in tok.answer_ends:
-                    logits[end] = Float32.min
+                var after_call = reader.kind == ARGUMENTS or not reader.family.headers
+                for end in tok.ends:
+                    if not after_call or end in tok.answer_ends:
+                        logits[end] = Float32.min
             return picker.pick(logits)
         for n in [16, 1024, len(logits)]:  # nearly always one of the first few fits
             var fitting = List[Int]()

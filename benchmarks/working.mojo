@@ -5,9 +5,10 @@ Usage: pixi run test MODEL working    (the model must be prepared; the number in
 
 from std.sys import argv
 
-from core.engine import Engine
-from core.model import Model
-from core.system import *
+from runtime.budget import CONTEXT, MANAGER, SPARE, free_vram
+from runtime.engine import Engine, Settings
+from runtime.model import Model
+from base.system import *
 
 comptime SLOTS = 4
 
@@ -24,7 +25,7 @@ def main() raises:
     set_variable(MANAGER + "SIZE", String(free - SPARE - CONTEXT))
     set_variable(MANAGER + "VMM_PAGE_MB", "2")  # then only what is needed is taken
     var written = about.working
-    var e = Engine(about^, length, keep=0, slots=SLOTS)
+    var e = Engine(about^, Settings(length, keep=0, slots=SLOTS))
     # No single token: to record that step, MAX takes all the room it may have
     for start in range(0, length, chunk):  # tokens that differ, so that all experts are in use
         var ids = List[Int]()

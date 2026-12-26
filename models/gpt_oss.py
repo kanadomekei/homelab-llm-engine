@@ -142,8 +142,7 @@ def run(model, rows, conversation, offsets, return_n_logits):
 
 class GptOss(Borrowed):
     Config = Config
-    working = 140_000
-    speculative = True
+    working = 168_000
     pack = staticmethod(pack_mx)
 
     def build(self):
@@ -155,7 +154,7 @@ class GptOss(Borrowed):
                 layer.self_attn.__class__ = OwnAttention
                 layer.self_attn.replace(l, c)
                 layer.mlp = CachedExperts(layer.mlp, l, c, places, F32, CLAMPED, form=MXFP4)
-            return Whole(m, places, run, speculative=True)
+            return Whole(m, places, run, c)
 
     def weights(self):
         f = self.file
@@ -175,7 +174,3 @@ class GptOss(Borrowed):
             out[name + "self_attn.qkv_bias"] = stacked(*(f"{blk}attn_{m}.bias" for m in "qkv"))
             out[name + "mlp.gate_up_bias"] = stacked(*(f"{blk}ffn_{m}_exps.bias" for m in ("gate", "up")))
         return out
-
-    def expert_files(self, l):
-        name = "blk.{}.ffn_{}_exps.weight".format
-        return [name(l, "gate"), name(l, "up")], [name(l, "down")]

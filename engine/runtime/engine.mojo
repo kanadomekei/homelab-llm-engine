@@ -3,42 +3,39 @@
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.memory import ArcPointer
 
-from core.conversations import Conversations, Here, There
-from kernels.experts.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
-from core.loader import PAIRS_READERS, look_up_pairs, read_experts
-from core.max_c import *
-from core.model import Memory, Model, NUMBER, Tensor
-from core.system import *
-from core.weights import unpack
+from base.system import *
+from kernels.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
+from memory.conversations import Conversations
+from memory.disk import Disk
+from memory.layers import Here, Layers, There
+from runtime.budget import fit, spare_ram
+from runtime.loader import PAIRS_READERS, look_up_pairs, read_experts
+from runtime.max_c import *
+from runtime.model import Memory, Model, NUMBER, Tensor
+from runtime.weights import unpack
 
-comptime DRAFT_MAX = 8  # most tokens verified in one speculative step
+comptime RECORDED = [1, 2, 4, 8]  # so many tokens are read by replaying a recorded step
+comptime LARGEST = 8  # of them
+comptime TRIED = 4  # tokens that `try_out` reads: one that is certain, and a draft (front/drafts.mojo)
 
 
-struct EngineConfig(Copyable, Movable):
-    """Runtime settings for `Engine`."""
+struct Settings(Copyable, Movable):
+    """What can be chosen when an engine starts."""
 
     var length: Int  # tokens a conversation can have
-    var vram: Int  # max bytes of VRAM to use; 0 = auto
-    var keep: Int  # bytes of RAM for other conversations; -1 = auto, 0 = disabled
-    var slots: Int  # expert slots per layer in VRAM; 0 = auto
-    var disk_cache: Bool  # persist long KV prefixes to SSD
-    var speculative: Bool  # enable N-gram speculative decoding when supported
+    var vram: Int  # the most bytes to use; 0 for what is free
+    var keep: Int  # bytes of RAM for other conversations; -1 for what the PC can spare, 0 for none, on the SSD neither
+    var slots: Int  # experts of each layer in VRAM; 0 for as many as fit
+    var saved: String  # the folder where conversations stay when the engine ends; "" for nowhere
+    var drafts: Bool  # whether several tokens are tried at once (front/drafts.mojo)
 
-    def __init__(
-        out self,
-        length: Int = 32768,
-        vram: Int = 0,
-        keep: Int = -1,
-        slots: Int = 0,
-        disk_cache: Bool = True,
-        speculative: Bool = True,
-    ):
+    def __init__(out self, length: Int = 32768, *, vram: Int = 0, keep: Int = -1, slots: Int = 0, var saved: String = "", drafts: Bool = True):
         self.length = length
         self.vram = vram
         self.keep = keep
         self.slots = slots
-        self.disk_cache = disk_cache
-        self.speculative = speculative
+        self.saved = saved^
+        self.drafts = drafts
 
 
 struct Lent(Copyable, Movable):
@@ -65,19 +62,6 @@ struct Counters(Copyable, Movable):
     def __init__(out self):
         self.needed = 0
         self.copied = 0
-
-
-def capture_slot(n: Int) -> Int:
-    """Slot index for CUDA Graph capture/replay (1, 2, 4, 8 tokens), or -1."""
-    if n == 1:
-        return 0
-    if n == 2:
-        return 1
-    if n == 4:
-        return 2
-    if n == 8:
-        return 3
-    return -1
 
 
 struct Recorded(Movable):
@@ -107,8 +91,7 @@ struct Recorded(Movable):
         self.inputs.lend(e.max, Int(self.row.unsafe_ptr()), [n, e.about.row_width()], F32)
         self.inputs.lend(e.max, Int(self.ends.unsafe_ptr()), [2], U32)
         self.inputs.lend(e.max, Int(self.start.unsafe_ptr()), [1], I64)
-        if e.about.speculative:
-            self.inputs.lend(e.max, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
+        self.inputs.lend(e.max, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
         for x in e.staying:
             self.inputs.lend(e.max, x.address, x.shape.copy(), x.dtype, x.on_host)
         self.given = self.inputs.tensors(e.max)
@@ -146,47 +129,35 @@ struct Engine(Movable):
     var rows: HostBuffer[DType.float32]  # on their way to VRAM
     var start: HostBuffer[DType.int64]
     var return_n: List[Int64]
-    var logits: HostBuffer[DType.float32]  # of the last token read, once `finish` has been called
-    var token: HostBuffer[DType.int64]  # the likeliest next token(s), up to DRAFT_MAX
-    var out_n: Int
-    var speculative: Bool  # whether N-gram speculative decoding is active
+    var logits: HostBuffer[DType.float32]  # of the last token read, or of all that were tried out
+    var token: HostBuffer[DType.int64]  # the likeliest next token(s), as many as were read by replaying
+    var made: Int  # tokens of `token`
+    var rows_here: Int  # of `logits`
+    var drafts: Bool  # whether several tokens are tried at once
 
-    def __init__(out self, var about: Model, cfg: EngineConfig) raises:
-        self = Engine(about^, cfg.length, cfg.vram, cfg.keep, cfg.slots, cfg.disk_cache, cfg.speculative)
-
-    def __init__(
-        out self,
-        var about: Model,
-        length: Int,
-        vram: Int = 0,
-        keep: Int = -1,
-        slots: Int = 0,
-        disk_cache: Bool = True,
-        speculative: Bool = True,
-    ) raises:
-        """`vram`: the most bytes to use, 0 for what is free. `keep`: bytes of RAM for other conversations, -1 for what the PC can spare.
-        `slots`: experts of each layer in VRAM, 0 for as many as fit."""
-        about.set_length(length)
-        self.length = length
+    def __init__(out self, var about: Model, how: Settings) raises:
+        about.set_length(how.length)
+        self.length = how.length
+        self.drafts = how.drafts
         var fixed = about.memory_bytes() + about.chunk * about.working + about.weight_bytes
-        if speculative and about.speculative:
-            for m in about.memories:
-                if m.fixed():
-                    fixed += m.size()
-        self.slots = slots
-        if not slots:
+        for m in about.memories:
+            if self.drafts and m.fixed():  # Layers.mark copies these
+                fixed += m.size()
+        self.slots = how.slots
+        if not self.slots:
             var each = len(about.expert_files) * (about.expert_bytes(0) + about.expert_bytes(1))
-            self.slots = fit(fixed, each, about.experts, vram)
+            self.slots = fit(fixed, each, about.experts, how.vram)
         var t = seconds()
         self.max = Max()
         self.gpu = DeviceContext()
         # MAX sizes its pinned pool from the first request: after a large one it grows far past what is asked for
         self.start = self.gpu.enqueue_create_host_buffer[DType.int64](MIB // 8)
         self.return_n = [Int64(1)]
-        self.token = self.gpu.enqueue_create_host_buffer[DType.int64](DRAFT_MAX)
-        self.out_n = 1
+        self.token = self.gpu.enqueue_create_host_buffer[DType.int64](LARGEST)
+        self.made = 1
+        self.rows_here = 1
         self.rows = self.gpu.enqueue_create_host_buffer[DType.float32](about.chunk * about.row_width())
-        self.logits = self.gpu.enqueue_create_host_buffer[DType.float32](about.vocab)
+        self.logits = self.gpu.enqueue_create_host_buffer[DType.float32](TRIED * about.vocab)
         self.weights = Mapped(about.folder + "/weights.bin")
         var addresses = List[Int]()
         for place in about.weight_places:
@@ -234,11 +205,9 @@ struct Engine(Movable):
             self.pairs_file = None
             self.pairs_room = Room(0)
         print(t"experts loaded in {tenths(seconds() - t)} s")
-        var room = keep if keep >= 0 else spare_ram()
-        var disk_dir = about.folder + "/kv" if disk_cache and keep != 0 else ""
-        self.past = Conversations(self.gpu, memory^, about.memories.copy(), about.near, about.window, room, disk_dir^)
-        self.recorded = [None, None, None, None]
-        self.speculative = speculative and about.speculative
+        var layers = Layers(self.gpu, memory^, about.memories.copy(), about.near, about.window)
+        self.past = Conversations(layers^, how.keep if how.keep >= 0 else spare_ram(), Disk(how.saved if how.keep else "", about.identity))
+        self.recorded = List[Optional[ArcPointer[Recorded]]](length=len(materialize[RECORDED]()), fill=None)
         self.about = about^
 
     # One step
@@ -254,8 +223,9 @@ struct Engine(Movable):
             return
         look_up_pairs(self.about.pairs.value(), self.pairs_file.value(), self.pairs_room.address, ids, self.past.held, start, base, width, self.about.dim)
 
-    def step(mut self, ids: Span[Int, _], start: Int, logits: Bool = True) raises:
-        """Reads these tokens, the first of which is at position `start`. Then `token` and `logits` say what comes next.
+    def step(mut self, ids: Span[Int, _], start: Int, logits: Bool = True, each: Bool = False) raises:
+        """Reads these tokens, the first of which is at position `start`. Then `token` and `logits` say what comes next,
+        with `each` after every one of them.
 
         MAX hands the GPU over a thousand pieces of work a token. For single tokens that is recorded once and then replayed in one go.
         A replay repeats whatever the CPU decided, so all that changes (the token, the position, the cache's state) must be in VRAM.
@@ -269,9 +239,12 @@ struct Engine(Movable):
         self.past.overwrite(start, start + len(ids))
         self.look_up(ids, start)
         self.start[0] = Int64(start)
-        var slot = capture_slot(len(ids))
-        if slot >= 0:
-            self.replay(slot, len(ids), logits)
+        var recorded = -1
+        for i in range(len(materialize[RECORDED]())):
+            if materialize[RECORDED]()[i] == len(ids):
+                recorded = i
+        if recorded >= 0:
+            self.replay(recorded, len(ids), logits, each)
         else:
             self.many(len(ids), logits)
         if follows:
@@ -285,9 +258,8 @@ struct Engine(Movable):
         inputs.lend(m, Int(self.rows.unsafe_ptr()), [n, self.about.row_width()], F32)
         inputs.lend(m, Int(ends.unsafe_ptr()), [2], U32)
         inputs.lend(m, Int(self.start.unsafe_ptr()), [1], I64)
-        if self.about.speculative:
-            self.return_n[0] = Int64(1)
-            inputs.lend(m, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
+        self.return_n[0] = Int64(1)
+        inputs.lend(m, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
         for x in self.staying:
             inputs.lend(m, x.address, x.shape.copy(), x.dtype, x.on_host)
         var out = m.lib.call["M_executeModelSync", Int](m.ctx, self.graph, inputs.map, m.status)
@@ -301,7 +273,7 @@ struct Engine(Movable):
         m.lib.call["M_freeAsyncTensorMap"](out)
         inputs.free(m)
 
-    def replay(mut self, slot: Int, n: Int, logits: Bool) raises:
+    def replay(mut self, slot: Int, n: Int, logits: Bool, each: Bool) raises:
         if not self.recorded[slot]:
             self.recorded[slot] = ArcPointer(Recorded(self, n))
         var r = self.recorded[slot].value()
@@ -313,25 +285,59 @@ struct Engine(Movable):
         m.lib.call["M_replayModelSync"](m.ctx, self.graph, Int(key.unsafe_ptr()), 1, Int(r[].given.unsafe_ptr()), len(r[].given), m.status)
         _ = key^
         m.check("writing")
-        self.fetch(r[].logits, r[].token, logits, n if self.about.speculative else 1)
+        self.fetch(r[].logits, r[].token, logits, n, each)
 
-    def fetch(mut self, logits: Int, token: Int, both: Bool, out_n: Int = 1) raises:
-        """Waits for the GPU, and brings back what a step has made."""
+    def fetch(mut self, logits: Int, token: Int, wanted: Bool, made: Int = 1, each: Bool = False) raises:
+        """Waits for the GPU, and brings back what a step has made: `made` rows of logits and as many tokens. `each`: all of the rows."""
         self.max.wait()
-        self.out_n = out_n
-        var last_logits = logits + (out_n - 1) * self.about.vocab * NUMBER
-        var a = DeviceBuffer[DType.float32](self.gpu, Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=last_logits), self.about.vocab, owning=False)
-        var b = DeviceBuffer[DType.int64](self.gpu, Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=token), out_n, owning=False)
-        if both:
-            self.logits.enqueue_copy_from(a)
-        self.token.create_sub_buffer[DType.int64](0, out_n).enqueue_copy_from(b)
+        self.made = made
+        self.rows_here = made if each else 1
+        var first = made - self.rows_here
+        var n = self.rows_here * self.about.vocab
+        var a = DeviceBuffer[DType.float32](self.gpu, Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=logits + first * self.about.vocab * NUMBER), n, owning=False)
+        var b = DeviceBuffer[DType.int64](self.gpu, Pointer[Int64, MutUntrackedOrigin](unsafe_from_address=token), made, owning=False)
+        if wanted:
+            self.logits.create_sub_buffer[DType.float32](0, n).enqueue_copy_from(a)
+        self.token.create_sub_buffer[DType.int64](0, made).enqueue_copy_from(b)
         self.gpu.synchronize()
 
-    def likeliest(self) -> Int:
-        return Int(self.token[self.out_n - 1])
-
     def predicted(self, i: Int) -> Int:
+        """The likeliest token after the i-th that was tried."""
         return Int(self.token[i])
+
+    def likeliest(self) -> Int:
+        """The likeliest token after all that was read."""
+        return self.predicted(self.made - 1)
+
+    def logits_after(self, i: Int) -> Span[Float32, MutUntrackedOrigin]:
+        """How likely every token is after the i-th that was tried."""
+        var row = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(self.logits.unsafe_ptr()) + i * self.about.vocab * NUMBER)
+        return Span[Float32, MutUntrackedOrigin](unsafe_ptr=row, length=self.about.vocab)
+
+    def last_logits(self) -> Span[Float32, MutUntrackedOrigin]:
+        return self.logits_after(self.rows_here - 1)
+
+    # Trying tokens that may turn out wrong
+
+    def try_out(mut self, ids: Span[Int, _], start: Int, logits: Bool) raises:
+        """Reads `TRIED` tokens of which only the first is certain. `predicted` and `logits_after` say what comes after each."""
+        self.past.mark()
+        self.step(ids, start, logits, each=True)
+
+    def take_back(mut self, ids: Span[Int, _], start: Int, right: Int, go_on: Bool) raises:
+        """After `try_out`: of these tokens only the first `right` were right. `go_on`: more will be read after them."""
+        var again = self.past.take_back(right)
+        if not go_on:
+            return
+        var at = 0
+        while at < again:  # in sizes that are recorded
+            var n = 2 if again - at >= 2 else 1
+            self.step(ids[at : at + n], start + at, False)
+            at += n
+
+    def draft_cost(self) -> Float64:
+        """How many single tokens could be read in the time that `try_out` takes, with what `take_back` does then."""
+        return 2.0 if self.past.layers.fixed else 1.5
 
     # Many
 
@@ -344,6 +350,8 @@ struct Engine(Movable):
         var nothing = List[Int](length=min(self.about.chunk, self.length), fill=0)
         self.step(nothing, 0)
         self.step(Span(nothing)[:1], 0)
+        if self.drafts:
+            self.step(Span(nothing)[:TRIED], 0)
         self.forget()
 
     def counters(self) raises -> Counters:
@@ -389,8 +397,6 @@ struct Reading(Movable):
         self.pieces += 1
         if end == n:
             e.past.wish(stop)
-            if n - self.reused >= 512:
-                e.past.save_disk()
         if end == e.past.shared:
             e.past.wish(end)
         return end == n

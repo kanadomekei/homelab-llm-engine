@@ -4,8 +4,8 @@ from std.math import exp
 from std.random import random_float64, seed
 from std.sys import exit
 
-from core.picking import *
-from core.system import seconds
+from text.picking import *
+from base.system import seconds
 
 comptime TIMES = 6000
 comptime VOCAB = 200_000

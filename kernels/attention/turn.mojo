@@ -11,7 +11,7 @@ from max.gpu.host import DeviceContext
 from std.math import cos, sin, sqrt
 from std.utils import StaticTuple
 
-from ..pointers import as_imm_from, as_mut, imm_ptr
+from ..pointers import as_imm, as_mut, imm_ptr
 
 comptime THREADS = 128
 
@@ -151,9 +151,9 @@ struct AttentionTurn:
         ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED, VALUES, KV]](
             as_mut(q_t.unsafe_ptr()),
             as_mut(kv_t.unsafe_ptr()),
-            as_imm_from(qkv_t.unsafe_ptr()),
-            as_imm_from(extra_t.unsafe_ptr()),
-            as_imm_from(speed_t.unsafe_ptr()),
+            as_imm(qkv_t.unsafe_ptr()),
+            as_imm(extra_t.unsafe_ptr()),
+            as_imm(speed_t.unsafe_ptr()),
             imm_ptr[.int64](start),
             Int32(tokens), Int32(columns), Int32(heads), Int32(kv_heads), Int32(Int(kv_t.dim[1]())), Int32(Int(circle)),
             grid_dim=(tokens * (columns // HEAD) + THREADS // 32 - 1) // (THREADS // 32), block_dim=THREADS)

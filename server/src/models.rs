@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::Problem;
+use crate::prepared;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
@@ -42,38 +43,38 @@ pub fn all_gguf(root: &Path) -> Result<Vec<Model>, Problem> {
     Ok(out)
 }
 
-/// Returns whether a model has already been prepared in `data/prepared/`.
-pub fn is_prepared(root: &Path, name: &str) -> bool {
-    root.join("data/prepared").join(name).join("model.json").exists()
-}
-
 /// All models that can start at once, sorted by name.
 pub fn ready(root: &Path) -> Result<Vec<Model>, Problem> {
-    Ok(all_gguf(root)?.into_iter().filter(|m| is_prepared(root, &m.name)).collect())
+    Ok(all_gguf(root)?.into_iter().filter(|m| prepared::ready(root, &m.name).is_some()).collect())
 }
 
-/// Resolves a direct GGUF path or a unique partial name, preferring prepared models.
-pub fn find_file(root: &Path, query: &str) -> Result<PathBuf, Problem> {
+/// The model with this name, or the only one whose name has this in it.
+pub fn find<'a>(models: &'a [Model], name: &str) -> Option<&'a Model> {
+    if let Some(m) = models.iter().find(|m| m.name == name) {
+        return Some(m);
+    }
+    let name = name.to_lowercase();
+    let mut like = models.iter().filter(|m| !name.is_empty() && m.name.to_lowercase().contains(&name));
+    like.next().filter(|_| like.next().is_none())
+}
+
+/// A GGUF file by its path, or by its name as `find` does: first among the prepared models, then among all.
+pub fn find_file(root: &Path, query: &str) -> Result<Model, Problem> {
     let direct = Path::new(query);
     if direct.is_file() {
-        return Ok(fs::canonicalize(direct)?);
+        let file = fs::canonicalize(direct)?;
+        let name = file.file_stem().and_then(|s| s.to_str()).ok_or("the file's name cannot be read")?.to_string();
+        return Ok(Model { name, file });
     }
     let all = all_gguf(root)?;
+    let query = query.strip_suffix(".gguf").unwrap_or(query);
+    if let Some(m) = find(&ready(root)?, query).or_else(|| find(&all, query)) {
+        return Ok(m.clone());
+    }
     let needle = query.to_lowercase();
-    let found: Vec<&Model> =
-        all.iter().filter(|m| m.file.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_lowercase().contains(&needle))).collect();
-    let prepared: Vec<&Model> = found.iter().copied().filter(|m| is_prepared(root, &m.name)).collect();
-    if prepared.len() == 1 {
-        return Ok(prepared[0].file.clone());
-    }
-    if found.len() == 1 {
-        return Ok(found[0].file.clone());
-    }
-    let mut msg = format!("{} models have \"{query}\" in their names:", found.len());
-    for m in found {
-        msg.push_str(&format!("\n  {}", m.name));
-    }
-    Err(msg.into())
+    let like: Vec<_> = all.iter().filter(|m| m.name.to_lowercase().contains(&needle)).collect();
+    let names: String = like.iter().map(|m| format!("\n  {}", m.name)).collect();
+    Err(format!("{} models have \"{query}\" in their names:{names}", like.len()).into())
 }
 
 /// Records the model folder if provided, then prints prepared and unprepared GGUF models.
@@ -88,14 +89,10 @@ pub fn list_models(root: &Path, folder: Option<&str>) -> Result<(), Problem> {
         fs::write(root.join("data/model_folder"), format!("{}\n", real.display()))?;
     }
     let all = all_gguf(root)?;
-    for m in &all {
-        if is_prepared(root, &m.name) {
-            println!("ready  {}", m.name);
-        }
-    }
-    for m in &all {
-        if !is_prepared(root, &m.name) {
-            println!("       {}", m.name);
+    let (ready, others): (Vec<_>, Vec<_>) = all.iter().partition(|m| prepared::ready(root, &m.name).is_some());
+    for (word, models) in [("ready", ready), ("", others)] {
+        for m in models {
+            println!("{word:5}  {}", m.name);
         }
     }
     println!(
@@ -106,16 +103,6 @@ pub fn list_models(root: &Path, folder: Option<&str>) -> Result<(), Problem> {
 
 fn files_in(folder: &Path) -> Vec<PathBuf> {
     fs::read_dir(folder).map(|all| all.flatten().map(|f| f.path()).collect()).unwrap_or_default()
-}
-
-/// The model with this name, or the only one whose name has this in it.
-pub fn find<'a>(models: &'a [Model], name: &str) -> Option<&'a Model> {
-    if let Some(m) = models.iter().find(|m| m.name == name) {
-        return Some(m);
-    }
-    let name = name.to_lowercase();
-    let mut like = models.iter().filter(|m| !name.is_empty() && m.name.to_lowercase().contains(&name));
-    like.next().filter(|_| like.next().is_none())
 }
 
 #[cfg(test)]

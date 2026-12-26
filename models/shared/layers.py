@@ -114,7 +114,7 @@ def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None):
 
 # Attention with a memory of fixed size
 
-DELTA_HEADS, DELTA_KEYS, DELTA_HEAD = 32, 16, 128  # the sizes that kernels/delta.mojo is made for
+DELTA_HEADS, DELTA_KEYS, DELTA_HEAD = 32, 16, 128  # the sizes that kernels/attention/delta.mojo is made for
 DELTA_MIXED = (2 * DELTA_KEYS + DELTA_HEADS) * DELTA_HEAD  # a token's queries, keys and values
 DELTA_IN = DELTA_MIXED + DELTA_HEADS * DELTA_HEAD + 2 * DELTA_HEADS
 DELTA_MEMORY = (
@@ -123,7 +123,7 @@ DELTA_MEMORY = (
 
 
 def delta(x, memory, mix, extra, start, sigmoid=False):
-    """Linear attention, from the product with the layer's first matrix to the input of its last one. See kernels/delta.mojo."""
+    """Linear attention, from the product with the layer's first matrix to the input of its last one. See kernels/attention/delta.mojo."""
     n = x.shape[0]
     return ops.inplace_custom(
         "delta.step",

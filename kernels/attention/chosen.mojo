@@ -19,7 +19,7 @@ from std.math import cos, sin, sqrt
 from std.memory import bitcast, unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from ..pointers import as_imm_from, as_mut, imm_ptr, ws_mut
+from ..pointers import as_imm, as_mut, imm_ptr, ws_mut
 
 comptime D = 128  # numbers in a short key or query
 comptime HEADS = 4  # queries of a token
@@ -211,8 +211,8 @@ struct AttentionChoose:
         var memory_p = as_mut(memory_t.unsafe_ptr())
         var start_p = imm_ptr[.int64](start)
         ctx.enqueue_function[_keys_kernel](
-            asked_p, memory_p, as_imm_from(x_t.unsafe_ptr()),
-            as_imm_from(extra_t.unsafe_ptr()), as_imm_from(speed_t.unsafe_ptr()),
+            asked_p, memory_p, as_imm(x_t.unsafe_ptr()),
+            as_imm(extra_t.unsafe_ptr()), as_imm(speed_t.unsafe_ptr()),
             start_p, Int32(tokens), Int32(held),
             grid_dim=(tokens * (HEADS + 1) + THREADS // 32 - 1) // (THREADS // 32), block_dim=THREADS)
         ctx.enqueue_function[_choose_kernel](

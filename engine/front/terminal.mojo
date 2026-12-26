@@ -5,8 +5,8 @@ The terminal hands over every key as it is pressed, so that Ctrl+C is a key like
 
 from std.ffi import external_call
 
-from core.json import add_letter, letter_at, letter_length, text_of
-from core.system import peek
+from base.json import add_letter, letter_at, letter_length, text_of
+from base.system import peek
 
 comptime CTRL_C = 3
 comptime ENTER = 13

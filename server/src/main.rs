@@ -1,21 +1,22 @@
-//! Unified CLI and HTTP proxy server for the inference engine.
+//! The command behind `pixi run`, and the server that programs made for OpenAI's API talk to.
 //!
-//! Subcommands:
-//!   server chat|say|prepare MODEL [settings]
-//!   server serve [--port 8090] [--idle MINUTES] [engine settings]
-//!   server serve MODEL [settings]
+//!   server chat|say MODEL ...            the engine in the terminal
+//!   server serve [MODEL] [settings]      the server, for one model or for all that are prepared
+//!   server prepare MODEL [--fp8-kv on|off]
 //!   server models [FOLDER]
-//!   server model-find NAME
-//!   server limit COMMAND [ARGS...]
+//!   server model-find NAME               the file of a model, for scripts
+//!   server limit COMMAND [ARGS...]       any command with limits: MEM, CPUS, NET, WATCH
+//!   server engine FILE [settings]        an engine for the server itself
 
 mod cli;
 mod engine;
 mod front;
 mod limited;
 mod models;
+mod prepared;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,81 +28,44 @@ use tokio::signal::unix::{SignalKind, signal};
 
 pub type Problem = Box<dyn std::error::Error>;
 
+const USAGE: &str = "usage: server chat|say|serve|prepare|models|model-find|limit ...";
+pub const ENGINE_SETTINGS: [&str; 5] = ["--length", "--vram", "--keep", "--disk", "--spec"]; // engine/main.mojo reads them
+
 struct Settings {
     root: PathBuf,
+    only: Option<models::Model>,
     port: u16,
-    idle: Duration,
+    idle: Option<Duration>, // None: the engine stays
     engine: Vec<String>,
 }
 
-/// Parses proxy server flags after the root directory or `serve` subcommand.
-fn parse_server_settings(root: PathBuf, args: &[String]) -> Result<Settings, Problem> {
-    let (mut port, mut idle, mut engine) = (8090, 10.0, vec![]);
-    let mut i = 0;
-    while i < args.len() {
-        let name = &args[i];
-        let value = args.get(i + 1).ok_or(format!("{name} has no value after it"))?;
-        i += 2;
+/// `[MODEL] [settings]`, after `serve`.
+fn settings(root: &Path, args: &[String]) -> Result<Settings, Problem> {
+    let (name, mut rest) = match args {
+        [name, rest @ ..] if !name.starts_with("--") => (Some(name), rest),
+        _ => (None, args),
+    };
+    let (mut port, mut idle, mut engine) = (8090, name.is_none().then_some(10.0), vec![]);
+    while let [name, more @ ..] = rest {
+        let [value, more @ ..] = more else { return Err(format!("{name} has no value after it").into()) };
         match name.as_str() {
             "--port" => port = value.parse().map_err(|_| "--port needs a number")?,
-            "--idle" => idle = value.parse().map_err(|_| "--idle needs a number of minutes")?,
-            "--length" | "--vram" | "--keep" | "--disk" | "--spec" => engine.extend([name.clone(), value.clone()]),
-            _ => {
-                return Err(format!("{name} is not known: there are --port, --idle, --length, --vram, --keep, --disk and --spec").into());
-            }
+            "--idle" => idle = Some(value.parse().map_err(|_| "--idle needs a number of minutes")?),
+            _ if ENGINE_SETTINGS.contains(&name.as_str()) => engine.extend([name.clone(), value.clone()]),
+            _ => return Err(format!("{name} is not known: there are --port, --idle, {}", ENGINE_SETTINGS.join(", ")).into()),
         }
+        rest = more;
     }
-    let idle = Duration::try_from_secs_f64(idle * 60.0).map_err(|_| "--idle needs a number of minutes")?;
-    Ok(Settings { root, port, idle, engine })
+    let minutes = |m: f64| Duration::try_from_secs_f64(m * 60.0).map_err(|_| "--idle needs a number of minutes");
+    let only = name.map(|name| models::find_file(root, name)).transpose()?;
+    Ok(Settings { root: root.into(), only, port, idle: idle.map(minutes).transpose()?, engine })
 }
 
-/// Entry point dispatching CLI subcommands or starting the OpenAI-compatible proxy server.
 fn main() {
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if raw.is_empty() {
-        eprintln!("usage: server <chat|say|prepare|serve|models|model-find|limit> ...");
-        std::process::exit(1);
-    }
-    let cmd = raw[0].to_string_lossy();
-    let root = cli::find_root();
-
-    let result: Result<i32, Problem> = match cmd.as_ref() {
-        "limit" => limited::run(&raw[1..], &limited::LimitOpts::from_env()),
-        "models" => {
-            let folder = raw.get(1).map(|s| s.to_string_lossy().into_owned());
-            models::list_models(&root, folder.as_deref()).map(|()| 0)
-        }
-        "model-find" => {
-            let Some(name) = raw.get(1) else {
-                eprintln!("usage: server model-find NAME");
-                std::process::exit(1);
-            };
-            models::find_file(&root, &name.to_string_lossy()).map(|p| {
-                println!("{}", p.display());
-                0
-            })
-        }
-        "chat" | "say" | "prepare" => {
-            let args: Vec<String> = raw[1..].iter().map(|s| s.to_string_lossy().into_owned()).collect();
-            cli::run_llm_action(&root, &cmd, &args)
-        }
-        "serve" => {
-            let args: Vec<String> = raw[1..].iter().map(|s| s.to_string_lossy().into_owned()).collect();
-            if args.first().is_none_or(|a| a.starts_with("--")) {
-                run_proxy_server(root, &args).map(|()| 0)
-            } else {
-                cli::run_llm_action(&root, "serve", &args)
-            }
-        }
-        _ => {
-            let args: Vec<String> = raw[1..].iter().map(|s| s.to_string_lossy().into_owned()).collect();
-            run_proxy_server(PathBuf::from(&raw[0]), &args).map(|()| 0)
-        }
-    };
-
-    match result {
-        Ok(code) if code != 0 => std::process::exit(code),
-        Ok(_) => {}
+    match run(&raw) {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
         Err(problem) => {
             eprintln!("{problem}");
             std::process::exit(1);
@@ -109,24 +73,49 @@ fn main() {
     }
 }
 
-/// Starts the single-threaded Tokio runtime and serves the proxy HTTP loop.
-fn run_proxy_server(root: PathBuf, args: &[String]) -> Result<(), Problem> {
-    let settings = parse_server_settings(root, args)?;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    rt.block_on(tokio::task::LocalSet::new().run_until(serve_loop(settings)))
+fn run(raw: &[OsString]) -> Result<i32, Problem> {
+    let [action, rest @ ..] = raw else { return Err(USAGE.into()) };
+    let root = cli::find_root();
+    let args: Vec<String> = rest.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+    match action.to_string_lossy().as_ref() {
+        "chat" => cli::run(&root, "chat", &args),
+        "say" => cli::run(&root, "say", &args),
+        "engine" => cli::run(&root, "serve", &args),
+        "serve" => {
+            let settings = settings(&root, &args)?;
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            rt.block_on(tokio::task::LocalSet::new().run_until(serve(settings)))
+        }
+        "prepare" => cli::prepare(&root, &args),
+        "models" => models::list_models(&root, args.first().map(String::as_str)).map(|()| 0),
+        "model-find" => {
+            println!("{}", models::find_file(&root, args.first().ok_or(USAGE)?)?.file.display());
+            Ok(0)
+        }
+        "limit" => limited::run(rest, &limited::Limits::from_env()),
+        other => Err(format!("there is no \"{other}\"; {USAGE}").into()),
+    }
 }
 
-/// Accepts local HTTP requests and manages the engine lifecycle until interrupted.
-async fn serve_loop(s: Settings) -> Result<(), Problem> {
+/// Answers requests from this PC until it is told to end.
+async fn serve(s: Settings) -> Result<i32, Problem> {
     let key = std::env::var("ENGINE_API_KEY").unwrap_or_default();
     let door = TcpListener::bind(("127.0.0.1", s.port)).await.map_err(|e| format!("port {}: {e}", s.port))?;
-    let ready = models::ready(&s.root)?;
+    let ready = match &s.only {
+        Some(only) => vec![only.clone()],
+        None => models::ready(&s.root)?,
+    };
+    let front = Rc::new(front::Front::new(s.root, key.clone(), s.only.clone(), s.engine));
+    if let Some(idle) = s.idle {
+        tokio::task::spawn_local(front.engine.clone().stop_when_idle(idle));
+    }
     println!("ready at http://127.0.0.1:{}/v1, {} a key. Models:", s.port, if key.is_empty() { "without" } else { "with" });
     for m in &ready {
         println!("  {}", m.name);
     }
-    let front = Rc::new(front::Front::new(s.root, key, s.engine));
-    tokio::task::spawn_local(front.engine.clone().stop_when_idle(s.idle));
+    if let Some(only) = s.only {
+        tokio::task::spawn_local(front.engine.clone().with(only)); // the first question need not wait for it
+    }
 
     let mut end = [SignalKind::interrupt(), SignalKind::terminate(), SignalKind::hangup()].map(|kind| signal(kind).unwrap());
     let [interrupt, terminate, hangup] = &mut end;
@@ -153,5 +142,5 @@ async fn serve_loop(s: Settings) -> Result<(), Problem> {
     }
     println!("stopping");
     front.engine.end().await;
-    Ok(())
+    Ok(0)
 }

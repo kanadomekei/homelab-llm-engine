@@ -1,0 +1,49 @@
+"""What the models of one family have in common, and others do differently: how they cut words, mark thoughts, and write calls."""
+
+from base.json import Value
+from text.letters import Cutter, Letters
+from text.pieces import Piece
+
+
+struct Family(Copyable, Movable):
+    """A new family is a file like the others here, and a line in known.mojo."""
+
+    var thought: Tuple[String, String]  # the marks before and after a thought
+    var call: Tuple[String, String]  # and a call
+    var cut: def(Cutter, Letters, Int) thin -> Int  # where the word that begins at this letter ends
+    var arranged: def(Value) thin raises -> Value  # the messages, as its chat template wants them
+    var begin_call: def(String, Bool) thin -> String  # what a call of this tool begins with; whether a thought is still open
+    var calls: def(String, Value) thin raises -> List[Piece]  # what was between the marks of a call; the tools' {name: {argument: schema}}
+    var thought_begins: String  # words that are not part of the thought
+    var may_think_first: Bool  # it can begin with a thought where the prompt has not begun one
+    var empty_lines: Bool  # those around the marks are not part of a text
+    var headers: Bool  # its answers are messages with headers
+
+    def __init__(
+        out self,
+        *,
+        var thought: Tuple[String, String],
+        var call: Tuple[String, String],
+        cut: def(Cutter, Letters, Int) thin -> Int,
+        arranged: def(Value) thin raises -> Value,
+        begin_call: def(String, Bool) thin -> String,
+        calls: def(String, Value) thin raises -> List[Piece],
+        var thought_begins: String = "",
+        may_think_first: Bool = False,
+        empty_lines: Bool = False,
+        headers: Bool = False,
+    ):
+        self.thought = thought^
+        self.call = call^
+        self.cut = cut
+        self.arranged = arranged
+        self.begin_call = begin_call
+        self.calls = calls
+        self.thought_begins = thought_begins^
+        self.may_think_first = may_think_first
+        self.empty_lines = empty_lines
+        self.headers = headers
+
+
+def as_it_is(messages: Value) raises -> Value:
+    return messages.copy()

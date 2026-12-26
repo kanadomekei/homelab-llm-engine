@@ -3,7 +3,7 @@
 from std.math import exp, log
 from std.random import random_float64, seed
 
-from core.json import Value
+from base.json import Value
 
 comptime WIDE = 16  # numbers looked at together
 comptime Logits = Span[Float32, MutUntrackedOrigin]

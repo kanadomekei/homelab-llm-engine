@@ -35,13 +35,15 @@ def as_imm[T: DType](p: Pointer[Scalar[T], _]) -> ImmPointer[Scalar[T], ImmUntra
 
 
 @always_inline
-def as_imm_from[T: DType](p: Pointer[Scalar[T], _]) -> ImmPointer[Scalar[T], ImmUntrackedOrigin]:
-    """Converts any pointer to an untracked immutable pointer."""
-    return p.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
-
-
-@always_inline
 def ws_mut[T: DType](ws: Some[Workspace], total_bytes: Int, byte_offset: Int = 0) -> MutPointer[Scalar[T], MutUntrackedOrigin]:
     """Views a workspace buffer at `byte_offset` as an untracked mutable pointer of `T`."""
     var base = workspace_to_tile_tensor[.uint8](ws, total_bytes).unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     return base.unsafe_offset(byte_offset).unsafe_bitcast[Scalar[T]]()
+
+
+@always_inline
+def side_by_side(a: Int, b: Int, c: Int) -> Tuple[Int, Int, Int]:
+    """Three pieces of a workspace, by their bytes: where the second and the third begin, and how much all take."""
+    var second = align_256(a)
+    var third = second + align_256(b)
+    return (second, third, third + align_256(c))

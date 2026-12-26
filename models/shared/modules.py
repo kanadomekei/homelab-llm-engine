@@ -82,7 +82,7 @@ def cached_experts(
 
 
 class Rows(Module):
-    """For a word table: the CPU has looked the words up already (`Engine.new_inputs`)."""
+    """For a word table: the CPU has looked the words up already (`Engine.look_up` in engine/runtime/engine.mojo)."""
 
     def forward(self, x):
         return x

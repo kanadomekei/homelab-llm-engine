@@ -11,15 +11,12 @@ import numpy as np
 from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
-from max.nn.sequential import ModuleList
-from max.pipelines.architectures.qwen3_5_modulev3.layers.norm import RMSNorm
-from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMesh
+from max.tensor import Tensor
 
-from models.shared.borrowed import Borrowed, Whole
 from models.shared.gguf import pack, pack_k, stacked, to_8
 from models.shared.layers import BF, F32, Q4_0, Q4_K, SILU, attend, rope_frequencies, turn
 from models.shared.modules import CachedExperts, Linear4, Linear8
+from models.shared.own import Own, Stack, norm
 
 EXPERTS = {"q4_0": Q4_0, "q4_k": Q4_K}  # the forms that a file can have
 MATRICES = {"q4_0": Linear4, "q8_0": Linear8}
@@ -51,7 +48,7 @@ class Config:
         self.near, self.window = (
             self.fixed,
             0,
-        )  # which is like a window of no positions (engine/conversations.mojo)
+        )  # which is like a window of no positions (engine/memory/layers.mojo)
         self.form = EXPERTS[f.kind(f"blk.{self.without}.ffn_gate_exps.weight")]
         self.matrix = MATRICES[f.kind("blk.0.ffn_gate.weight")]
         assert m("expert_gating_func") == 2, "the router should use a sigmoid"
@@ -150,8 +147,7 @@ class Dense(Module):
 class Layer(Module):
     def __init__(self, l, c, places):
         super().__init__()
-        norm = lambda: RMSNorm(c.dim, eps=c.eps, dtype=F32, weight_offset=0.0)
-        self.first_norm, self.second_norm = norm(), norm()
+        self.first_norm, self.second_norm = norm(c), norm(c)
         self.first = (Mixing if c.fixed[l] else Attention)(l, c)
         if l < c.without:
             self.second = Dense(c)
@@ -163,39 +159,21 @@ class Layer(Module):
         return x + self.second(self.second_norm(x))
 
 
-class Model(Module):
-    def __init__(self, c, places):
-        super().__init__()
-        self.layers = ModuleList([Layer(l, c, places) for l in range(c.layers)])
-        self.norm = RMSNorm(c.dim, eps=c.eps, dtype=F32, weight_offset=0.0)
-        self.head = Linear8(c.vocab, c.dim, F32)
-
-    def forward(self, x, conversation):
-        for layer in self.layers:
-            x = layer(x, conversation)
-        return self.head(self.norm(x[-1:]))
-
-
-def run(model, rows, conversation, offsets):
-    return model(rows, conversation)
-
-
-class Lfm25(Borrowed):
+class Lfm25(Own):
     Config = Config
-    working = 430_000
+    working = 435_000
 
     def open(self, path, layers=None):
         super().open(path, layers)
         self.pack = pack_k if self.c.form == Q4_K else pack
 
-    def build(self):
-        mesh, places = DeviceMesh((self.dev,), (1,), ("tp",)), {}
-        with F.lazy(), default_dtype(F32), default_device(mesh):
-            return Whole(Model(self.c, places), places, run, self.c.without)
+    def stack(self, places, mesh):
+        c = self.c
+        return Stack(c, [Layer(l, c, places) for l in range(c.layers)], norm(c), mesh)
 
     def weights(self):
         f, c = self.file, self.c
-        out = {"model.norm.weight": f.floats("token_embd_norm.weight")}
+        out = {"model.last.weight": f.floats("token_embd_norm.weight")}
 
         def matrix(name, *files):
             out.update({f"{name}.{k}": a for k, a in stacked(f, *files).items()})
@@ -221,9 +199,3 @@ class Lfm25(Borrowed):
                 out[name + "second.gate.weight"] = f.floats(blk + "ffn_gate_inp.weight")
                 out[name + "second.gate.bias"] = f.floats(blk + "exp_probs_b.bias")
         return out
-
-    def expert_files(self, l):
-        if l < self.c.without:
-            return [], []
-        name = "blk.{}.ffn_{}_exps.weight".format
-        return [name(l, "gate"), name(l, "up")], [name(l, "down")]

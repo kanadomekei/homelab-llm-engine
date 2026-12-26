@@ -15,6 +15,9 @@
 | `engine/prepare.py` | `models/__main__.py` |
 | `engine/models/` | `models/` |
 | `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/shared/` |
+| `engine/core/` | `engine/runtime/`、`memory/`、`base/`、`text/picking.mojo` |
+| `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `server/src/front.rs`） |
+| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/products/mixer.mojo`、`kernels/state.mojo` |
 | `./llm chat` など | `pixi run chat` など |
 | `run.sh`、Pythonの版のエンジン（`engine/*.py`）、OLMoE、`research/`、`support/`、`benchmarks/` と `tests/` のほかのPython | 今はない。Gitの履歴に残っている |
 
@@ -26,6 +29,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [redesign.md](redesign.md) | 会話の記憶、窓口、準備、フォルダーを作り直した（2026-12-26） |
 | [feasibility.md](feasibility.md) | ゼロベース改善案 6 件の実現可能性と実測（MAX 26.8 / Mojo 1.3 / RTX 4070） |
 | [mojo-only.md](mojo-only.md) | 普段の実行をPythonからMojoへ移した |
 | [server.md](server.md) | エンジンの起動、切り替え、停止をするサーバーをRustで作った。長時間の試験 |

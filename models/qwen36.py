@@ -1,7 +1,7 @@
 """Qwen3.6-35B-A3B from a Q4_K_M GGUF file whose experts are all in Q4_K and whose other matrices are all in 8 bits (ggml-org's).
 
 MAX's library has the smaller Qwen3.5 models without experts (Apache 2.0, max.pipelines.architectures.qwen3_5_modulev3). How a layer is
-put together and the norms follow it. Three of four layers have linear attention (kernels/delta.mojo), the others ordinary attention
+put together and the norms follow it. Three of four layers have linear attention (kernels/attention/delta.mojo), the others ordinary attention
 with a gate. Ours are both kinds of attention with their memories, the experts, and every large matrix.
 """
 
@@ -11,13 +11,8 @@ import numpy as np
 from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
-from max.nn.sequential import ModuleList
-from max.pipelines.architectures.gpt_oss_modulev3.gpt_oss import gather_variable_rows
-from max.pipelines.architectures.qwen3_5_modulev3.layers.norm import RMSNorm
-from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMesh
+from max.tensor import Tensor
 
-from models.shared.borrowed import Borrowed, Whole
 from models.shared.gguf import pack_k, split_8
 from models.shared.layers import (
     BF,
@@ -36,6 +31,7 @@ from models.shared.layers import (
     turn,
 )
 from models.shared.modules import CachedExperts, Linear8
+from models.shared.own import Own, Stack, norm
 
 
 class Config:
@@ -57,9 +53,14 @@ class Config:
         self.head_dim = [m("attention.key_length")] * self.layers
         self.fixed = m("attention.recurrent_layers")  # these have linear attention
         self.fixed_size = DELTA_MEMORY
-        self.near, self.window = self.fixed, 0  # which is like a window of no positions (conversations.py)
+        self.near, self.window = (
+            self.fixed,
+            0,
+        )  # which is like a window of no positions (engine/memory/layers.mojo)
         sizes = m("ssm.group_count"), m("ssm.time_step_rank"), m("ssm.state_size"), m("ssm.conv_kernel")
-        assert sizes == (DELTA_KEYS, DELTA_HEADS, DELTA_HEAD, 4), "kernels/delta.mojo is made for other sizes"
+        assert sizes == (DELTA_KEYS, DELTA_HEADS, DELTA_HEAD, 4), (
+            "kernels/attention/delta.mojo is made for other sizes"
+        )
         # Only the first `turned` numbers of a head turn with the position, as pairs (i, i + turned / 2).
         self.turned, d = m("rope.dimension_count"), self.head_dim[0]
         slow = np.zeros((d - self.turned) // 2)
@@ -159,8 +160,7 @@ class Experts(Module):
 class Layer(Module):
     def __init__(self, l, c, places):
         super().__init__()
-        norm = lambda: RMSNorm(c.dim, eps=c.eps, dtype=F32, weight_offset=0.0)
-        self.attention_norm, self.experts_norm = norm(), norm()
+        self.attention_norm, self.experts_norm = norm(c), norm(c)
         self.attention = (LinearAttention if c.fixed[l] else Attention)(l, c)
         self.experts = Experts(l, c, places)
 
@@ -169,27 +169,8 @@ class Layer(Module):
         return x + self.experts(self.experts_norm(x))
 
 
-class Model(Module):
-    def __init__(self, c, places, mesh):
-        super().__init__()
-        self.mesh = mesh
-        self.layers = ModuleList([Layer(l, c, places) for l in range(c.layers)])
-        self.norm = RMSNorm(c.dim, eps=c.eps, dtype=F32, weight_offset=0.0)
-        self.head = Linear8(c.vocab, c.dim, F32)
-
-    def forward(self, x, conversation, offsets, return_n_logits):
-        for layer in self.layers:
-            x = layer(x, conversation)
-        rows, _ = gather_variable_rows(x, offsets, return_n_logits, self.mesh)
-        return self.head(self.norm(rows))
-
-
-def run(model, rows, conversation, offsets, return_n_logits):
-    return model(rows, conversation, offsets, return_n_logits)
-
-
 def linear_extra(f, blk, eps):
-    """`extra` of kernels/delta.mojo, from the file."""
+    """`extra` of kernels/attention/delta.mojo, from the file."""
     parts = -f.floats(blk + "ssm_a"), f.floats(blk + "ssm_dt.bias"), f.floats(blk + "ssm_norm.weight")
     return np.append(np.concatenate(parts), eps).astype(np.float32)
 
@@ -202,20 +183,18 @@ SMALL = {
 }
 
 
-class Qwen36(Borrowed):
+class Qwen36(Own):
     Config = Config
-    working = 250_000
-    speculative = True
+    working = 335_000
     pack = staticmethod(pack_k)
 
-    def build(self):
-        mesh, places = DeviceMesh((self.dev,), (1,), ("tp",)), {}
-        with F.lazy(), default_dtype(F32), default_device(mesh):
-            return Whole(Model(self.c, places, mesh), places, run, speculative=True)
+    def stack(self, places, mesh):
+        c = self.c
+        return Stack(c, [Layer(l, c, places) for l in range(c.layers)], norm(c), mesh)
 
     def weights(self):
         f, c = self.file, self.c
-        out = {"model.norm.weight": f.floats("output_norm.weight")}
+        out = {"model.last.weight": f.floats("output_norm.weight")}
 
         def matrix(name, *parts):
             """8-bit matrices, one above the other: names in the file, or (weights, scales)."""
@@ -255,7 +234,3 @@ class Qwen36(Borrowed):
                 norms = [f.floats(f"{blk}attn_{m}_norm.weight")[order] for m in "qk"]
                 out[name + "attention.norms"] = np.append(np.concatenate(norms), c.eps).astype(np.float32)
         return out
-
-    def expert_files(self, l):
-        name = "blk.{}.ffn_{}_exps.weight".format
-        return [name(l, "gate"), name(l, "up")], [name(l, "down")]

@@ -1,0 +1,83 @@
+//! What has been made from our own files and is still up to date: the compiled engine, and prepared models.
+//!
+//! Both remember a number for the files they were made from. Times of files would not do: git gives a file a new one without changing it.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+pub const VERSION: u64 = 3; // of prepared models; the same as in models/__main__.py and engine/runtime/model.mojo
+
+/// `ready.json`, which models/ writes last: without it a folder is not complete.
+pub struct Ready {
+    version: u64,
+    pub ram: u64,                      // GB that can come to lie there
+    pub fp8_kv: bool,                  // whether conversations are kept in 8 bits
+    sources: BTreeMap<String, String>, // the files of ours that it was made with
+}
+
+pub fn folder(root: &Path, model: &str) -> PathBuf {
+    root.join("data/prepared").join(model)
+}
+
+/// A prepared model that this engine can run.
+pub fn ready(root: &Path, model: &str) -> Option<Ready> {
+    any(root, model).filter(|r| r.version == VERSION)
+}
+
+/// Also one from another version.
+pub fn any(root: &Path, model: &str) -> Option<Ready> {
+    let about: Value = serde_json::from_slice(&fs::read(folder(root, model).join("ready.json")).ok()?).ok()?;
+    Some(Ready {
+        version: about["version"].as_u64()?,
+        ram: about["ram"].as_u64()?,
+        fp8_kv: about["fp8_kv"].as_bool()?,
+        sources: about["sources"].as_object()?.iter().filter_map(|(path, n)| Some((path.clone(), n.as_str()?.to_string()))).collect(),
+    })
+}
+
+impl Ready {
+    /// Whether our files have changed since.
+    pub fn is_old(&self, root: &Path) -> bool {
+        self.sources.iter().any(|(path, number)| fs::read(root.join(path)).map(|bytes| number_of(&bytes)).ok().as_ref() != Some(number))
+    }
+}
+
+/// The same for the same bytes only (FNV-1a).
+pub fn number_of(bytes: &[u8]) -> String {
+    let number = bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3));
+    format!("{number:016x}")
+}
+
+/// All Mojo files in a folder and the folders in it, in a fixed order.
+pub fn mojo_files(folder: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for path in fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            out.extend(mojo_files(&path));
+        } else if path.extension().is_some_and(|e| e == "mojo") {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_languages_mean_the_same() {
+        let version = format!("VERSION = {VERSION}");
+        assert!(include_str!("../../models/__main__.py").contains(&format!("\n{version}")));
+        assert!(include_str!("../../engine/runtime/model.mojo").contains(&format!("\ncomptime {version}")));
+        let main = include_str!("../../engine/main.mojo");
+        for name in crate::ENGINE_SETTINGS {
+            assert!(main.contains(&format!("\"{}\"", name.trim_start_matches("--"))), "{name}");
+        }
+        assert_eq!(number_of(b"abc"), "e71fa2190541574b"); // as in models/shared/sources.py
+    }
+}

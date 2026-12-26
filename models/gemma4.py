@@ -23,7 +23,7 @@ from models.shared.gguf import pack
 from models.shared.layers import BF, F32, GELU, GPU, attend, rope_frequencies, turn
 from models.shared.modules import CachedExperts, Dense4, Linear4, Rows
 
-# The values from layer to layer; bfloat16 is a little too coarse on long texts (docs/max-model.md)
+# The values from layer to layer; bfloat16 is a little too coarse on long texts (docs/log/max-model.md)
 BETWEEN = F32
 
 # A layer's small weights: MAX's name -> the file's
@@ -189,13 +189,12 @@ def model(c, max_len, dev):
             layer.self_attn.replace(l, c)
             layer.mlp = Dense4(c.dim, c.dense, BETWEEN, GELU)
             layer.moe_block = CachedExperts(layer.moe_block, l, c, places, BETWEEN, GELU)
-        return Whole(m, places, run, speculative=True)
+        return Whole(m, places, run, c)
 
 
 class Gemma4(Borrowed):
     Config = Config
     working = 240_000
-    speculative = True
 
     def build(self):
         self.words_scale = self.c.dim**0.5
