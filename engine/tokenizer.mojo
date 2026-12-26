@@ -3,7 +3,6 @@
 from std.collections import Dict
 
 from json import *
-from readers import AnswerReader
 from system import *
 from template import render
 from letters import Composer, Cutter, Letters
@@ -302,16 +301,25 @@ struct Tokenizer(Movable):
             return (-1, self.mark("<|tool_call_start|>") if tools else -1)
         return (-1, -1)
 
+    def in_thought(self, prompt: List[Int]) -> Bool:
+        """Whether `prompt` ends inside an unclosed `<think>` block."""
+        var open = self.mark("<think>")
+        var close = self.mark("</think>")
+        for i in range(len(prompt) - 1, -1, -1):
+            if prompt[i] == close:
+                return False
+            if prompt[i] == open:
+                return True
+        return False
+
     def begin_call(self, name: String, prompt: List[Int]) raises -> List[Int]:
         """What an answer to `prompt` begins with that calls this tool."""
         if self.style == "gemma":
             return self.encode("<|tool_call>call:" + name + "{")
         if self.style == "qwen":
-            var thinking = AnswerReader(self, prompt, Value()).thinking()  # then the prompt has opened a thought
-            return self.encode(("</think>\n\n" if thinking else "") + "<tool_call>\n<function=" + name + ">\n")
+            return self.encode(("</think>\n\n" if self.in_thought(prompt) else "") + "<tool_call>\n<function=" + name + ">\n")
         if self.style == "lfm":
-            var thinking = AnswerReader(self, prompt, Value()).thinking()
-            return self.encode(("</think>" if thinking else "") + "<|tool_call_start|>[" + name + "(")
+            return self.encode(("</think>" if self.in_thought(prompt) else "") + "<|tool_call_start|>[" + name + "(")
         return self.encode("<|channel|>commentary to=functions." + name + " <|constrain|>json<|message|>")
 
 

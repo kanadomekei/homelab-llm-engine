@@ -5,7 +5,7 @@ from std.sys import argv, exit
 
 from answering import Answering
 from chat import chat, message
-from engine import Engine, tenths
+from engine import Engine, EngineConfig, tenths
 from json import *
 from model import Model
 from picking import Picker
@@ -22,6 +22,8 @@ MODEL is a part of the name of one of your models (pixi run models), or a GGUF f
   --length N         tokens a conversation can have (32768)
   --vram MIB         the most VRAM to use (without it: what is free, less 300)
   --keep MIB         RAM for other conversations (without it: up to 2048, if the PC has it)
+  --disk on|off      persist long KV prefixes to SSD (on)
+  --spec on|off      N-gram speculative decoding when supported (on)
   --temperature X    chat: 0 for always the likeliest word (without it: as the model's makers say)
   --think on|off     chat: whether to think before an answer (without it: as the model usually does)"""
 
@@ -38,7 +40,7 @@ struct Settings(Movable):
             var word = String(argv()[i])
             if word.startswith("--"):
                 var name = String(word.removeprefix("--"))
-                if name not in ["prepared", "length", "vram", "keep", "port", "temperature", "think"] or i + 1 >= len(argv()):
+                if name not in ["prepared", "length", "vram", "keep", "port", "temperature", "think", "disk", "spec"] or i + 1 >= len(argv()):
                     raise Error(word, " is not known, or has no value after it")
                 self.named.put(name, String(argv()[i + 1]))
                 i += 2
@@ -96,7 +98,14 @@ def run() raises:
     var model = Model(s.text("prepared", "data/prepared") + "/" + stem(path), path)
     var tok = Tokenizer(model.folder, model.tokens)
     var keep = s.number("keep", -1)
-    var e = Engine(model^, s.number("length", 32768), s.number("vram", 0) * MIB, keep * MIB if keep >= 0 else -1)
+    var cfg = EngineConfig(
+        length=s.number("length", 32768),
+        vram=s.number("vram", 0) * MIB,
+        keep=keep * MIB if keep >= 0 else -1,
+        disk_cache=s.text("disk", "on") != "off",
+        speculative=s.text("spec", "on") != "off",
+    )
+    var e = Engine(model^, cfg)
     e.warm_up()
     print(t"{e.slots} of {e.about.experts} experts of each layer in VRAM, room for {e.length} tokens, {e.past.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
     if s.words[0] == "chat":

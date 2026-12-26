@@ -35,8 +35,8 @@ fn settings() -> Result<Settings, Problem> {
         match name.as_str() {
             "--port" => port = value.parse().map_err(|_| "--port needs a number")?,
             "--idle" => idle = value.parse().map_err(|_| "--idle needs a number of minutes")?,
-            "--length" | "--vram" | "--keep" => engine.extend([name, value]),
-            _ => return Err(format!("{name} is not known: there are --port, --idle, --length, --vram and --keep").into()),
+            "--length" | "--vram" | "--keep" | "--disk" | "--spec" => engine.extend([name, value]),
+            _ => return Err(format!("{name} is not known: there are --port, --idle, --length, --vram, --keep, --disk and --spec").into()),
         }
     }
     let idle = Duration::try_from_secs_f64(idle * 60.0).map_err(|_| "--idle needs a number of minutes")?;

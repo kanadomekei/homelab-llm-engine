@@ -71,7 +71,7 @@ struct Answering(Movable):
         else:
             var by_chance = self.picker.chance or Bool(self.form) or len(self.openings) > 0
             var pos = self.tokens() + n - 1
-            if not by_chance and e.about.speculative and not e.past.fixed and n + VERIFY <= self.most and pos + VERIFY < e.length:
+            if not by_chance and e.speculative and not e.past.fixed and n + VERIFY <= self.most and pos + VERIFY < e.length:
                 var draft = propose(self.reading.ids, self.written)
                 if len(draft) == VERIFY:
                     e.step(Span(draft), pos, False)

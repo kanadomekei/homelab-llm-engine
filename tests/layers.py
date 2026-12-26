@@ -124,8 +124,11 @@ def main(name, layers=8):
     x = p.inputs(ids) if hasattr(p, "inputs") else words(e.file, ids, type(e).words_scale)
     parts, start = [], 0
     for n in PIECES:
-        new = x[start : start + n], np.array([0, n], np.uint32), np.array([start], np.int64)
-        out = e.model.execute(*(Buffer.from_numpy(np.ascontiguousarray(a)).to(e.dev) for a in new), *rest)
+        new = [x[start : start + n], np.array([0, n], np.uint32), np.array([start], np.int64)]
+        gpu_in = [Buffer.from_numpy(np.ascontiguousarray(a)).to(e.dev) for a in new]
+        if e.speculative:
+            gpu_in.append(Buffer.from_numpy(np.array([1], np.int64)))
+        out = e.model.execute(*gpu_in, *rest)
         parts.append([np.array(o.to(CPU()).to_numpy()) for o in out[2:]])
         start += n
     ours = [np.concatenate(p) for p in zip(*parts)]

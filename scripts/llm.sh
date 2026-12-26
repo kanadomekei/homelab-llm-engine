@@ -28,7 +28,8 @@ fi
 if [ -z "${2:-}" ]; then exec "$LIMITED" "$BIN"; fi
 FILE="$("$R/scripts/model.sh" find "$2")"; READY="$R/data/prepared/$(basename "$FILE" .gguf)"
 if [ "$DO" = prepare ] || [ ! -e "$READY/model.json" ]; then
-  echo "preparing $(basename "$FILE"), once" >&2
+  if [ "${3:-}" = --fp8-kv ]; then export KV_FP8=1; fi
+  echo "preparing $(basename "$FILE"), once${KV_FP8:+ (FP8 KV)}" >&2
   MEM="${MEM:-14}" "$LIMITED" python -u -m models "$FILE" "$READY" </dev/null
   [ "$DO" != prepare ] || exit 0
 elif [ -n "$(find "$R/models" "$R/kernels" -type f -newer "$READY/model.json" -print -quit)" ]; then
