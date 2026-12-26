@@ -9,7 +9,7 @@ for F in "$L/libmax.so" "$L/libcublas.so.13" $(ldd "$L/libmax.so" "$L/libcublas.
 sed "s#$CONDA_PREFIX/lib#/lib-max#g; s#$MODULAR_HOME#/share-max#g" "$MODULAR_HOME/modular.cfg" > "$OUT/share/modular.cfg"
 echo "libraries $(du -smL "$OUT/lib" | cut -f1) MB, engine $(du -k "$BIN" | cut -f1) kB, model besides its GGUF $(du -sm "$R/data/prepared/$NAME" | cut -f1) MB"
 MEM="$("$R/data/cargo/release/llm-cli" model-ram "$1")g"
-ASK='ask 1 {"messages": [{"role": "user", "content": "What is the capital of Japan? One sentence."}], "temperature": 0}'
+ASK="ask 1 $("$R/data/cargo/release/llm-cli" model-question "$NAME" "What is the capital of Japan? One sentence.")"
 : > "$OUT/said"
 # The engine ends when its input does, so that stays open until the answer is there, for 5 minutes at most
 { echo "$ASK"; for _ in $(seq 600); do grep -qE '^1 (end|failed) ' "$OUT/said" && break; sleep 0.5; done; } | docker run --rm --init --network none --device nvidia.com/gpu=all --cpus 6 --memory "$MEM" --memory-swap "$MEM" --ulimit memlock=-1 --user "$(id -u):$(id -g)" \

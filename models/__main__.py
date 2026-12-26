@@ -6,7 +6,8 @@ Python and MAX's Python library are good at putting a model together from parts,
                    conversation can be, stay open.
     weights.bin    all weights but the experts and the word table, which the engine reads from the model's own file
     tokens.bin     what turns text into tokens and back
-    model.json     sizes, where everything is, and the chat template as a tree that needs no parsing any more
+    model.json     sizes, and where everything is
+    chat.json      the chat template, with which the CLI makes one text of a conversation
     ready.json     what the CLI wants to know before it starts the engine. It comes last: without it the folder is not complete
 
 Everything is made in a folder beside OUT_DIR and takes the old files' place at the end. Until then the old ones can be used.
@@ -25,10 +26,10 @@ from models.shared.borrowed import CHUNK
 from models.shared.gguf import TYPES
 from models.shared.modules import expert_shapes
 from models.shared.sources import sources, tools
-from models.shared.tokens import save_tokens
+from models.shared.tokens import save_chat, save_tokens
 
-VERSION = 4  # of these files; the same as in engine/runtime/model.mojo and cli/src/prepared.rs
-FILES = "graph.mef", "weights.bin", "tokens.bin", "model.json", "ready.json"
+VERSION = 5  # of these files; the same as in engine/runtime/model.mojo and cli/src/prepared.rs
+FILES = "graph.mef", "weights.bin", "tokens.bin", "model.json", "chat.json", "ready.json"
 
 
 class Pieces:
@@ -139,6 +140,7 @@ def main(path, out, *settings):
     # a change in these makes this another model: conversations on the SSD belong to one of them
     about |= {"sources": ready["sources"], "tools": ready["tools"]}
     (new / "model.json").write_text(json.dumps(about, ensure_ascii=False))
+    save_chat(f.meta, new / "chat.json")
     (new / "ready.json").write_text(json.dumps(ready))
     put_in_place(new, out)
     print(f"ready: {out}", flush=True)

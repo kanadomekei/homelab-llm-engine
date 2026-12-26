@@ -24,12 +24,14 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot, 
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::models::Model;
+use crate::template::Template;
 
 const START: Duration = Duration::from_secs(900); // the first time, the engine is compiled and the model prepared
 const STOP: Duration = Duration::from_secs(30); // it may have some GB of conversations to write
 const LAST_ANSWERS: Duration = Duration::from_secs(5); // when the server itself ends
 
-/// What the engine says about a question: the lines of engine/front/service.mojo.
+/// What the engine says about a question: the lines of engine/front/service.mojo. How many of a conversation's oldest questions were
+/// left out, we add ourselves.
 #[derive(Debug, PartialEq)]
 pub enum Said {
     Begin { forgotten: usize },
@@ -61,7 +63,7 @@ impl Said {
         let v: Value = serde_json::from_str(content).ok()?;
         let text = || v.as_str().map(String::from);
         Some(match kind {
-            "begin" => Said::Begin { forgotten: v["forgotten"].as_u64()? as usize },
+            "begin" => Said::Begin { forgotten: v["forgotten"].as_u64().unwrap_or(0) as usize },
             "thinking" => Said::Thinking(text()?),
             "answer" => Said::Answer(text()?),
             "call" => Said::Call(text()?),
@@ -110,11 +112,29 @@ impl Said {
     }
 }
 
-/// What an engine says of itself when it is ready.
+/// An engine that is ready, and its model.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct About {
     pub length: u64,      // tokens a conversation can have
     pub thinking: String, // whether the model can do without it: "free", "always" or "fixed"
+}
+
+/// How a question was taken.
+pub enum Taken {
+    /// The answer begins. `forgotten`: how many of the oldest questions were left out, as there was no room for them.
+    Begun {
+        question: Question,
+        forgotten: usize,
+    },
+    Failed {
+        status: u16,
+        code: String,
+        message: String,
+    },
+    /// The engine has ended. `asked`: it may have been because of this question.
+    Ended {
+        asked: bool,
+    },
 }
 
 impl About {
@@ -130,6 +150,7 @@ type Asking = Arc<Mutex<HashMap<u64, UnboundedSender<Said>>>>;
 pub struct Running {
     pub model: Model,
     pub about: About,
+    template: Template,
     input: UnboundedSender<Option<Vec<u8>>>, // None ends it
     asking: Asking,
     last_number: AtomicU64,
@@ -140,7 +161,6 @@ pub struct Running {
 pub struct Question {
     number: u64,
     pub said: UnboundedReceiver<Said>,
-    too_late: bool,
     input: UnboundedSender<Option<Vec<u8>>>,
     asking: Asking,
 }
@@ -161,8 +181,36 @@ impl Running {
         !*self.ended.borrow()
     }
 
-    /// `question`: see engine/front/service.mojo.
-    pub fn ask(&self, question: &Value) -> Question {
+    /// Asks, and waits until the answer begins. `asked`: see `Template::question`.
+    pub async fn ask(&self, asked: &Value) -> Taken {
+        let mut asked = asked.clone();
+        let asked_to_forget = asked["forget"] == true;
+        let mut forgotten = 0;
+        loop {
+            let line = match self.template.question(&asked, self.about.length) {
+                Ok(line) => line,
+                Err(message) => return Taken::Failed { status: 400, code: String::new(), message },
+            };
+            let (mut question, sent) = self.send(&line);
+            match question.said.recv().await {
+                Some(Said::Failed { status, code, message }) => {
+                    let messages = asked["messages"].as_array_mut().filter(|all| all.len() > 2);
+                    match messages {
+                        Some(messages) if asked_to_forget && code == "context_length_exceeded" => {
+                            messages.drain(..2); // the oldest question and its answer
+                            forgotten += 1;
+                        }
+                        _ => return Taken::Failed { status, code, message },
+                    }
+                }
+                Some(_) => return Taken::Begun { question, forgotten },
+                None => return Taken::Ended { asked: sent },
+            }
+        }
+    }
+
+    /// `question`: see engine/front/service.mojo. Returns also whether the engine was still there to get it.
+    fn send(&self, question: &Value) -> (Question, bool) {
         let number = self.last_number.fetch_add(1, Ordering::Relaxed) + 1;
         let (to, said) = unbounded_channel();
         self.asking.lock().unwrap().insert(number, to);
@@ -171,7 +219,7 @@ impl Running {
         if too_late {
             self.asking.lock().unwrap().clear();
         }
-        Question { number, said, too_late, input: self.input.clone(), asking: self.asking.clone() }
+        (Question { number, said, input: self.input.clone(), asking: self.asking.clone() }, !too_late)
     }
 
     /// Asks the engine to end, and waits until its memory is free again.
@@ -182,11 +230,6 @@ impl Running {
 }
 
 impl Question {
-    /// Whether the engine had already ended when it was asked.
-    pub fn never_begun(&self) -> bool {
-        self.too_late
-    }
-
     /// Asks the engine to end the answer here. Its end is still to come.
     pub fn stop(&self) {
         let _ = self.input.send(Some(format!("stop {}\n", self.number).into_bytes()));
@@ -268,13 +311,21 @@ impl Engine {
         let hears = Hears { ready, asking: asking.clone(), said: said.clone(), quiet: self.quiet };
         tokio::task::spawn_local(look_after(child_parts(&mut child), child, model.name.clone(), lines, hears, tell));
         *self.input.borrow_mut() = Some(input.clone());
-        let running = Running { model, about: About::default(), input, asking, last_number: AtomicU64::new(0), ended: ended.clone() };
-        tokio::select! {
-            Ok(Some(about)) = async { is_ready.wait_for(Option::is_some).await.map(|about| about.clone()) } => Ok(Running { about, ..running }),
-            _ = ended.wait_for(|ended| *ended) => Err(said.borrow().back().cloned().unwrap_or("it said nothing".into())),
-            _ = sleep(START) => {
-                running.end().await;
-                Err("it took too long".into())
+        let length = tokio::select! {
+            Ok(Some(length)) = async { is_ready.wait_for(Option::is_some).await.map(|length| *length) } => Ok(length),
+            _ = ended.wait_for(|ended| *ended) => return Err(said.borrow().back().cloned().unwrap_or("it said nothing".into())),
+            _ = sleep(START) => Err("it took too long".to_string()),
+        };
+        // the template comes last, as the engine's start may have prepared the model
+        match length.and_then(|length| Ok((length, Template::read(&self.root, &model.name).map_err(|e| e.to_string())?))) {
+            Ok((length, template)) => {
+                let about = About { length, thinking: template.thinking().into() };
+                Ok(Running { model, about, template, input, asking, last_number: AtomicU64::new(0), ended })
+            }
+            Err(problem) => {
+                let _ = input.send(None);
+                let _ = ended.wait_for(|ended| *ended).await;
+                Err(problem)
             }
         }
     }
@@ -332,7 +383,7 @@ fn child_parts(child: &mut Child) -> Pipes {
 /// Where to go with what an engine says.
 #[derive(Clone)]
 struct Hears {
-    ready: watch::Sender<Option<About>>,
+    ready: watch::Sender<Option<u64>>, // the tokens that a conversation can have
     asking: Asking,
     said: Rc<RefCell<VecDeque<String>>>, // the last lines that are no messages
     quiet: bool,
@@ -395,10 +446,11 @@ async fn listen(pipe: Box<dyn AsyncRead + Unpin>, messages: bool, to: Hears) {
     }
 }
 
-fn is_message(line: &str, ready: &watch::Sender<Option<About>>, asking: &Asking) -> bool {
+fn is_message(line: &str, ready: &watch::Sender<Option<u64>>, asking: &Asking) -> bool {
     let Some((first, rest)) = line.split_once(' ') else { return false };
     if first == "ready" {
-        return About::parse(rest).is_some_and(|about| ready.send(Some(about)).is_ok());
+        let length = serde_json::from_str::<Value>(rest).ok().and_then(|v| v["length"].as_u64());
+        return length.is_some_and(|length| ready.send(Some(length)).is_ok());
     }
     let Ok(number) = first.parse::<u64>() else { return false };
     let Some(said) = Said::parse(rest) else { return false };
@@ -424,7 +476,7 @@ mod tests {
 
     #[test]
     fn messages_are_told_from_other_lines() {
-        let (ready, about) = watch::channel(None);
+        let (ready, length) = watch::channel(None);
         let asking = Asking::default();
         let (to, mut said) = unbounded_channel();
         asking.lock().unwrap().insert(7, to);
@@ -432,10 +484,10 @@ mod tests {
             assert!(!is_message(line, &ready, &asking), "{line}");
         }
         let failed = r#"7 failed {"status": 400, "code": "", "message": "c d"}"#;
-        for line in [r#"ready {"length": 32768, "thinking": "free"}"#, r#"7 answer "a\n""#, r#"8 answer """#, failed, r#"7 answer "late""#] {
+        for line in [r#"ready {"length": 32768}"#, r#"7 answer "a\n""#, r#"8 answer """#, failed, r#"7 answer "late""#] {
             assert!(is_message(line, &ready, &asking), "{line}");
         }
-        assert_eq!(*about.borrow(), Some(About { length: 32768, thinking: "free".into() }));
+        assert_eq!(*length.borrow(), Some(32768));
         assert_eq!(said.try_recv(), Ok(Said::Answer("a\n".into())));
         assert_eq!(said.try_recv(), Ok(Said::Failed { status: 400, code: String::new(), message: "c d".into() }));
         assert!(said.try_recv().is_err() && asking.lock().unwrap().is_empty());

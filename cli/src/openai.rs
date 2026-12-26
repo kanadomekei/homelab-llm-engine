@@ -1,4 +1,4 @@
-//! OpenAI's API: what a request asks for, as a question to the engine (engine/front/service.mojo), and the answer in the form that
+//! OpenAI's API: what a request asks for, as a question (`Template::question`), and the answer in the form that
 //! programs expect.
 
 use std::collections::VecDeque;

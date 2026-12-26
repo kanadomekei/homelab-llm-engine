@@ -1,4 +1,5 @@
-"""Records how a model's own tokenizer and chat template turn texts and conversations into tokens, for test_text.mojo.
+"""Records how a model's own tokenizer and chat template turn texts and conversations into tokens, for test_text.mojo and
+cli/src/template.rs.
 
 Usage: pixi run cases MODEL.gguf TOKENIZER.json NAME      writes tests/cases/NAME.json, for all files whose names begin so
 
@@ -11,11 +12,12 @@ import sys
 from pathlib import Path
 
 import jinja2
+import jinja2.ext
 import jinja2.sandbox
 from tokenizers import Tokenizer
 
 from models.shared.gguf import Part
-from models.shared.tokens import Generation, family
+from models.shared.tokens import family
 
 CASES = Path(__file__).resolve().parents[1] / "tests/cases"
 SOURCE = CASES / "Qwen3.6-35B-A3B-Q4_K_M.json"
@@ -66,6 +68,16 @@ READ = {
 BEGIN = {"lfm": "<|tool_call_start|>[weather(", "qwen": "\n\n<tool_call>\n<function=weather>\n"}
 
 
+class Generation(jinja2.ext.Extension):
+    """{% generation %} ... {% endgeneration %} in a template marks what the model wrote, for training. Here it changes nothing."""
+
+    tags = {"generation"}
+
+    def parse(self, parser):
+        next(parser.stream)
+        return parser.parse_statements(["name:endgeneration"], drop_needle=True)
+
+
 def main(gguf, tokenizer, name):
     meta = Part(gguf).meta
     kind = family(meta)()
@@ -93,13 +105,12 @@ def main(gguf, tokenizer, name):
         given = kind.settings(effort or None) | ({"tools": tools} if tools else {})
         messages = [m | {"content": m.get("content") or ""} for m in messages]
         try:
-            return encode(
-                template.render(messages=messages, add_generation_prompt=True, bos_token=bos, **given)
-            )
-        except jinja2.TemplateError as problem:
-            return str(problem)
+            text = template.render(messages=messages, add_generation_prompt=True, bos_token=bos, **given)
+        except jinja2.TemplateError:
+            return None, None  # it refuses them
+        return text, encode(text)
 
-    ask = lambda tools, effort: chat([{"role": "user", "content": "x"}], tools, effort)
+    ask = lambda tools, effort: chat([{"role": "user", "content": "x"}], tools, effort)[1]
     prompt = ask(None, None)
     if kind.style == "qwen":  # the source's own cases, whose prompts end inside a thought or after it
         inside = lambda ids: ids[-2:] == encode("<think>\n")
@@ -111,7 +122,7 @@ def main(gguf, tokenizer, name):
         read = [[encode(text), prompt, [], pieces] for text, pieces in READ[kind.style]]
     out = {
         "encode": [[text, encode(text)] for text, _ in source["encode"]],
-        "chat": [[*case[:3], chat(*case[:3])] for case in source["chat"]],
+        "chat": [[*case[:3], *chat(*case[:3])] for case in source["chat"]],
         "read": read,
         "begin": [[prompt, encode("</think>" + BEGIN[kind.style])]],
     }

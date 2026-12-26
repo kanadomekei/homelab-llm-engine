@@ -1,7 +1,7 @@
 """Gemma 4: calls like <|tool_call>call:weather{city:<|"|>Oslo<|"|>,days:3}<tool_call|>."""
 
 from base.json import *
-from text.families.family import Family, as_it_is
+from text.families.family import Family
 from text.letters import Cutter, LETTER, Letters
 from text.pieces import *
 
@@ -13,7 +13,6 @@ def gemma() -> Family:
         thought=("<|channel>", "<channel|>"),
         call=("<|tool_call>", "<tool_call|>"),
         cut=cut,
-        arranged=as_it_is,
         begin_call=begin_call,
         calls=calls,
         thought_begins="thought\n",

@@ -21,6 +21,7 @@ mod limited;
 mod models;
 mod openai;
 mod prepared;
+mod template;
 mod terminal;
 
 use std::ffi::OsString;
@@ -104,6 +105,12 @@ fn run(raw: &[OsString]) -> Result<i32, Problem> {
         "model-ram" => {
             let model = models::find_file(&root, args.first().ok_or(USAGE)?)?;
             println!("{}", prepared::ready(&root, &model.name).ok_or("the model is not prepared")?.engine_ram());
+            Ok(0)
+        }
+        "model-question" => {
+            let [name, text] = &args[..] else { return Err(USAGE.into()) };
+            let messages = serde_json::json!({"messages": [{"role": "user", "content": text}], "temperature": 0});
+            println!("{}", template::Template::read(&root, &models::find_file(&root, name)?.name)?.question(&messages, 0)?);
             Ok(0)
         }
         "limit" => limited::run(rest, &limited::Limits::from_env()),

@@ -1,9 +1,9 @@
-"""What turns text into tokens and back, taken out of a GGUF file for the engine: the tokens, how to cut a text, and the chat template."""
+"""What turns text into tokens and back, taken out of a GGUF file for the engine: the tokens, how to cut a text; and for the CLI, the chat template."""
 
+import json
+import re
 import unicodedata
 
-import jinja2
-import jinja2.ext
 import numpy as np
 
 MARKS = 3, 4  # GGUF's types of the tokens that are not text
@@ -105,32 +105,23 @@ def family(meta):
 # The chat template
 
 
-class Generation(jinja2.ext.Extension):
-    """{% generation %} ... {% endgeneration %} in a template marks what the model wrote, for training. Here it changes nothing."""
-
-    tags = {"generation"}
-
-    def parse(self, parser):
-        next(parser.stream)
-        return parser.parse_statements(["name:endgeneration"], drop_needle=True)
-
-
-def environment():
-    return jinja2.Environment(
-        trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols", Generation]
-    )
-
-
-def tree(x):
-    """A parsed template as lists: [kind, field...], in the order of jinja2's own fields."""
-    if isinstance(x, jinja2.nodes.Node):
-        return [
-            type(x).__name__,
-            *(tree(v) for _, v in x.iter_fields(exclude=("ctx", "lineno", "environment"))),
-        ]
-    if isinstance(x, (list, tuple)):
-        return [tree(v) for v in x]
-    return x
+def save_chat(meta, path):
+    """What the CLI needs to make one text of a conversation (cli/src/template.rs)."""
+    kind = family(meta)()
+    words, end = meta["tokenizer.ggml.tokens"], meta["tokenizer.ggml.eos_token_id"]
+    about = {
+        "style": kind.style,
+        "bos": words[meta.get("tokenizer.ggml.bos_token_id", end)],
+        "efforts": {"": kind.settings(None)}
+        | {e: kind.settings(e) for e in ("none", "low", "medium", "high")},
+        # {% generation %} ... {% endgeneration %} marks what the model wrote, for training. Here it changes nothing
+        "template": re.sub(
+            r"(\{%[-+]?\s*)(end)?generation(?=\s*[-+]?%\})",
+            lambda found: found[1] + ("endif" if found[2] else "if true"),
+            meta["tokenizer.chat_template"],
+        ),
+    }
+    path.write_text(json.dumps(about, ensure_ascii=False))
 
 
 # Letters
@@ -207,15 +198,11 @@ def save_tokens(meta, pieces):
     end = meta["tokenizer.ggml.eos_token_id"]
     ends = {end, meta.get("tokenizer.ggml.eot_token_id", end)}
     more = {numbers[mark] for mark in kind.END_MARKS}
-    efforts = ("none", "low", "medium", "high")
     return {
         "arrays": pieces.at,
         "style": kind.style,
         "nfc": nfc,
-        "bos": words[meta.get("tokenizer.ggml.bos_token_id", end)],
         "ends": sorted(ends | more),
         "answer_ends": sorted(ends - more),
-        "efforts": {"": kind.settings(None)} | {e: kind.settings(e) for e in efforts},
         "usual": usual(meta),
-        "template": tree(environment().parse(meta["tokenizer.chat_template"])),
     }

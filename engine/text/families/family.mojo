@@ -11,7 +11,6 @@ struct Family(Copyable, Movable):
     var thought: Tuple[String, String]  # the marks before and after a thought
     var call: Tuple[String, String]  # and a call
     var cut: def(Cutter, Letters, Int) thin -> Int  # where the word that begins at this letter ends
-    var arranged: def(Value) thin raises -> Value  # the messages, as its chat template wants them
     var begin_call: def(String, Bool) thin -> String  # what a call of this tool begins with; whether a thought is still open
     var calls: def(String, Value) thin raises -> List[Piece]  # what was between the marks of a call; the tools' {name: {argument: schema}}
     var thought_begins: String  # words that are not part of the thought
@@ -26,7 +25,6 @@ struct Family(Copyable, Movable):
         var thought: Tuple[String, String],
         var call: Tuple[String, String],
         cut: def(Cutter, Letters, Int) thin -> Int,
-        arranged: def(Value) thin raises -> Value,
         begin_call: def(String, Bool) thin -> String,
         calls: def(String, Value) thin raises -> List[Piece],
         var thought_begins: String = "",
@@ -38,7 +36,6 @@ struct Family(Copyable, Movable):
         self.thought = thought^
         self.call = call^
         self.cut = cut
-        self.arranged = arranged
         self.begin_call = begin_call
         self.calls = calls
         self.thought_begins = thought_begins^
@@ -46,10 +43,6 @@ struct Family(Copyable, Movable):
         self.empty_lines = empty_lines
         self.headers = headers
         self.header = header
-
-
-def as_it_is(messages: Value) raises -> Value:
-    return messages.copy()
 
 
 def no_header(text: String) -> Tuple[Int, String]:

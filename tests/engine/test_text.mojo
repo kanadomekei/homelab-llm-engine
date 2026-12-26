@@ -1,4 +1,4 @@
-"""Compares the tokenizer, the chat template and the readers with recorded cases. Usage: test_text PREPARED_FOLDER CASES.json.
+"""Compares the tokenizer and the readers with recorded cases. Usage: test_text PREPARED_FOLDER CASES.json.
 
 The cases come from Hugging Face's tokenizers, from jinja2, and from the readers that the engine had in Python (commit 0919d65).
 """
@@ -35,12 +35,6 @@ struct Tally(Movable):
         return self.wrong
 
 
-def undated(text: String) -> String:
-    """Without today's date, which gpt-oss is told: the cases are from another day."""
-    var parts = text.split("Current date: ")
-    return text if len(parts) != 2 else String(parts[0]) + String(parts[1][byte=10:])
-
-
 def main() raises:
     var folder = String(argv()[1])
     var tok = Tokenizer(folder, parse(read_text(folder + "/model.json"))["tokens"])
@@ -73,22 +67,12 @@ def main() raises:
     print("    ", Int(Float64(tokens) / took), "tokens a second")
     wrong += texts.end() + back.end()
 
-    var chats = Tally("conversations to tokens")
+    var chats = Tally("whole conversations")
     some = cases["chat"]
     for i in range(len(some)):
-        var c = some[i]
-        var ids = List[Int]()
-        var problem = String()
-        try:
-            ids = tok.chat(c[0], c[1], c[2].text)
-        except e:
-            problem = String(e)
-        if c[3].kind == TEXT:
-            chats.add(Bool(problem), String(i, ": no problem, where there should be ", c[3].text))
-        else:
-            var right = numbers_of(c[3])
-            var fits = ids == right or undated(tok.decode_all(ids)) == undated(tok.decode_all(right))
-            chats.add(fits, String(i, ": ", problem) if problem else String(i, ":\n", tok.decode_all(ids), "\n  instead of\n", tok.decode_all(right)))
+        if some[i][3].kind == TEXT:  # else its template refuses it, which is the CLI's part (cli/src/template.rs)
+            var ids = tok.encode(some[i][3].text)
+            chats.add(ids == numbers_of(some[i][4]), String(i, ":\n", tok.decode_all(ids), "\n  instead of\n", some[i][3].text))
     wrong += chats.end()
 
     var answers = Tally("answers, sorted")

@@ -6,10 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde_json::{Value, json};
+
 use crate::Problem;
 use crate::limited::{self, Limits};
 use crate::models::{self, Model};
 use crate::prepared;
+use crate::template::{self, Template};
 
 const AT_ONCE: usize = 4; // compilers
 
@@ -19,10 +22,12 @@ enum Given {
     Nothing,       // it needs no model either
     Forms,         // tests/cases/forms.json, and no model
     Texts,         // the recorded texts of this family of models
+    Template,      // the same. This check is no program but in template.rs
     Model,         // no more than that
     Answers,       // llama.cpp's answers, from tools/make_reference.py
     Long,          // the long ones of these
-    LongAndFolder, // and an empty folder to save conversations in
+    LongAndTexts,  // and what to write, in data/tests
+    LongAndFolder, // or an empty folder to save conversations in
     Numbers,       // what it recorded the first time
 }
 
@@ -43,19 +48,26 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 12] = [
+const CHECKS: [Check; 13] = [
     check("picking", false, Given::Nothing),
     check("forms", false, Given::Forms),
     check("places", false, Given::Nothing),
+    check("template", false, Given::Template),
     check("text", false, Given::Texts),
     check("kernels", true, Given::Nothing),
     check("numbers", true, Given::Numbers),
     check("answers", true, Given::Answers),
     check("reuse", true, Given::Long),
     check("saved", true, Given::LongAndFolder),
-    check("drafts", true, Given::Long),
+    check("drafts", true, Given::LongAndTexts),
     check("walk", true, Given::LongAndFolder),
     check("room", true, Given::Model),
+];
+/// What a model writes to show whether guessing its next words saves time.
+const TO_WRITE: [&str; 3] = [
+    "Repeat this program, and add a triangle to it. Only the program:\ndef area(shape):\n    if shape.kind == 'circle':\n        return 3.14 * shape.radius ** 2\n    if shape.kind == 'square':\n        return shape.side ** 2\n    raise ValueError(shape.kind)\n",
+    "日本の四季について、300字くらいで説明してください。",
+    "Invent a short story about a lighthouse.",
 ];
 const WORKING: Check = check("working", true, Given::Model); // no check but a measurement: only when named
 
@@ -76,7 +88,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
         for model in models {
             let name = check.name.to_string() + &model.map(|m| format!(" with {}", m.name)).unwrap_or_default();
             println!("== {name}");
-            if run_one(root, check, &programs[check.name], model)? != 0 {
+            if run_one(root, check, programs.get(check.name), model)? != 0 {
                 failed.push(name);
             }
         }
@@ -101,7 +113,7 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
     let shared: Vec<_> = ["engine", "kernels"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
     let mut programs = HashMap::new();
     let mut todo = vec![];
-    for check in checks {
+    for check in checks.iter().filter(|c| c.given != Given::Template) {
         let from =
             if check.name == WORKING.name { root.join("tools/working.mojo") } else { root.join(format!("tests/engine/test_{}.mojo", check.name)) };
         let program = out.join(format!("test_{}", check.name));
@@ -139,11 +151,16 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
     Ok(programs)
 }
 
-fn run_one(root: &Path, check: &Check, program: &Path, model: Option<&Model>) -> Result<i32, Problem> {
-    let mut command = vec![program.into()];
+fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<&Model>) -> Result<i32, Problem> {
     let mut folder = None;
     let mut ram = 8;
     let cases = root.join("tests/cases");
+    let texts = |model: &Model| texts_of(&cases, &model.name).ok_or("there are no cases for this model: pixi run cases");
+    let Some(program) = program else {
+        let model = model.ok_or("this check needs a model")?;
+        return Ok(i32::from(template::check(root, &model.name, &texts(model)?)? > 0));
+    };
+    let mut command = vec![OsString::from(program)];
     if check.given == Given::Forms {
         command.push(cases.join("forms.json").into());
     }
@@ -154,9 +171,16 @@ fn run_one(root: &Path, check: &Check, program: &Path, model: Option<&Model>) ->
         fs::create_dir_all(&recorded)?;
         let file: OsString = model.file.clone().into();
         match check.given {
-            Given::Texts => command.push(texts_of(&cases, &model.name).ok_or("there are no cases for this model: pixi run cases")?.into()),
+            Given::Texts => command.push(texts(model)?.into()),
             Given::Answers => command.extend([file, recorded.join("answers.json").into(), recorded.join("answers_long.json").into()]),
             Given::Long | Given::LongAndFolder => command.extend([file, recorded.join("answers_long.json").into()]),
+            Given::LongAndTexts => {
+                let template = Template::read(root, &model.name)?;
+                let ask = |text: &&str| template.text(&[json!({"role": "user", "content": text})], &Value::Null, "none");
+                let prompts = root.join("data/tests/prompts.json");
+                fs::write(&prompts, Value::from(TO_WRITE.iter().map(ask).collect::<Result<Vec<_>, _>>()?).to_string())?;
+                command.extend([file, recorded.join("answers_long.json").into(), prompts.into()]);
+            }
             Given::Numbers => command.extend([file, recorded.join("numbers").into()]),
             _ => command.push(file),
         }
@@ -198,7 +222,7 @@ mod tests {
         let mut there: Vec<_> = fs::read_dir(root.join("tests/engine")).unwrap().flatten().filter_map(|f| f.file_name().into_string().ok()).collect();
         there.retain(|name| name.starts_with("test_"));
         there.sort();
-        let mut ours: Vec<_> = CHECKS.iter().map(|c| format!("test_{}.mojo", c.name)).collect();
+        let mut ours: Vec<_> = CHECKS.iter().filter(|c| c.given != Given::Template).map(|c| format!("test_{}.mojo", c.name)).collect();
         ours.sort();
         assert_eq!(there, ours);
         assert!(root.join("tools/working.mojo").exists());

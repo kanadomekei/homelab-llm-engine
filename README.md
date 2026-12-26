@@ -127,6 +127,7 @@ pixi.toml     道具の版と、命令の一覧
 | `front.rs` | **HTTPの窓口はここだけ。** 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
 | `openai.rs` | **OpenAIのAPIの形はここだけ。** 依頼をエンジンへの質問に直し、エンジンの言葉を答えに直す |
 | `engine.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す。エンジンとは標準入出力で1行ずつやりとりする |
+| `template.rs` | 会話を、モデルが学習した形の1つの文章に組み立てる（[minijinja](https://github.com/mitsuhiko/minijinja)） |
 | `chat.rs`、`terminal.rs` | ターミナルの会話と `say`、行の入力 |
 | `client.rs` | 動いている窓口のエンジンか、自分で起動したエンジンに、同じやり方で聞く |
 | `prepared.rs` | コンパイルや準備が、今のコードとMojo・MAXの版に合っているかを判定する |
@@ -143,7 +144,7 @@ pixi.toml     道具の版と、命令の一覧
 | `memory/places.mojo` | **どこから続けられるかを決める。** 数字だけの計算なので、GPUなしで検査できる |
 | `memory/conversations.mojo` | **会話の記憶**。決まったとおりに、VRAM・RAM・SSDの間でデータを動かす |
 | `memory/layers.mojo`、`disk.mojo` | 層の種類ごとの出し入れ、SSDのファイル |
-| `text/tokenizer.mojo`、`letters.mojo`、`template.mojo` | 文字とトークンの変換、単語分割・Unicode正規化、会話の形（Jinja）の実行 |
+| `text/tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語分割・Unicode正規化 |
 | `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
 | `text/grammar.mojo`、`schema.mojo`、`forms.mojo` | 決まった形（JSON）の文法、JSON Schemaを文法に直す、合う言葉だけに絞る |
 | `text/picking.mojo` | 次の言葉を選ぶ |
@@ -187,7 +188,7 @@ pixi.toml     道具の版と、命令の一覧
 | 命令 | すること | 目安 |
 |---|---|---|
 | `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 1分 |
-| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms places text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
+| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms places template text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
 | `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で | 30秒 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
 | `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 30秒 |
@@ -211,8 +212,9 @@ pixi.toml     道具の版と、命令の一覧
 | `kernels` | 重みの形式ごとに、GPUの掛け算が正しいか。かかる時間も出す | CPUで素直に計算した答え |
 | `picking` | 言葉を正しい割合で選ぶか | 計算した確率 |
 | `forms` | JSONの形に合う文章の判定 | `tests/cases/` に記録した例 |
+| `template` | 会話を1つの文章に組み立てる | `tests/cases/` に記録した、Jinja2の結果 |
 | `places` | 会話のどこから続けるかの判断。でたらめな順の質問を、層の種類ごとに3,000問 | 遅くて素朴な数え方 |
-| `text` | 文字の変換、会話の形、答えの仕分け | `tests/cases/` に記録した例 |
+| `text` | 文字の変換、答えの仕分け | `tests/cases/` に記録した例 |
 | `answers` | 答えが正しいか、GPUに置いたエキスパートがRAMのものと同じか | llama.cpp の答え（先に `pixi run reference` で記録する）。揺れやすいモデルでは、llama.cpp自身の揺れとも比べる |
 | `reuse` | 会話の新しい部分だけを読んでも、答えが同じか | 全部読み直した答え |
 | `saved` | SSDから戻した会話でも答えが同じか。壊れたファイルがあっても動くか | 全部読み直した答え |
@@ -232,5 +234,6 @@ llama.cpp を動かすには、`ghcr.io/mostlygeek/llama-swap:cuda` イメージ
 - `engine/text/letters.mojo` のGPT-4oの単語の分け方は、OpenAIの [tiktoken](https://github.com/openai/tiktoken)（MIT License、Copyright (c) 2022 OpenAI, Shantanu Jain）のものです。
 - 同じファイルのQwenの単語の分け方は、[Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) の `tokenizer.json`（Apache License 2.0）のものです。
 - `kernels/attention/delta.mojo` の計算式は、Hugging Face [Transformers](https://github.com/huggingface/transformers)（Apache License 2.0）の `torch_recurrent_gated_delta_rule` と同じものです。
+- `cli/` は、Rustの公開部品を使っています（`cli/Cargo.toml`）。会話の組み立ては、Armin Ronacherさんの [minijinja](https://github.com/mitsuhiko/minijinja)（Apache License 2.0）です。
 - MAX本体とモデルは含みません。それぞれのライセンスに従って、各自で入手してください。
 - 個人の実験であり、Modularの製品ではなく、Modularの承認や検証を受けたものでもありません。

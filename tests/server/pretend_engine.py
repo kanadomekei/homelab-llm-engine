@@ -14,6 +14,9 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 LENGTH = 4096
+# its prompt is a text again that has the messages in JSON
+CHAT = {"style": "", "bos": "", "template": "{{ messages | tojson }}"}
+CHAT["efforts"] = {"": {}, "none": {"low": 1}, "low": {"low": 1}, "medium": {}, "high": {}}
 
 
 def pretend_root(folder, names):
@@ -27,9 +30,13 @@ def pretend_root(folder, names):
         (root / "data/prepared" / name).mkdir(parents=True)
         ready = {"version": version, "ram": 1, "fp8_kv": False, "sources": {}, "tools": ""}
         (root / "data/prepared" / name / "ready.json").write_text(json.dumps(ready))
+        (root / "data/prepared" / name / "chat.json").write_text(json.dumps(CHAT))
     (root / "models/not-prepared.gguf").touch()
     (root / "data/model_folder").write_text(f"{root}/models\n")
     return {"PIXI_PROJECT_ROOT": str(root), "ENGINE_CMD": __file__}
+
+
+TOO_LONG = {"status": 400, "code": "context_length_exceeded", "message": "the question is too long"}
 
 
 def say(*words):
@@ -52,13 +59,13 @@ def listen():
 
 
 def answer(number, asked):
-    messages = asked["messages"]
+    messages = json.loads(asked["prompt"])
     text = messages[-1]["content"]
     if "too long" in text:
-        why = {"status": 400, "code": "context_length_exceeded", "message": "the question is too long"}
-        return tell(number, "failed", why)
-    forgotten = max(0, len(messages) // 2 - 2) if asked.get("forget") else 0
-    tell(number, "begin", {"forgotten": forgotten})
+        return tell(number, "failed", TOO_LONG)
+    if asked["least"] > 1 and len(messages) > 5:
+        return tell(number, "failed", TOO_LONG)
+    tell(number, "begin", {})
     if "think" in text:
         for _ in range(20):
             time.sleep(0.02)
@@ -75,7 +82,7 @@ def answer(number, asked):
         return tell(number, "failed", {"status": 500, "code": "", "message": "the engine failed"})
     if not long:
         tell(number, "answer", "東京")
-    numbers = {"prompt": 10 * (len(messages) - 2 * forgotten), "reused": 0, "written": written + 1}
+    numbers = {"prompt": 10 * len(messages), "reused": 0, "written": written + 1}
     numbers |= {"reading_ms": 12.3, "token_ms": 20.0, "experts": 100, "copied": 5}
     return tell(number, "end", {"complete": number not in enough} | numbers)
 
@@ -86,6 +93,6 @@ if __name__ == "__main__":
     print("pretending with", sys.argv[2], file=sys.stderr, flush=True)
     time.sleep(1.5)
     threading.Thread(target=listen, daemon=True).start()
-    say("ready", json.dumps({"length": LENGTH, "thinking": "always"}))
+    say("ready", json.dumps({"length": LENGTH}))
     while question := questions.get():
         answer(*question)

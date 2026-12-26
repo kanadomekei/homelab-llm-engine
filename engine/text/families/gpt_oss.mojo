@@ -12,7 +12,6 @@ def gpt_oss() -> Family:
         thought=("<|start|>", "<|message|>"),  # of a header
         call=("", ""),
         cut=cut,
-        arranged=arranged,
         begin_call=begin_call,
         calls=no_calls,
         headers=True,
@@ -59,39 +58,3 @@ def after(text: String, mark: String, also: String = "") -> String:
         if end > from_:
             return text_of(s[from_:end])
     return ""
-
-
-def arranged(messages: Value) raises -> Value:
-    """gpt-oss's template knows one call for each message, and its result right after it. Thoughts stay only before a call."""
-    var done = List[String]()
-    var out = new_list()
-    for i in range(len(messages)):
-        var m = messages[i]
-        var calls = m.get("tool_calls")
-        if m["role"].text == "tool" and m.get("tool_call_id").text in done:
-            continue
-        if not calls.true():
-            var plain = new_object()
-            plain.put("role", m["role"])
-            plain.put("content", m["content"])
-            out.append(plain^)
-            continue
-        for k in range(len(calls)):
-            var before = String()
-            if k == 0:
-                before = m.get("reasoning_content").text
-                if m["content"].true():
-                    before += ("\n\n" if before else "") + m["content"].text
-            var one = new_object()
-            one.put("role", "assistant")
-            one.put("content", "")
-            one.put("thinking", before^)
-            one.put("tool_calls", Value.of([calls[k]]))
-            out.append(one^)
-            var id = calls[k].get("id")
-            for r in range(len(messages) - 1, -1, -1):  # the last one, if there are several
-                if messages[r]["role"].text == "tool" and messages[r].get("tool_call_id") == id:
-                    done.append(id.text)
-                    out.append(messages[r])
-                    break
-    return out^

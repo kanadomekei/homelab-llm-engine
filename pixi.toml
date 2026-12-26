@@ -14,8 +14,8 @@ rust = "1.100.*"  # for the server, which starts and stops the engine
 max = { version = "==26.8.0", extras = ["serve"] }
 python = "3.12.*"
 numpy = "2.5.*"
-jinja2 = "3.1.*"
 # For the tests
+jinja2 = "3.1.*"
 tokenizers = "0.22.*"
 jsonschema = "*"
 openai = "*"
@@ -41,7 +41,7 @@ models = { cmd = "data/cargo/release/llm-cli models", depends-on = ["_cli"], des
 
 # For development
 check = { depends-on = ["lint", "test-cli-code", "test-quick", "test-serving", "test-chat"], description = "All checks that need no GPU" }
-test = { cmd = "data/cargo/release/llm-cli test", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms text kernels numbers answers reuse saved drafts walk room]" }
+test = { cmd = "data/cargo/release/llm-cli test", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms places template text kernels numbers answers reuse saved drafts walk room]" }
 test-quick = { cmd = "data/cargo/release/llm-cli test", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
 test-server = { cmd = "python tests/server/api.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }
 test-serving = { cmd = "python tests/server/serving.py", depends-on = ["_cli"], description = "Checks that the server starts, changes and stops the engine as it should: [MODEL_A MODEL_B]" }

@@ -8,7 +8,7 @@
 //! For our own chat in the terminal (client.rs), which so need not start a second engine:
 //!
 //!   POST /load                   starts a model: {"model"}; returns "model", "length" and "thinking"
-//!   POST /ask                    {"model", "question"}, a question as the engine wants it; returns the engine's lines
+//!   POST /ask                    {"model", "question"}, a question as `Template::question` wants it; returns the engine's lines
 //!
 //! With ENGINE_API_KEY in the environment, everything but /health needs that key.
 
@@ -25,7 +25,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::engine::{Engine, Question, Said, Use};
+use crate::engine::{Engine, Question, Said, Taken, Use};
 use crate::models::{self, Model};
 use crate::openai::{self, Asked, Thoughts};
 
@@ -133,17 +133,16 @@ impl Front {
     }
 
     /// Waits until the engine has begun to answer. If the client leaves meanwhile, hyper drops all this, and so the question.
-    async fn begin(&self, model: Model, question: &Value) -> Result<(Question, Use, Said), Refused> {
+    async fn begin(&self, model: Model, question: &Value) -> Result<(Question, Use, usize), Refused> {
         loop {
             let engine = self.start(model.clone()).await?;
-            let mut question = engine.as_ref().expect("whoever has a share has an engine").ask(question);
-            let first = question.said.recv().await;
+            let taken = engine.as_ref().expect("whoever has a share has an engine").ask(question).await;
             self.engine.used();
-            return match first {
-                Some(Said::Failed { status, code, message }) => Err(failed(status, &code, message)),
-                Some(first) => Ok((question, engine, first)),
-                None if question.never_begun() => continue, // the engine died before it got the question: another one is started
-                None => Err(ended()),
+            return match taken {
+                Taken::Begun { question, forgotten } => Ok((question, engine, forgotten)),
+                Taken::Failed { status, code, message } => Err(failed(status, &code, message)),
+                Taken::Ended { asked: false } => continue, // it died before it got the question: another one is started
+                Taken::Ended { asked: true } => Err(ended()),
             };
         }
     }
@@ -166,12 +165,12 @@ impl Front {
     /// The engine's own words, for a program of ours.
     async fn ask(&self, body: Value) -> Result<Answer, Refused> {
         let model = self.wanted(&body["model"])?;
-        let (mut question, engine, first) = self.begin(model, &body["question"]).await?;
+        let (mut question, engine, forgotten) = self.begin(model, &body["question"]).await?;
         let (to, events) = unbounded_channel();
         let engines = self.engine.clone();
         tokio::task::spawn_local(async move {
             let _engine = engine;
-            let mut next = Some(first);
+            let mut next = Some(Said::Begin { forgotten });
             while let Some(said) = next {
                 engines.used();
                 if to.send(Some(said.line() + "\n")).is_err() {

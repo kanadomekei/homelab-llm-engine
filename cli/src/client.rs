@@ -15,7 +15,7 @@ use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::engine::{About, Engine, Question, Said, Use};
+use crate::engine::{About, Engine, Question, Said, Taken, Use};
 use crate::models::{self, Model};
 use crate::{Problem, cli};
 
@@ -75,21 +75,26 @@ impl Client {
         Ok(Client { about, model, way: Way::Own(engine) })
     }
 
-    /// Waits until the answer begins. Returns also how many of the oldest questions were left out. `question`: see
-    /// engine/front/service.mojo.
+    /// Waits until the answer begins. Returns also how many of the oldest questions were left out. `question`: see `Template::question`.
     pub async fn ask(&self, question: &Value) -> Result<(Reply, usize), Failure> {
-        let mut reply = match &self.way {
+        let ended = || failure("the engine ended before its answer");
+        match &self.way {
             Way::Own(engine) => {
                 let share = engine.clone().with(self.model.clone()).await.map_err(failure)?;
-                let question = share.as_ref().ok_or_else(|| failure("the engine has ended"))?.ask(question);
-                Reply::Own { question, _share: share }
+                let taken = share.as_ref().ok_or_else(ended)?.ask(question).await;
+                match taken {
+                    Taken::Begun { question, forgotten } => Ok((Reply::Own { question, _share: share }, forgotten)),
+                    Taken::Failed { code, message, .. } => Err(Failure { code, message }),
+                    Taken::Ended { .. } => Err(ended()),
+                }
             }
-            Way::Server(server) => Reply::Server(server.post("/ask", &json!({"model": self.model.name, "question": question})).await?),
-        };
-        match reply.next().await {
-            Some(Said::Begin { forgotten }) => Ok((reply, forgotten)),
-            Some(Said::Failed { code, message, .. }) => Err(Failure { code, message }),
-            _ => Err(failure("the engine ended before its answer")),
+            Way::Server(server) => {
+                let mut lines = server.post("/ask", &json!({"model": self.model.name, "question": question})).await?;
+                match lines.next().await {
+                    Some(Said::Begin { forgotten }) => Ok((Reply::Server(lines), forgotten)),
+                    _ => Err(ended()),
+                }
+            }
         }
     }
 

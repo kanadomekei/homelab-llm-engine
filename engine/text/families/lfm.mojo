@@ -1,7 +1,7 @@
 """LFM2.5: calls written like Python, <|tool_call_start|>[weather(city='Oslo', days=3), now()]<|tool_call_end|>."""
 
 from base.json import *
-from text.families.family import Family, as_it_is
+from text.families.family import Family
 from text.letters import Cutter, LETTER, Letters
 from text.pieces import *
 
@@ -11,7 +11,6 @@ def lfm() -> Family:
         thought=("<think>", "</think>"),
         call=("<|tool_call_start|>", "<|tool_call_end|>"),
         cut=cut,
-        arranged=as_it_is,
         begin_call=begin_call,
         calls=python_calls,
         empty_lines=True,

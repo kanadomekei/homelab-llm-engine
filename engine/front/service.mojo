@@ -10,9 +10,8 @@ One line is one message. In:
 
 Out:
 
-    ready {...}                  once, when the first question can come: "length", the tokens that a conversation can have, and "thinking",
-                                 whether the model can do without it: "free", "always" or "fixed" (it does as it likes)
-    NUMBER begin {...}           its turn has come. "forgotten": how many old questions there was no room for
+    ready {...}                  once, when the first question can come: "length", the tokens that a conversation can have
+    NUMBER begin {}              its turn has come
     NUMBER thinking "..."        what is written, bit by bit
     NUMBER answer "..."
     NUMBER call "..."            the name of a tool
@@ -22,13 +21,12 @@ Out:
 
 A question has
 
-    messages                     as `Tokenizer.chat` wants them
+    prompt                       the whole conversation, as the text that the model has learned to go on with
+    least                        tokens that there must be room for after it; else it fails with the code "context_length_exceeded"
     tools, begin                 the tools' descriptions, and the names of those of which the answer must call one; or null
-    form                         null, or what the answer must look like: {} for any JSON object, else with "schema", "name", "description"
-    effort                       "none", "low", "medium", "high", or "" for what the model likes
+    form                         null, or what the answer must look like: {} for any JSON object, or with a "schema"
     most                         tokens to write, or null
     temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
-    forget                       true: if there is no room for all of it, leave out its oldest questions with their answers
 
 Questions wait for each other. There is one thread: it looks between two tokens whether something has come, which takes microseconds.
 What others print goes to the second output, so that nothing gets between these lines.
@@ -172,9 +170,7 @@ struct Service(Movable):
 
     def answer(mut self, mut e: Engine, tok: Tokenizer, job: Waiting) raises:
         ref q = job.question
-        var begin = new_object()
-        begin.put("forgotten", q.forgotten)
-        self.pipe.send(job.number, "begin", begin)
+        self.pipe.send(job.number, "begin", new_object())
         var form = Form(q.form.value()) if q.form else Optional[Form]()
         var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy())
         var before = Counters()  # when the first token was there
@@ -210,17 +206,10 @@ struct Service(Movable):
         print(t"{a.tokens()} tokens, {new} new ones read in {tenths(read)} ms; {len(a.written)} written, {tenths(each)} ms each", "; the client left" if self.left else "", sep="", flush=True)
 
 
-def thinking(tok: Tokenizer) raises -> String:
-    if tok.thinks_the_same("medium", "none"):
-        return "fixed"
-    return "always" if tok.thinks_the_same("low", "none") else "free"
-
-
 def serve(mut e: Engine, tok: Tokenizer) raises:
     var s = Service(e.length)
     var about = new_object()
     about.put("length", e.length)
-    about.put("thinking", thinking(tok))
     s.pipe.send(String("ready ", about.json(), "\n"))
     while not s.pipe.over:
         s.look(tok, -1 if len(s.queue) == 0 else 0)

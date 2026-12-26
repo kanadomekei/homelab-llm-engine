@@ -1,4 +1,4 @@
-"""Text to tokens and back, and a conversation to the tokens that a model has learned. What it needs comes from models/shared/tokens.py."""
+"""Text to tokens and back. What it needs comes from models/shared/tokens.py."""
 
 from std.collections import Dict
 
@@ -7,7 +7,6 @@ from base.system import *
 from text.families.family import Family
 from text.families.known import family_of
 from text.letters import Composer, Cutter, Letters
-from text.template import render
 
 comptime NO_TOKEN = -1
 
@@ -75,12 +74,9 @@ struct Tokenizer(Movable):
     var cutter: Optional[Cutter]
     var composer: Optional[Composer]
     var family: Family
-    var bos: String
     var ends: List[Int]  # tokens after which the model waits
     var answer_ends: List[Int]  # those of them that end an answer, not a call
-    var efforts: Value
     var usual: Value  # how the model's makers pick tokens by chance
-    var template: Value
 
     def __init__(out self, folder: String, about: Value) raises:
         var file = Mapped(folder + "/tokens.bin")
@@ -103,16 +99,13 @@ struct Tokenizer(Movable):
         self.cutter = Cutter(numbers("kinds")) if "kinds" in arrays else Optional[Cutter]()
         self.composer = Composer(numbers("parts"), numbers("wholes"), numbers("classes")) if about["nfc"].true() else Optional[Composer]()
         self.family = family_of(about["style"].text)
-        self.bos = about["bos"].text
         self.ends = List[Int]()
         self.answer_ends = List[Int]()
         for i in range(len(about["ends"])):
             self.ends.append(about["ends"][i].number)
         for i in range(len(about["answer_ends"])):
             self.answer_ends.append(about["answer_ends"][i].number)
-        self.efforts = about["efforts"]
         self.usual = about["usual"]
-        self.template = about["template"]
         var marks = numbers("marks")
         self.file = file^
         self.is_mark_ = List[Bool](length=len(self.ends_of), fill=False)
@@ -267,31 +260,6 @@ struct Tokenizer(Movable):
         return self.encode(text)[0]
 
     # Conversations
-
-    def chat(self, messages: Value, tools: Value, effort: String) raises -> List[Int]:
-        """The tokens of a conversation, ready for the next answer.
-
-        `messages` as in OpenAI's API: {"role": ..., "content": text}, and for tools "tool_calls" (their arguments as objects),
-        "tool_call_id", and "reasoning_content" for the thoughts before a call. `tools`: their descriptions.
-        `effort`: how much to think, "none", "low", "medium" or "high". "" leaves it to the model.
-        """
-        var said = self.efforts[effort].own()
-        if tools.true():
-            said.put("tools", tools.copy())
-        var all = new_list()
-        for i in range(len(messages)):
-            var m = messages[i].own()
-            if not m.get("content").true():
-                m.put("content", "")
-            all.append(m^)
-        said.put("messages", self.family.arranged(all))
-        said.put("add_generation_prompt", Value.of(True))
-        said.put("bos_token", self.bos)
-        return self.encode(render(self.template, said))
-
-    def thinks_the_same(self, a: String, b: String) raises -> Bool:
-        """Whether these two efforts make no difference to the model."""
-        return self.efforts[a] == self.efforts[b]
 
     def instead_of_answer(self, tools: Bool) -> Tuple[Int, Int]:
         """The marks of a thought and of a call, if they can come in the place of an answer's first word, else -1."""

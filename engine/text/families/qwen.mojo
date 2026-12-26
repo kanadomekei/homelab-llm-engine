@@ -1,7 +1,7 @@
 """Qwen3.6 and Qwen4: calls like <tool_call><function=weather><parameter=city>\\nOslo\\n</parameter></function></tool_call>."""
 
 from base.json import *
-from text.families.family import Family, as_it_is
+from text.families.family import Family
 from text.letters import Cutter, LETTER, Letters, MARK
 from text.pieces import *
 
@@ -11,7 +11,6 @@ def qwen() -> Family:
         thought=("<think>", "</think>"),
         call=("<tool_call>", "</tool_call>"),
         cut=cut,
-        arranged=as_it_is,
         begin_call=begin_call,
         calls=calls,
         empty_lines=True,

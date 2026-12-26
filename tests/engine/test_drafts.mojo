@@ -77,26 +77,23 @@ def main() raises:
         checks.as_good(String("drafts of which ", describe(right), " tokens are right"), ours, first(whole, n), first(usual, n), len(one.prompt), len(one.prompt))
 
     # how much time they save, or cost
-    def write(text: String, chance: Float64) raises {mut e, imm tok}:
+    def write(name: String, prompt: String, chance: Float64) raises {mut e, imm tok}:
         var times = List[Float64]()
         var said = List[String]()
         for on in [False, True, False]:  # the first time only brings the experts it needs to VRAM
             e.forget()
             e.drafts = on
-            var m = new_object()
-            m.put("role", "user")
-            m.put("content", text)
-            var a = Answering(e, tok, tok.chat(Value.of([m^]), Value(), "none"), 300, Picker(chance, start=1))
+            var a = Answering(e, tok, tok.encode(prompt), 300, Picker(chance, start=1))
             while not a.finished:
                 _ = a.next(e, tok)
             times.append(a.token_ms())
             said.append(tok.decode_all(a.written))
         e.drafts = True
-        print(t"     {tenths(times[2])} -> {tenths(times[1])} ms a token at temperature {chance},", "the same text" if said[2] == said[1] else "another text", "for:", String(text.split("\n")[0]))
+        print(t"     {tenths(times[2])} -> {tenths(times[1])} ms a token at temperature {chance},", "the same text" if said[2] == said[1] else "another text", "for", name)
 
-    var code = String("def area(shape):\n    if shape.kind == 'circle':\n        return 3.14 * shape.radius ** 2\n    if shape.kind == 'square':\n        return shape.side ** 2\n    raise ValueError(shape.kind)\n")
-    write("Repeat this program, and add a triangle to it. Only the program:\n" + code, 0)
-    write("Repeat this program, and add a triangle to it. Only the program:\n" + code, 0.7)
-    write("日本の四季について、300字くらいで説明してください。", 0)
-    write("Invent a short story about a lighthouse.", 0)
+    var prompts = parse(read_text(String(argv()[4])))  # from cli/src/checks.rs
+    write("changing a program", prompts[0].text, 0)
+    write("changing a program", prompts[0].text, 0.7)
+    write("a text about the seasons", prompts[1].text, 0)
+    write("a story", prompts[2].text, 0)
     checks.end()

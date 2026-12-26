@@ -5,7 +5,7 @@ from base.system import *
 from memory.layers import ALL, Memory
 from runtime.weights import block
 
-comptime VERSION = 4  # of the prepared files; the same as in models/__main__.py and cli/src/prepared.rs
+comptime VERSION = 5  # of the prepared files; the same as in models/__main__.py and cli/src/prepared.rs
 
 
 struct Tensor(Copyable, Movable):

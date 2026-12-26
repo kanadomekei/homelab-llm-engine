@@ -10,6 +10,8 @@ http-body-util = "0.1"  # reading and passing on what requests and answers conta
 hyper = { version = "1", features = ["client", "http1", "server"] }  # HTTP
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"  # signals, and whether there is a terminal
+minijinja = { version = "3.1", default-features = false, features = ["adjacent_loop_items", "builtins", "loop_controls", "macros", "preserve_order"] }  # the models' chat templates
+minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }  # and the methods of Python's values in them
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }  # what is handed on to a model stays as it was written
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }  # many things at a time
 

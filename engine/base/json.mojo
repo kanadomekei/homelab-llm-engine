@@ -1,4 +1,4 @@
-"""JSON, and the values a chat template works with."""
+"""JSON."""
 
 from std.memory import ArcPointer
 
@@ -9,7 +9,7 @@ comptime REAL = 3
 comptime TEXT = 4
 comptime LIST = 5
 comptime OBJECT = 6
-comptime MISSING = 7  # what a template gets for a name that does not exist
+comptime MISSING = 7  # what an object has under a name that is not there
 comptime DEEPEST = 200  # lists in lists
 
 

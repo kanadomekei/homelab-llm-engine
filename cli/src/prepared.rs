@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::Problem;
 
-pub const VERSION: u64 = 4; // of prepared models; the same as in models/__main__.py and engine/runtime/model.mojo
+pub const VERSION: u64 = 5; // of prepared models; the same as in models/__main__.py and engine/runtime/model.mojo
 
 /// `ready.json`, which models/ writes last: without it a folder is not complete.
 pub struct Ready {
