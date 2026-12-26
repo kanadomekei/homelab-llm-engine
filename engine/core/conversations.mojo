@@ -122,6 +122,8 @@ struct Conversations(Movable):
     var kept: List[Kept]  # the other conversations, the last used at the end
     var numbers: Int  # return points so far
     var disk_dir: String  # SSD prefix cache folder, "" when disabled
+    var fixed_snap: List[Here]  # GPU snapshot of fixed-size (DeltaNet) memories for speculative rollback
+    var snap_pos: Int  # conversation position captured in `fixed_snap`
 
     def __init__(out self, gpu: DeviceContext[], var memory: List[Here], var about: List[Memory], near: List[Bool], window: Int, limit: Int, var disk_dir: String = ""):
         self.gpu = gpu
@@ -154,7 +156,30 @@ struct Conversations(Movable):
         self.kept = List[Kept]()
         self.numbers = 0
         self.disk_dir = disk_dir^
+        self.fixed_snap = List[Here]()
+        self.snap_pos = 0
         open_disk_dir(self.disk_dir)
+
+    def snapshot_fixed(mut self) raises:
+        """Copies fixed-size (DeltaNet/Pairs) VRAM buffers to a GPU snapshot before speculative verification."""
+        if not self.fixed:
+            return
+        if len(self.fixed_snap) == 0:
+            for l in self.near:
+                self.fixed_snap.append(self.gpu.enqueue_create_buffer[DType.uint8](self.about[l].size()))
+        for i in range(len(self.near)):
+            self.fixed_snap[i].enqueue_copy_from(self.memory[self.near[i]])
+        self.snap_pos = self.oldest
+
+    def restore_fixed(mut self) raises:
+        """Restores fixed-size VRAM buffers and conversation position from the last speculative snapshot."""
+        if not self.fixed or len(self.fixed_snap) == 0:
+            return
+        for i in range(len(self.near)):
+            self.memory[self.near[i]].enqueue_copy_from(self.fixed_snap[i])
+        self.oldest = self.snap_pos
+        if len(self.held) > self.snap_pos:
+            self.held.shrink(self.snap_pos)
 
     def save_disk(mut self) raises:
         """Persists the current conversation's KV state to SSD so restarts or model switches skip prefill."""

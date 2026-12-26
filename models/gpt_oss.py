@@ -132,17 +132,18 @@ def max_config(c, max_len, mesh):
         intermediate_size=c.ffn,
         swiglu_limit=7.0,
         kv_params=MultiKVCacheParams.from_params({kind: memory for kind in KINDS.values()}),
-        return_logits=ReturnLogits.LAST_TOKEN,
+        return_logits=ReturnLogits.VARIABLE,
     )
 
 
-def run(model, rows, conversation, offsets):
-    return model(rows, conversation, conversation, None, offsets).next_token_logits
+def run(model, rows, conversation, offsets, return_n_logits):
+    return model(rows, conversation, conversation, return_n_logits, offsets).logits
 
 
 class GptOss(Borrowed):
     Config = Config
     working = 140_000
+    speculative = True
     pack = staticmethod(pack_mx)
 
     def build(self):
@@ -154,7 +155,7 @@ class GptOss(Borrowed):
                 layer.self_attn.__class__ = OwnAttention
                 layer.self_attn.replace(l, c)
                 layer.mlp = CachedExperts(layer.mlp, l, c, places, F32, CLAMPED, form=MXFP4)
-            return Whole(m, places, run)
+            return Whole(m, places, run, speculative=True)
 
     def weights(self):
         f = self.file

@@ -12,6 +12,7 @@ from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.nn.sequential import ModuleList
+from max.pipelines.architectures.gpt_oss_modulev3.gpt_oss import gather_variable_rows
 from max.pipelines.architectures.qwen3_5_modulev3.layers.norm import RMSNorm
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
@@ -169,20 +170,22 @@ class Layer(Module):
 
 
 class Model(Module):
-    def __init__(self, c, places):
+    def __init__(self, c, places, mesh):
         super().__init__()
+        self.mesh = mesh
         self.layers = ModuleList([Layer(l, c, places) for l in range(c.layers)])
         self.norm = RMSNorm(c.dim, eps=c.eps, dtype=F32, weight_offset=0.0)
         self.head = Linear8(c.vocab, c.dim, F32)
 
-    def forward(self, x, conversation):
+    def forward(self, x, conversation, offsets, return_n_logits):
         for layer in self.layers:
             x = layer(x, conversation)
-        return self.head(self.norm(x[-1:]))
+        rows, _ = gather_variable_rows(x, offsets, return_n_logits, self.mesh)
+        return self.head(self.norm(rows))
 
 
-def run(model, rows, conversation, offsets):
-    return model(rows, conversation)
+def run(model, rows, conversation, offsets, return_n_logits):
+    return model(rows, conversation, offsets, return_n_logits)
 
 
 def linear_extra(f, blk, eps):
@@ -202,12 +205,13 @@ SMALL = {
 class Qwen36(Borrowed):
     Config = Config
     working = 250_000
+    speculative = True
     pack = staticmethod(pack_k)
 
     def build(self):
         mesh, places = DeviceMesh((self.dev,), (1,), ("tp",)), {}
         with F.lazy(), default_dtype(F32), default_device(mesh):
-            return Whole(Model(self.c, places), places, run)
+            return Whole(Model(self.c, places, mesh), places, run, speculative=True)
 
     def weights(self):
         f, c = self.file, self.c

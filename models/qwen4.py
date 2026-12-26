@@ -15,6 +15,7 @@ from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.nn.sequential import ModuleList
+from max.pipelines.architectures.gpt_oss_modulev3.gpt_oss import gather_variable_rows
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
@@ -207,34 +208,39 @@ class Layer(Module):
 
 
 class Model(Module):
-    def __init__(self, c, places):
+    def __init__(self, c, places, mesh):
         super().__init__()
+        self.mesh = mesh
         self.rows, self.dim = c.rows, c.dim
         self.layers = ModuleList([Layer(l, c, places) for l in range(c.layers)])
         self.last = Mixer(c, last=True)
         self.head = Linear8(c.vocab, c.dim, F32)
 
-    def forward(self, x, conversation):
+    def forward(self, x, conversation, offsets, return_n_logits):
         conversation.beside = x[:, self.dim :]
         x = F.concat([x[:, : self.dim]] * self.rows, axis=-1)
         for layer in self.layers:
             x = layer(x, conversation)
-        return self.head(self.last(x[-1:])[0])
+        rows, _ = gather_variable_rows(x, offsets, return_n_logits, self.mesh)
+        return self.head(self.last(rows)[0])
 
 
-def run(model, rows, conversation, offsets):
-    return model(rows, conversation)
+def run(model, rows, conversation, offsets, return_n_logits):
+    return model(rows, conversation, offsets, return_n_logits)
 
 
 class Qwen4(Borrowed):
     Config = Config
     working = 600_000
+    speculative = True
     pack = staticmethod(pack_k)
 
     def build(self):
         mesh, places = DeviceMesh((self.dev,), (1,), ("tp",)), {}
         with F.lazy(), default_dtype(F32), default_device(mesh):
-            return Whole(Model(self.c, places), places, run, memories=len(self.c.fixed))
+            return Whole(
+                Model(self.c, places, mesh), places, run, memories=len(self.c.fixed), speculative=True
+            )
 
     def weights(self):
         f, c, out = self.file, self.c, {}

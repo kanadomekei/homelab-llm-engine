@@ -71,9 +71,11 @@ struct Answering(Movable):
         else:
             var by_chance = self.picker.chance or Bool(self.form) or len(self.openings) > 0
             var pos = self.tokens() + n - 1
-            if not by_chance and e.speculative and not e.past.fixed and n + VERIFY <= self.most and pos + VERIFY < e.length:
+            if not by_chance and e.speculative and n + VERIFY <= self.most and pos + VERIFY < e.length:
                 var draft = propose(self.reading.ids, self.written)
                 if len(draft) == VERIFY:
+                    if e.past.fixed:
+                        e.past.snapshot_fixed()
                     e.step(Span(draft), pos, False)
                     var out = List[Piece]()
                     var accepted = 0
@@ -87,8 +89,13 @@ struct Answering(Movable):
                         self.finished = self.complete or len(self.written) >= self.most or pos + accepted >= e.length
                         if self.finished or k + 1 == VERIFY or pred != draft[k + 1]:
                             break
-                    if len(e.past.held) > pos + accepted:
-                        e.past.held.shrink(pos + accepted)
+                    if accepted < VERIFY:
+                        if e.past.fixed:
+                            e.past.restore_fixed()
+                            if not self.finished:
+                                e.step(Span(draft)[0:accepted], pos, False)
+                        elif len(e.past.held) > pos + accepted:
+                            e.past.held.shrink(pos + accepted)
                     return out^
             e.step([self.written[n - 1]], pos, by_chance)
         var token = self.pick(e, tok)

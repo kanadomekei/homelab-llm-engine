@@ -169,6 +169,10 @@ struct Engine(Movable):
         about.set_length(length)
         self.length = length
         var fixed = about.memory_bytes() + about.chunk * about.working + about.weight_bytes
+        if speculative and about.speculative:
+            for m in about.memories:
+                if m.fixed():
+                    fixed += m.size()
         self.slots = slots
         if not slots:
             var each = len(about.expert_files) * (about.expert_bytes(0) + about.expert_bytes(1))
