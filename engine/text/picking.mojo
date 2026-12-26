@@ -1,7 +1,7 @@
 """Picks the next token from the logits: the likeliest, or one by chance, the likelier the oftener."""
 
 from std.math import exp, log
-from std.random import random_float64, seed
+from std.time import perf_counter_ns
 
 from base.json import Value
 
@@ -62,6 +62,31 @@ def likeliest(logits: Logits, n: Int) -> List[Int]:
     return in_order(logits, all^, n)
 
 
+def the_likeliest(logits: Logits) -> Int:
+    var best = highest(logits)
+    for i in range(len(logits)):
+        if logits[i] == best:
+            return i
+    return 0  # not a number anywhere
+
+
+struct Chance(Movable):
+    """Random numbers of its own, so that one answer does not change another's (SplitMix64)."""
+
+    var state: UInt64
+
+    def __init__(out self, start: Int):
+        self.state = UInt64(start) if start >= 0 else UInt64(perf_counter_ns())
+
+    def next(mut self) -> Float64:
+        """From 0 up to, but never, 1."""
+        self.state += 0x9E3779B97F4A7C15
+        var x = self.state
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EB
+        return Float64((x ^ (x >> 31)) >> 11) / Float64(1 << 53)
+
+
 struct Picker(Movable):
     """The lower the temperature, the likelier the likeliest. Of the others only these stay: the `top_k` likeliest (0: all), as many as
     together reach `top_p`, and those at least `min_p` times as likely as the likeliest."""
@@ -71,6 +96,7 @@ struct Picker(Movable):
     var top_k: Int
     var top_p: Float64
     var min_p: Float64
+    var random: Chance
 
     def __init__(out self, temperature: Float64 = 0, top_k: Int = 0, top_p: Float64 = 1, min_p: Float64 = 0, start: Int = -1):
         """`start`: the same number gives the same answer again; -1 for a new one each time."""
@@ -79,18 +105,12 @@ struct Picker(Movable):
         self.top_k = top_k
         self.top_p = top_p
         self.min_p = min_p
-        if start >= 0:
-            seed(start)
-        else:
-            seed()
+        self.random = Chance(start)
 
-    def pick(self, logits: Logits) -> Int:
-        var best = highest(logits)
+    def pick(mut self, logits: Logits) -> Int:
         if not self.chance:
-            for i in range(len(logits)):
-                if logits[i] == best:
-                    return i
-            return 0  # not a number anywhere
+            return the_likeliest(logits)
+        var best = highest(logits)
         var least = max(log(self.min_p) if self.min_p > 0 else -20.0, -20.0)  # e**-20: all of them together would not matter
         var floor = best + Float32(least * self.temperature)
         if not self.top_k and self.top_p >= 1:
@@ -108,7 +128,7 @@ struct Picker(Movable):
                 if found >= self.top_p * all:
                     break
         if len(near) == 0:
-            return Picker().pick(logits)
+            return the_likeliest(logits)
         near = in_order(logits, near^, self.top_k if self.top_k else len(near))
         var reached = List[Float64](capacity=len(near))
         var sum = 0.0
@@ -122,7 +142,7 @@ struct Picker(Movable):
             while n < len(near) - 1 and reached[n] < enough:
                 n += 1
             n += 1
-        var x = random_float64() * reached[n - 1]
+        var x = self.random.next() * reached[n - 1]
         for i in range(n):
             if reached[i] > x:
                 return near[i]
@@ -144,7 +164,7 @@ struct Picker(Movable):
                 out += Float64(exp((logits[k] - best) * by))
         return out
 
-    def any_above(self, logits: Logits, best: Float32, floor: Float32) -> Int:
+    def any_above(mut self, logits: Logits, best: Float32, floor: Float32) -> Int:
         """One of all tokens above `floor`: first finds its part of the vocabulary, then the token there."""
         comptime PART = 1024
         var reached = List[Float64](capacity=len(logits) // PART + 1)
@@ -152,7 +172,7 @@ struct Picker(Movable):
         for begin in range(0, len(logits), PART):
             sum += self.shares(logits, best, floor, begin, min(begin + PART, len(logits)))
             reached.append(sum)
-        var x = random_float64() * sum
+        var x = self.random.next() * sum
         for part in range(len(reached)):
             if reached[part] > x:
                 var at = reached[part - 1] if part else 0.0
@@ -165,4 +185,4 @@ struct Picker(Movable):
                             return i
                 if last >= 0:
                     return last
-        return Picker().pick(logits)
+        return the_likeliest(logits)

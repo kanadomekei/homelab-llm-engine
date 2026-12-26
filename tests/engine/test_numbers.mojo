@@ -30,7 +30,7 @@ def main() raises:
         with open(cases + ".logits.new", "w") as f:
 
             def keep() raises {mut f, imm e, imm vocab}:
-                f.write_bytes(Span[UInt8, MutUntrackedOrigin](unsafe_ptr=Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(e.logits.unsafe_ptr())), length=4 * vocab))
+                f.write_bytes(Span[UInt8, MutUntrackedOrigin](unsafe_ptr=Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(e.runner.logits.unsafe_ptr())), length=4 * vocab))
 
             e.step(Span(ids)[:READ], 0)
             keep()
@@ -48,7 +48,7 @@ def main() raises:
     def differ(step: Int) {imm} -> Int:
         var n = 0
         for i in range(vocab):
-            n += Int(e.logits[i] != peek[DType.float32](right.address, step * vocab + i))
+            n += Int(e.runner.logits[i] != peek[DType.float32](right.address, step * vocab + i))
         return n
 
     var bad = 0

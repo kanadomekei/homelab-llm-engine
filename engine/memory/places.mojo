@@ -60,12 +60,14 @@ struct Kept(Copyable, Movable):
     var asked: Int  # where its last question ended
     var saved: List[There]
     var points: List[Point]
+    var number: Int  # its own
 
-    def __init__(out self, var tokens: List[Int], asked: Int, var saved: List[There], var points: List[Point]):
+    def __init__(out self, var tokens: List[Int], asked: Int, var saved: List[There], var points: List[Point], number: Int = 0):
         self.tokens = tokens^
         self.asked = asked
         self.saved = saved^
         self.points = points^
+        self.number = number
 
 
 struct Found(Copyable, Movable):

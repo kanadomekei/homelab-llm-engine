@@ -7,6 +7,7 @@ Usage: test_room PREPARED_FOLDER MODEL.gguf
 from std.sys import argv
 
 from follow import *
+from runtime.runner import TRIED
 
 
 def main() raises:

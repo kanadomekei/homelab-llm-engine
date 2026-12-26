@@ -44,7 +44,7 @@ struct Tally(Movable):
 
     def add(mut self, e: Engine, top: Value, its: Float64, its_same: Bool) raises:
         """`top`: llama.cpp's [token, log-probability] pairs, the likeliest first. `its`: how far it is from itself here; -1 if not known."""
-        var logits = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(e.logits.unsafe_ptr())), length=e.about.vocab)
+        var logits = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(e.runner.logits.unsafe_ptr())), length=e.about.vocab)
         var best = Float64(highest(logits))
         var sum = 0.0
         for v in logits:
@@ -94,9 +94,9 @@ struct Tally(Movable):
 
 def different_experts(e: Engine) raises -> Tuple[Int, Int]:
     """How many matrices are in the slots, and how many of them are not the same as in RAM."""
-    var state = e.gpu.enqueue_create_host_buffer[DType.int32](e.about.layers * STATE_WIDTH)
+    var state = e.runner.gpu.enqueue_create_host_buffer[DType.int32](e.about.layers * STATE_WIDTH)
     state.enqueue_copy_from(e.experts.state)
-    e.gpu.synchronize()
+    e.runner.gpu.synchronize()
     var held = 0
     var wrong = 0
     var with_experts = len(e.about.expert_files)
@@ -104,9 +104,9 @@ def different_experts(e: Engine) raises -> Tuple[Int, Int]:
     for l in range(with_experts):
         for part in range(2):
             var n = e.about.expert_bytes(part)
-            var pool = e.gpu.enqueue_create_host_buffer[DType.uint8](e.experts.slots * n)
+            var pool = e.runner.gpu.enqueue_create_host_buffer[DType.uint8](e.experts.slots * n)
             pool.enqueue_copy_from(e.experts.here[2 * l + part])
-            e.gpu.synchronize()
+            e.runner.gpu.synchronize()
             for slot in range(e.experts.slots):
                 var owner = Int(state[row + l * STATE_WIDTH + slot])  # the expert's number plus one, 0 for an empty slot
                 if owner:

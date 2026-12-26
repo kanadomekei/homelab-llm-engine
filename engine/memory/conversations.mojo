@@ -24,7 +24,7 @@ struct Conversations(Movable):
     var now: Now  # the conversation in VRAM
     var marked: Int  # its length at `mark`
     var kept: List[Kept]  # the others; the last used at the end
-    var numbers: Int  # return points so far
+    var numbers: Int  # return points and kept conversations so far
     var disk: Disk
 
     def __init__(out self, var layers: Layers, limit: Int, var disk: Disk):
@@ -126,7 +126,7 @@ struct Conversations(Movable):
             # it is now the last one used
             var rest = List[Kept]()
             for k in self.kept:
-                if len(k.tokens) != len(kept.tokens) or common(k.tokens, kept.tokens) != len(k.tokens):
+                if k.number != kept.number:
                     rest.append(k.copy())
             rest.append(kept.copy())
             self.kept = rest^
@@ -161,7 +161,8 @@ struct Conversations(Movable):
         var points = self.now.points.copy()
         for p in new:
             points.append(self.new_point(p[0], p[1]))
-        self.kept.append(Kept(self.now.held.copy(), self.now.asked, self.layers.saved(self.layers.far, 0, n), points^))
+        self.numbers += 1
+        self.kept.append(Kept(self.now.held.copy(), self.now.asked, self.layers.saved(self.layers.far, 0, n), points^, self.numbers))
 
     # The SSD
 
@@ -228,7 +229,7 @@ struct Conversations(Movable):
                 var points = self.now.points.copy()
                 for p in self.now.last_points():
                     points.append(self.new_point(p[0], p[1]))
-                self.write(place[0], Kept(self.now.held.copy(), self.now.asked, [], points^))
+                self.write(place[0], Kept(self.now.held.copy(), self.now.asked, [], points^), from_vram=True)
                 written += 1
         for i in range(len(self.kept) - 1, -1, -1):
             if len(taken) == SLOTS or written >= most:
@@ -243,8 +244,8 @@ struct Conversations(Movable):
                 written += 1
         return written
 
-    def write(mut self, slot: Int, k: Kept) raises:
-        """`k` without `saved` is the conversation in VRAM."""
+    def write(mut self, slot: Int, k: Kept, from_vram: Bool = False) raises:
+        """`from_vram`: `k` is the conversation there, and has no `saved`."""
         var n = len(k.tokens)
         var firsts = List[Int]()
         var ends = List[Int]()
@@ -256,7 +257,7 @@ struct Conversations(Movable):
 
         def layers(mut w: Writer) raises {imm}:
             write_all(w, k.saved)
-            if not len(k.saved):
+            if from_vram:
                 for l in self.layers.far:
                     var one = self.layers.saved([l], 0, n)  # one at a time: there may not be RAM for all
                     self.layers.gpu.synchronize()
@@ -270,6 +271,30 @@ struct Conversations(Movable):
         self.disk.look_at(slot)
 
     # While the engine reads and writes
+
+    def piece(mut self, at: Int, begun: Int, n: Int, most: Int, pieces: Int) -> Int:
+        """Of a conversation of `n` tokens, those before `begun` were known and those before `at` have been read, in so many `pieces`. Up to
+        where the next piece goes: so that there can be return points where a later conversation may go on."""
+        var stop = self.stop(begun, n)
+        var end = min(at + most, n)
+        if at < stop:
+            end = min(end, stop)
+        if at < self.now.shared:
+            end = min(end, self.now.shared)
+        if at > begun and (pieces % self.sparse == 0 or at == stop):
+            self.now.wish(at)
+        return end
+
+    def piece_read(mut self, end: Int, begun: Int, n: Int):
+        """After it."""
+        if end == n:
+            self.now.wish(self.stop(begun, n))
+        if end == self.now.shared:
+            self.now.wish(end)
+
+    def stop(self, begun: Int, n: Int) -> Int:
+        """The last few tokens are read apart, if the next question may go back to where they begin."""
+        return max(n - self.tail, begun)
 
     def overwrite(mut self, start: Int, end: Int) raises:
         """Called before the positions from `start` to `end` are written."""

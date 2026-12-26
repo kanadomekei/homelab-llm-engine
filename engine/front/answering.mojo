@@ -5,8 +5,9 @@ from std.math import isnan
 from base.json import Value
 from base.system import seconds
 from front.drafts import Drafts
-from runtime.engine import Engine, TRIED
+from runtime.engine import Engine
 from runtime.reading import Reading
+from runtime.runner import TRIED
 from text.forms import Form
 from text.picking import Logits, Picker
 from text.readers import AnswerReader, Piece

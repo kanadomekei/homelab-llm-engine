@@ -67,9 +67,15 @@ def main() raises:
     var same = True
     for i in range(20):
         same = same and a.pick(here) == x[i]
+    var always = Picker()
+    var other = Picker(1.0, start=6)
+    a = Picker(1.0, start=5)
+    for i in range(20):  # another answer in between changes nothing
+        _ = other.pick(here)
+        same = same and a.pick(here) == x[i]
     var t = seconds()
     for _ in range(1000):
-        same = same and Picker().pick(here) == order[0]
+        same = same and always.pick(here) == order[0]
     print("OK  " if same else "FAIL", "the same start gives the same answer, and without chance the likeliest, in", seconds() - t, "ms")
     _ = logits^
     if bad or not same:

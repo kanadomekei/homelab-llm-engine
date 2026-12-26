@@ -6,6 +6,7 @@ Usage: test_drafts PREPARED_FOLDER MODEL.gguf ANSWERS_LONG.json
 from std.sys import argv
 
 from follow import *
+from runtime.runner import TRIED
 from front.answering import Answering
 from front.drafts import repeated
 from text.picking import Picker
