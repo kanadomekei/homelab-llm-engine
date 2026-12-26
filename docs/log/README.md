@@ -30,6 +30,7 @@ git show 0919d65:engine/engine.py
 | 記録 | 内容 |
 |---|---|
 | [redesign.md](redesign.md) | 会話の記憶、窓口、準備、フォルダーを作り直した（2026-12-26） |
+| [qwen4.md](qwen4.md) | Qwen4の答えがllama.cppとずれる原因を調べ、検査の基準を直した（2026-12-26） |
 | [feasibility.md](feasibility.md) | ゼロベース改善案 6 件の実現可能性と実測（MAX 26.8 / Mojo 1.3 / RTX 4070） |
 | [mojo-only.md](mojo-only.md) | 普段の実行をPythonからMojoへ移した |
 | [server.md](server.md) | エンジンの起動、切り替え、停止をするサーバーをRustで作った。長時間の試験 |

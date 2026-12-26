@@ -1,9 +1,12 @@
 """Records llama.cpp's answers, with the 20 likeliest tokens at every step, for test_answers.mojo and test_reuse.mojo.
 
-Usage: pixi run reference MODEL        writes data/cases/MODEL/answers.json (tests/prompts.json, 128 tokens each) and answers_long.json
+Usage: pixi run reference MODEL [again]        writes data/cases/MODEL/answers.json (tests/prompts.json, 128 tokens each) and answers_long.json
 (five prompts of 800 to 3,000 tokens, cut from old versions of this repository's own files, 64 tokens each).
 
 It runs llama.cpp in a container for a few minutes, with about 7 GB of VRAM (Gemma 4). The K/V cache is not rounded.
+It also notes how far llama.cpp is from itself when it reads everything up to a step in one go: some models (Qwen4) change their answers
+with the smallest rounding, and nobody can be asked to be nearer to llama.cpp than it is to itself. `again` keeps the answers that are
+there and only notes this.
 LLAMA_CONTAINER: the command to use instead of docker.
 """
 
@@ -15,6 +18,8 @@ from pathlib import Path
 from benchmarks.llama_server import LlamaServer, find_model, limits, room_for
 
 ROOT = Path(__file__).resolve().parents[1]
+EVERY = 4  # one of so many steps is read again
+LIKELY = -7.0  # as in test_answers.mojo
 
 ARGS = "-ngl all -cmoe --moe-cache-mib 3713 -lm none -b 2048 -ub 2048 --ctx-size 4096 --parallel 1 --jinja --no-webui"
 
@@ -65,8 +70,24 @@ def record(server, name, question, new):
     return {"id": name, "text": text, "prompt": ids, "ids": [s["id"] for s in steps], "top": top}
 
 
+def wavering(server, row):
+    """[step, how far the log-probabilities are apart, whether the likeliest token is the same] for some of the steps.
+
+    `apart` as in test_answers.mojo.
+    """
+    out = []
+    for i in range(EVERY - 1, len(row["ids"]), EVERY):
+        r = server.complete(row["prompt"] + row["ids"][:i], 1, n_probs=200)
+        now = [(t["id"], t["logprob"]) for t in r["completion_probabilities"][0]["top_logprobs"]]
+        there, least = dict(now), now[-1][1]
+        apart = [abs(there.get(t, least) - p) for t, p in row["top"][i] if p > LIKELY]
+        out.append([i, sum(apart) / max(len(apart), 1), now[0][0] == row["top"][i][0][0]])
+    print(f"{row['id']:12s} off from itself by {sum(o[1] for o in out) / len(out):.3f}", flush=True)
+    return out
+
+
 def main():
-    gguf = find_model(sys.argv[1])
+    gguf, again = find_model(sys.argv[1]), sys.argv[2:] == ["again"]
     out = ROOT / "data/cases" / gguf.stem
     out.mkdir(parents=True, exist_ok=True)
     with LlamaServer(
@@ -74,8 +95,14 @@ def main():
     ) as server:
         short = json.loads((ROOT / "tests/prompts.json").read_text())
         for name, prompts, new in ("answers", short, 128), ("answers_long", long_prompts(server), 64):
-            rows = [record(server, p["id"], p["text"], new) for p in prompts]
-            (out / f"{name}.json").write_text(json.dumps(rows))
+            file = out / f"{name}.json"
+            if again:
+                rows = json.loads(file.read_text())
+            else:
+                rows = [record(server, p["id"], p["text"], new) for p in prompts]
+            for row in rows:
+                row["wavering"] = wavering(server, row)
+            file.write_text(json.dumps(rows))
 
 
 main()

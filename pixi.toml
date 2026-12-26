@@ -49,7 +49,7 @@ test-memory = { cmd = "python tests/memory.py", description = "Whether a running
 test-alone = { cmd = "tests/without_python.sh", depends-on = ["_cli"], description = "Whether the engine runs in plain Ubuntu, without Python: MODEL" }
 layers = { cmd = "data/cargo/release/server limit python tests/layers.py", depends-on = ["_cli"], env = { MEM = "20", WATCH = "1" }, description = "Compares a new model layer by layer with a plain calculation: MODEL [LAYERS]" }
 cases = { cmd = "python tests/make_cases.py", description = "Records a model's own tokenizer and chat template for the tests: MODEL.gguf TOKENIZER.json NAME" }
-reference = { cmd = "python tests/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL" }
+reference = { cmd = "python tests/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL [again]" }
 bench = { cmd = "python benchmarks/servers.py", description = "Times a running server: [URL] [KEY] [ROUNDS]" }
 bench-llama = { cmd = "python benchmarks/servers_llama.py", depends-on = ["_cli"], description = "The same for llama.cpp: MODEL CACHE_MIB [ROUNDS]" }
 lint = { cmd = "ruff check . && ruff format --check .", description = "Looks for mistakes in the Python code" }
