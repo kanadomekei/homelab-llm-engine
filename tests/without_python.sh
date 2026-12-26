@@ -2,7 +2,7 @@
 # Runs the compiled engine in plain Ubuntu, which has neither Python nor Mojo: only the libraries it needs are copied. It needs docker.
 # Usage: pixi run test-alone MODEL    (the model must be prepared)
 set -euo pipefail
-R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; FILE="$("$R/scripts/model.sh" find "${1:?which model?}")"; NAME="$(basename "$FILE" .gguf)"
+R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; FILE="$("$R/data/cargo/release/server" model-find "${1:?which model?}")"; NAME="$(basename "$FILE" .gguf)"
 BIN="$R/data/bin/llm"; OUT="$R/data/tests/alone"; L="$CONDA_PREFIX/lib"; rm -rf "$OUT"; mkdir -p "$OUT/lib" "$OUT/share"
 # cuBLAS is opened only while the graph runs, so ldd does not show it
 for F in "$L/libmax.so" "$L/libcublas.so.13" $(ldd "$L/libmax.so" "$L/libcublas.so.13" "$BIN" | grep -o "=> $CONDA_PREFIX/[^ ]*" | cut -c4- | sort -u); do cp -Lf "$F" "$OUT/lib/"; done

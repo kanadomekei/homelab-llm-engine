@@ -16,7 +16,7 @@ IMAGE = "ghcr.io/mostlygeek/llama-swap@" + DIGEST
 
 def find_model(name):
     """A GGUF file, by its path or a part of its name."""
-    ask = [str(Path(__file__).resolve().parents[1] / "scripts/model.sh"), "find", name]
+    ask = [str(Path(__file__).resolve().parents[1] / "data/cargo/release/server"), "model-find", name]
     return Path(subprocess.run(ask, check=True, stdout=subprocess.PIPE, text=True).stdout.strip())
 
 

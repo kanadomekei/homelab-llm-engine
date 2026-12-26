@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Behaves like `scripts/llm.sh serve FILE --port N`, but has no model: always the same answer, and a long one for long questions."""
+"""Behaves like `server serve FILE --port N`, but has no model: always the same answer, and a long one for long questions."""
 
 import json
 import os

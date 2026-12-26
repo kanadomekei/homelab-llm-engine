@@ -109,7 +109,10 @@ def plain_model(name):
 
 def main(name, layers=8):
     path = subprocess.run(
-        [ROOT / "scripts/model.sh", "find", name], check=True, capture_output=True, text=True
+        [ROOT / "data/cargo/release/server", "model-find", name],
+        check=True,
+        capture_output=True,
+        text=True,
     )
     path = path.stdout.strip()
     e = model_class(path)()

@@ -10,7 +10,7 @@
 #   working    (only when named) not a check: measures how much VRAM each token takes that is read at once, for models/
 # A running server is checked by `pixi run test-server`.
 set -euo pipefail
-R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; FILE="$("$R/scripts/model.sh" find "${1:?which model?}")"; NAME="$(basename "$FILE" .gguf)"
+R="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; CLI="$R/data/cargo/release/server"; FILE="$("$CLI" model-find "${1:?which model?}")"; NAME="$(basename "$FILE" .gguf)"
 OUT="$R/data/tests"; CASES="$R/data/cases/$NAME"; READY="$R/data/prepared/$NAME"; mkdir -p "$OUT" "$CASES"
 RAM="$(grep -oE '"ram": ?[0-9]+' "$READY/model.json" 2>/dev/null | grep -oE '[0-9]+' || echo $(($(stat -c %s "$FILE") / 1000000000)))"
 MEM="${MEM:-$((RAM + 9))}"; export MEM WATCH=1
@@ -20,7 +20,7 @@ if [ $# -lt 2 ]; then set -- "$1" kernels picking forms text answers reuse numbe
 for WHAT in "${@:2}"; do
   echo "== $WHAT"
   FROM="$R/tests/test_$WHAT.mojo"; if [ "$WHAT" = working ]; then FROM="$R/benchmarks/working.mojo"; fi
-  "$R/scripts/limited.sh" mojo build -I "$R/engine" -I "$R" "$FROM" -o "$OUT/test_$WHAT" </dev/null
+  "$CLI" limit mojo build -I "$R/engine" -I "$R" "$FROM" -o "$OUT/test_$WHAT" </dev/null
   case "$WHAT" in
     kernels | picking) GIVE=() ;;
     forms) GIVE=("$R/tests/cases/forms.json") ;;
@@ -30,6 +30,6 @@ for WHAT in "${@:2}"; do
     working) GIVE=("$READY" "$FILE") ;;
     numbers) GIVE=("$READY" "$FILE" "$CASES/numbers") ;;
   esac
-  "$R/scripts/limited.sh" "$OUT/test_$WHAT" "${GIVE[@]}" </dev/null
+  "$CLI" limit "$OUT/test_$WHAT" "${GIVE[@]}" </dev/null
   if [ -e "$CASES/numbers.logits.new" ]; then mv "$CASES/numbers.logits.new" "$CASES/numbers.logits"; fi
 done

@@ -102,8 +102,13 @@ impl Engine {
     async fn start(&self, model: Model) -> Result<Running, String> {
         let port = free_port().await.map_err(|e| e.to_string())?;
         let key = new_key().map_err(|e| e.to_string())?;
-        let mut command = Command::new(self.root.join("scripts/llm.sh"));
+        let exe = std::env::var_os("ENGINE_CMD")
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok())
+            .unwrap_or_else(|| self.root.join("data/cargo/release/server"));
+        let mut command = Command::new(&exe);
         command.args(["serve".as_ref(), model.file.as_os_str(), "--port".as_ref(), port.to_string().as_ref()]).args(&self.settings);
+        command.env("PIXI_PROJECT_ROOT", &self.root);
         command.env("ENGINE_API_KEY", &key).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         command.process_group(0); // Ctrl+C is for us: we end the engine ourselves
         // SAFETY: only a system call, which is allowed between fork and exec
@@ -113,7 +118,7 @@ impl Engine {
                 _ => Err(std::io::Error::last_os_error()),
             });
         }
-        let mut child = command.spawn().map_err(|e| format!("scripts/llm.sh: {e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
         let said = Rc::new(RefCell::new(VecDeque::new()));
         let pipes: [Box<dyn AsyncRead + Unpin>; 2] = [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
         let listeners = pipes.map(|pipe| tokio::task::spawn_local(listen(pipe, said.clone())));

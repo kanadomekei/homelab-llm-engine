@@ -215,7 +215,10 @@ def free():
 def needs(model):
     """MiB of RAM that must be free before the model is started: its file, and some more."""
     out = subprocess.run(
-        [ROOT / "scripts/model.sh", "find", model], check=True, capture_output=True, text=True
+        [ROOT / "data/cargo/release/server", "model-find", model],
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return os.path.getsize(out.stdout.strip()) // 2**20 + SPARE
 
@@ -228,10 +231,20 @@ def speed(model):
 
 
 def main():
-    subprocess.run([ROOT / "scripts/llm.sh", "serve", "--build"], check=True)
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--manifest-path",
+            str(ROOT / "server/Cargo.toml"),
+        ],
+        check=True,
+    )
     log = open(ROOT / "data/tests/endurance.log", "w")
     server = subprocess.Popen(
-        [ROOT / "scripts/llm.sh", "serve", "--port", str(PORT), "--idle", str(IDLE)],
+        [ROOT / "data/cargo/release/server", "serve", "--port", str(PORT), "--idle", str(IDLE)],
         env=os.environ | {"ENGINE_API_KEY": KEY, "WATCH": "1"},
         stdout=log,
         stderr=log,

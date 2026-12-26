@@ -56,7 +56,7 @@ def running():
 
 def engines():
     """The process numbers of all that run."""
-    pattern = "data/bin/llm serve" if REAL else f"{root}/scripts/llm.sh serve"
+    pattern = "data/bin/llm serve" if REAL else "pretend_engine.py serve"
     out = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout
     name = "llm" if REAL else "python"
     return [int(p) for p in out.split() if comm(p).startswith(name)]
@@ -77,11 +77,9 @@ def wait_for(what, seconds):
 
 
 def pretend_root(folder):
-    """A folder like this repository's, in which scripts/llm.sh is the engine that only pretends."""
+    """A folder like this repository's, with dummy models for the pretending engine."""
     root = Path(folder)
-    for name in ("scripts", "models"):
-        (root / name).mkdir()
-    (root / "scripts/llm.sh").symlink_to(ROOT / "tests/pretend_engine.py")
+    (root / "models").mkdir()
     for name in (A, B):
         (root / f"models/{name}.gguf").touch()
         (root / "data/prepared" / name).mkdir(parents=True)
@@ -98,9 +96,11 @@ def vram():
 
 def start():
     env = os.environ | {"ENGINE_API_KEY": KEY}
-    command = [ROOT / "scripts/llm.sh", "serve", "--port", str(PORT), "--idle", str(IDLE / 60)]
+    cli = ROOT / "data/cargo/release/server"
+    command = [cli, "serve", "--port", str(PORT), "--idle", str(IDLE / 60)]
     if not REAL:
-        command[:2] = [ROOT / "data/bin/server", root]
+        command[:2] = [cli, root]
+        env["ENGINE_CMD"] = str(ROOT / "tests/pretend_engine.py")
     p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     threading.Thread(target=lambda: said.extend(p.stdout), daemon=True).start()
     wait_for(lambda: p.poll() is not None or any("ready at" in s for s in said), 120)
@@ -125,7 +125,10 @@ def together(*jobs):
     return out
 
 
-subprocess.run([ROOT / "scripts/llm.sh", "serve", "--build"], check=True)
+subprocess.run(
+    ["cargo", "build", "--release", "--locked", "--manifest-path", str(ROOT / "server/Cargo.toml")],
+    check=True,
+)
 before = vram()
 temporary = tempfile.TemporaryDirectory()
 root = ROOT if REAL else pretend_root(temporary.name)

@@ -1,4 +1,4 @@
-"""Prepares a model once, so that the engine can run it without Python. Usage: python -m models MODEL.gguf OUT_DIR    (scripts/llm.sh does it)
+"""Prepares a model once, so that the engine can run it without Python. Usage: python -m models MODEL.gguf OUT_DIR    (pixi run prepare does it)
 
 Python and MAX's Python library are good at putting a model together from parts, and that is all they do here. OUT_DIR gets
 

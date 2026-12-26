@@ -103,24 +103,25 @@ pixi run say gpt-oss "日本の四季を紹介してください。"
 ## 構成
 
 ```
-server/       エンジンの起動、切り替え、停止（Rust）
+server/       CLI・起動・モデル管理・systemd制限・HTTP窓口（Rust）
 engine/       計算の実行、会話の記憶、窓口（Mojo）
 kernels/      GPUの計算（Mojo）
 models/       モデルの定義と準備（Python）。1モデル1ファイル、共通の部品は shared/
 tests/        検査
 benchmarks/   速さの測定
 docs/         今の説明。これまでの記録は log/
-scripts/      pixi run の中で動くもの
 data/         準備したモデルなど。Gitに入れない
 pixi.toml     道具の版と、命令の一覧
 ```
 
 | `server/src/` | 内容 |
 |---|---|
-| `main.rs` | 命令の入り口、接続の受け付け、終わるときの後始末 |
+| `main.rs` | CLI（`chat`・`say`・`prepare`・`serve`・`models`・`limit`）の振り分けと HTTP 窓口の起動 |
+| `cli.rs` | エンジンのビルド判定、モデルの自動準備、推論コマンドの起動 |
+| `limited.rs` | `systemd-run` による RAM・CPU・ネットワーク制限とメモリ圧迫監視 |
 | `front.rs` | 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
 | `engine.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す |
-| `models.rs` | 準備したモデルを探す |
+| `models.rs` | GGUF モデルの検索・一覧・準備済み判定 |
 
 | `engine/` | 内容 |
 |---|---|
