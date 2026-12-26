@@ -13,19 +13,28 @@ comptime Here = DeviceBuffer[DType.uint8]
 comptime There = HostBuffer[DType.uint8]
 
 
+comptime ALL = "all"  # the kinds, as models/shared/memories.py writes them
+comptime WINDOW = "window"
+comptime FIXED = "fixed"
+
+
 struct Memory(Copyable, Movable):
     """What one layer remembers of a conversation: keys and values [2, positions, heads, numbers of a head] in bfloat16 or float8_e4m3fn,
-    or a fixed number of float32 for linear attention."""
+    or a fixed number of float32."""
 
+    var kind: String
     var shape: List[Int]
-    var bytes: Int  # bytes per element for KV cache (2 for BF16, 1 for FP8)
+    var bytes: Int  # of one number
 
-    def __init__(out self, var shape: List[Int], bytes: Int = 2):
+    def __init__(out self, kind: String, type: String, var shape: List[Int]) raises:
+        if kind not in [ALL, WINDOW, FIXED] or type not in ["bf16", "fp8", "f32"] or (kind == FIXED) != (type == "f32"):
+            raise Error("a memory of kind ", kind, " and type ", type, " is not known")
+        self.kind = kind
         self.shape = shape^
-        self.bytes = bytes
+        self.bytes = NUMBER if type == "f32" else 2 if type == "bf16" else 1
 
     def fixed(self) -> Bool:
-        return len(self.shape) == 1
+        return self.kind == FIXED
 
     def positions(self) -> Int:
         return self.shape[1]
@@ -35,7 +44,7 @@ struct Memory(Copyable, Movable):
         return self.shape[2] * self.shape[3] * self.bytes
 
     def size(self) -> Int:
-        return self.shape[0] * NUMBER if self.fixed() else 2 * self.positions() * self.row()
+        return self.shape[0] * self.bytes if self.fixed() else 2 * self.positions() * self.row()
 
 
 struct Layers(Movable):
@@ -49,17 +58,17 @@ struct Layers(Movable):
     var circle: Int  # positions that the layers with a window have room for; 0 for a fixed size
     var before: List[Here]  # the fixed ones as they were at `mark`
 
-    def __init__(out self, gpu: DeviceContext[], var memory: List[Here], var about: List[Memory], near: List[Bool], window: Int) raises:
+    def __init__(out self, gpu: DeviceContext[], var memory: List[Here], var about: List[Memory], window: Int) raises:
         self.gpu = gpu
         self.memory = memory^
         self.about = about^
         self.far = List[Int]()
         self.near = List[Int]()
-        for l in range(len(near)):
-            if near[l]:
-                self.near.append(l)
-            else:
+        for l in range(len(self.about)):
+            if self.about[l].kind == ALL:
                 self.far.append(l)
+            else:
+                self.near.append(l)
         self.fixed = len(self.near) > 0 and self.about[self.near[0]].fixed()
         for l in self.near:
             if self.about[l].fixed() != self.fixed:

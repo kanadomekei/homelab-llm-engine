@@ -14,26 +14,11 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn import Module
 
 from models.shared.gguf import GGUF, pack
-from models.shared.layers import BF, F32, GPU, KERNELS, U8
+from models.shared.layers import F32, GPU, KERNELS, U8
 from models.shared.modules import Conversation, expert_shapes
 
-CHUNK = 2048  # the most tokens read at once
+CHUNK = 2048  # the most tokens read at once, and so many positions more than its window has a circle
 BUILT_FOR = 32768  # MAX's models want a length to be built; ours can be longer
-FP8 = DType.float8_e4m3fn
-
-
-def kv_shape(c, l, max_len, spare=None):
-    """Memory l's keys and values. A layer that sees only a window needs no more than that and `spare` positions, used in a circle."""
-    if spare is not None and c.near[l]:
-        max_len = min(max_len, c.window + spare)
-    return [2, max_len, c.kv_heads[l], c.head_dim[l]]
-
-
-def memory_of(c, l, max_len, spare=None):
-    """What memory l keeps of the conversation, as (type, shape). Layer l has memory l; there can be more after the layers'."""
-    if c.fixed[l]:
-        return F32, [c.fixed_size[l]]
-    return FP8 if c.fp8_kv and l < c.layers else BF, kv_shape(c, l, max_len, spare)
 
 
 class Whole(Module):
@@ -42,7 +27,7 @@ class Whole(Module):
     def __init__(self, model, places, run, c):
         """`run(model, rows, conversation, offsets, return_n_logits)` calls MAX's model and gives logits."""
         super().__init__()
-        self.memories, self.without = len(c.fixed), c.without
+        self.memories, self.without = len(c.memories), c.without
         self.model, self.run = model, run
         self.places = lambda: places  # hidden from Module, which looks for weights in its attributes
 
@@ -57,7 +42,7 @@ class Whole(Module):
 
 
 class Borrowed:
-    """A model's class gives `Config` (the sizes, from the file), `working`, `build` and `weights`, and `expert_files` if they have other names."""
+    """A model's class gives `Config` (the sizes, from the file, and `memories`, first one for each layer), `working`, `build` and `weights`, and `expert_files` if they have other names."""
 
     Config = None
     working = None  # bytes of VRAM for each token that is read at once, as measured
@@ -71,7 +56,6 @@ class Borrowed:
     state = (
         "state"  # numbers the expert cache keeps for each layer: only the kernels and the engine need to know
     )
-    max_len, spare = BUILT_FOR, CHUNK
 
     def open(self, path, layers=None):
         """Opens the GPU and reads the sizes. `layers`: only the first ones of the model."""
@@ -86,10 +70,7 @@ class Borrowed:
         c.beside = getattr(
             c, "beside", 0
         )  # numbers that come with every token, after its row of the word table
-        # The memories, first one for each layer. Is it one of `fixed_size` numbers that does not grow?
-        c.fixed = list(getattr(c, "fixed", [False] * n)[:n])
-        c.fixed_size = [getattr(c, "fixed_size", 0)] * n
-        c.near, c.kv_heads, c.head_dim = list(c.near[:n]), list(c.kv_heads[:n]), list(c.head_dim[:n])
+        c.memories = c.memories[:n]
         if hasattr(c, "add_memories"):
             c.add_memories()
 
@@ -140,9 +121,8 @@ class Borrowed:
         """The graph's inputs, in the order `Whole` takes them."""
         c = self.c
 
-        def memory(l):
-            dtype, shape = memory_of(c, l, self.max_len, self.spare)
-            return BufferType(dtype, shape if c.near[l] else [2, self.length, *shape[2:]], GPU)
+        def memory(m):
+            return BufferType(*m.described(c, self.length, CHUNK), GPU)
 
         experts = [
             *(BufferType(U8, [self.slots, *s], GPU) for s in expert_shapes(c)),
@@ -155,7 +135,7 @@ class Borrowed:
             TensorType(
                 DType.int64, [1], DeviceRef.CPU()
             ),  # for how many of the last tokens the logits are wanted
-            *map(memory, range(len(c.fixed))),
+            *map(memory, c.memories),
             BufferType(DType.int32, [c.layers, self.state], GPU),
             TensorType(F32, [1, 1], GPU),
             *experts * (c.layers - c.without),

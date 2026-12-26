@@ -5,7 +5,7 @@ A new form in kernels/products/weights.mojo needs its line in `plain`, written f
 
 from kernels.attention.tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
 from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
-from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
+from kernels.mixer import MIXER_THREADS, _up_mix_kernel
 from kernels.pointers import as_imm, as_mut
 from kernels.products.many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from kernels.products.numbers import SILU, _rounded, _swiglu

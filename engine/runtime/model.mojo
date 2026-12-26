@@ -2,10 +2,10 @@
 
 from base.json import *
 from base.system import *
-from memory.layers import Memory
+from memory.layers import ALL, Memory
 from runtime.weights import block
 
-comptime VERSION = 3  # of the prepared files; the same as in models/__main__.py and cli/src/prepared.rs
+comptime VERSION = 4  # of the prepared files; the same as in models/__main__.py and cli/src/prepared.rs
 
 
 struct Tensor(Copyable, Movable):
@@ -92,8 +92,7 @@ struct Model(Movable):
     var vocab: Int
     var experts: Int
     var window: Int
-    var near: List[Bool]  # which memories see only the last `window` tokens, or have a fixed size
-    var memories: List[Memory]
+    var memories: List[Memory]  # first one for each layer
     var working: Int  # bytes of VRAM for each token that is read at once
     var words: Tensor
     var words_scale: Float32
@@ -126,12 +125,9 @@ struct Model(Movable):
         self.vocab = v["vocab"].number
         self.experts = v["experts"].number
         self.window = v["window"].number
-        var fp8_kv = v["fp8_kv"].true()
-        self.near = List[Bool]()
         self.memories = List[Memory]()
-        for m in range(len(v["memories"])):
-            self.near.append(v["near"][m].true())
-            self.memories.append(Memory(numbers_of(v["memories"][m]), 1 if fp8_kv and m < self.layers else 2))
+        for m in v["memories"].items[]:
+            self.memories.append(Memory(m["kind"].text, m["type"].text, numbers_of(m["shape"])))
         self.expert_shapes = List[List[Int]]()
         self.expert_files = List[List[List[Tensor]]]()
         for l in range(self.layers):
@@ -173,7 +169,7 @@ struct Model(Movable):
     def set_length(mut self, length: Int):
         """How many tokens a conversation can have."""
         for m in range(len(self.memories)):
-            if not self.memories[m].fixed() and self.memories[m].positions() == 0:
+            if self.memories[m].kind == ALL:
                 self.memories[m].shape[1] = length
 
     def memory_bytes(self) -> Int:

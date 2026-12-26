@@ -18,9 +18,10 @@ from max.pipelines.architectures.gpt_oss_modulev3.layers.attention import GptOss
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
-from models.shared.borrowed import Borrowed, Whole
-from models.shared.gguf import pack_mx, split_8
+from models.shared.borrowed import BUILT_FOR, Borrowed, Whole
+from models.shared.gguf import Weights, pack_mx
 from models.shared.layers import BF, CLAMPED, F32, GPU, MXFP4, attend, rope_frequencies, turn
+from models.shared.memories import ALL, WINDOW, Memory
 from models.shared.modules import CachedExperts, Linear8, Rows
 
 KINDS = {True: "sliding_attention", False: "full_attention"}
@@ -68,6 +69,8 @@ class Config:
         self.heads = m("attention.head_count")
         self.kv_heads = [m("attention.head_count_kv")] * self.layers
         self.head_dim = [m("attention.key_length")] * self.layers
+        kinds = [WINDOW if s else ALL for s in self.near]
+        self.memories = [Memory(*about) for about in zip(kinds, self.kv_heads, self.head_dim)]
         self.freq, self.stretch = yarn_frequencies(m, self.head_dim[0])
 
 
@@ -98,7 +101,7 @@ class OwnAttention(GptOssAttention):
         )
 
 
-def max_config(c, max_len, mesh):
+def max_config(c):
     """The sizes from the file under the names MAX's model reads."""
     scale = lambda k: c.m("rope.scaling." + k)
     # MAX wants its own memory of the conversation described too, which OwnAttention does not use
@@ -119,7 +122,7 @@ def max_config(c, max_len, mesh):
         num_attention_heads=c.heads,
         num_key_value_heads=c.kv_heads[0],
         rope_theta=c.m("rope.freq_base"),
-        max_position_embeddings=max_len,
+        max_position_embeddings=BUILT_FOR,
         head_dim=c.head_dim[0],
         vocab_size=c.vocab,
         rms_norm_eps=c.eps,
@@ -148,7 +151,7 @@ class GptOss(Borrowed):
     def build(self):
         c, mesh, places = self.c, DeviceMesh((self.dev,), (1,), ("tp",)), {}
         with F.lazy(), default_dtype(F32), default_device(mesh):
-            m = GptOssTextModel(max_config(c, self.max_len, mesh), mesh)
+            m = GptOssTextModel(max_config(c), mesh)
             m.embed_tokens, m.lm_head = Rows(), Linear8(c.vocab, c.dim, F32)
             for l, layer in enumerate(m.layers):
                 layer.self_attn.__class__ = OwnAttention
@@ -157,20 +160,15 @@ class GptOss(Borrowed):
             return Whole(m, places, run, c)
 
     def weights(self):
-        f = self.file
-        out = {"model.norm.weight": f.floats("output_norm.weight")}
-        stacked = lambda *names: np.concatenate([f.floats(n) for n in names], -1)
-
-        def matrix(name, *files):
-            parts = zip(*(split_8(np.array(f.raw(n)[0])) for n in files))
-            out[name + ".weight"], out[name + ".scale"] = (np.concatenate(p) for p in parts)
-
-        matrix("model.lm_head", "output.weight")
+        f, out = self.file, Weights(self.file)
+        out["model.norm.weight"] = f.floats("output_norm.weight")
+        beside = lambda *names: np.concatenate([f.floats(n) for n in names], -1)
+        out.matrix("model.lm_head", "output.weight")
         for l in range(self.c.layers):
             name, blk = f"model.layers.{l}.", f"blk.{l}."
-            out |= {name + k: f.floats(blk + n) for k, n in SMALL.items()}
-            matrix(name + "self_attn.qkv", *(f"{blk}attn_{m}.weight" for m in "qkv"))
-            matrix(name + "self_attn.o_proj", blk + "attn_output.weight")
-            out[name + "self_attn.qkv_bias"] = stacked(*(f"{blk}attn_{m}.bias" for m in "qkv"))
-            out[name + "mlp.gate_up_bias"] = stacked(*(f"{blk}ffn_{m}_exps.bias" for m in ("gate", "up")))
+            out.floats(name, blk, SMALL)
+            out.matrix(name + "self_attn.qkv", *(f"{blk}attn_{m}.weight" for m in "qkv"))
+            out.matrix(name + "self_attn.o_proj", blk + "attn_output.weight")
+            out[name + "self_attn.qkv_bias"] = beside(*(f"{blk}attn_{m}.bias" for m in "qkv"))
+            out[name + "mlp.gate_up_bias"] = beside(*(f"{blk}ffn_{m}_exps.bias" for m in ("gate", "up")))
         return out

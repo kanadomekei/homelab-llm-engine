@@ -7,7 +7,7 @@ Python and MAX's Python library are good at putting a model together from parts,
     weights.bin    all weights but the experts and the word table, which the engine reads from the model's own file
     tokens.bin     what turns text into tokens and back
     model.json     sizes, where everything is, and the chat template as a tree that needs no parsing any more
-    ready.json     what the server wants to know before it starts the engine. It comes last: without it the folder is not complete
+    ready.json     what the CLI wants to know before it starts the engine. It comes last: without it the folder is not complete
 
 Everything is made in a folder beside OUT_DIR and takes the old files' place at the end. Until then the old ones can be used.
 """
@@ -21,13 +21,13 @@ import numpy as np
 from max.engine import InferenceSession
 
 from models import model_class
-from models.shared.borrowed import BUILT_FOR, CHUNK, memory_of
+from models.shared.borrowed import CHUNK
 from models.shared.gguf import TYPES
 from models.shared.modules import expert_shapes
-from models.shared.sources import sources
+from models.shared.sources import sources, tools
 from models.shared.tokens import save_tokens
 
-VERSION = 3  # of these files; the same as in engine/runtime/model.mojo and server/src/prepared.rs
+VERSION = 4  # of these files; the same as in engine/runtime/model.mojo and cli/src/prepared.rs
 FILES = "graph.mef", "weights.bin", "tokens.bin", "model.json", "ready.json"
 
 
@@ -108,7 +108,6 @@ def main(path, out, *settings):
     if pairs:
         _, block, size = TYPES[pairs["table"]["kind"]]
         on_disk = pairs["table"]["rows"] * pairs["table"]["columns"] // block * size
-    memories = [memory_of(c, l, BUILT_FOR, CHUNK) for l in range(len(c.fixed))]
     about |= {
         "version": VERSION,
         "file_sizes": sizes,
@@ -118,13 +117,8 @@ def main(path, out, *settings):
         "vocab": c.vocab,
         "experts": c.experts,
         "window": c.window,
-        "near": [bool(n) for n in c.near],
-        "fp8_kv": e.fp8_kv,
-        # [keys and values, positions, heads, numbers of a head], with 0 positions where they grow with the conversation
-        "memories": [
-            shape if len(shape) == 1 else [2, shape[1] if c.near[l] else 0, *shape[2:]]
-            for l, (_, shape) in enumerate(memories)
-        ],
+        # [keys and values, positions, heads, numbers of a head], or how many numbers
+        "memories": [memory.about(c, CHUNK) for memory in c.memories],
         "working": e.working,
         "words": tensor("token_embd.weight"),
         "words_scale": float(e.words_scale),
@@ -140,9 +134,10 @@ def main(path, out, *settings):
         "ram": round((sum(sizes) - on_disk) / 1e9),  # GB that can come to lie there
         "fp8_kv": e.fp8_kv,
         "sources": sources(),
+        "tools": tools(),
     }
-    # a changed source makes this another model: conversations on the SSD belong to one of them
-    about["sources"] = ready["sources"]
+    # a change in these makes this another model: conversations on the SSD belong to one of them
+    about |= {"sources": ready["sources"], "tools": ready["tools"]}
     (new / "model.json").write_text(json.dumps(about, ensure_ascii=False))
     (new / "ready.json").write_text(json.dumps(ready))
     put_in_place(new, out)

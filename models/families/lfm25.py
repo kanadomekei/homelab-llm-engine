@@ -7,16 +7,16 @@ the two before it. That needs no operation of our own.
 
 from types import SimpleNamespace
 
-import numpy as np
 from max import functional as F
 from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.shared.gguf import pack, pack_k, stacked, to_8
-from models.shared.layers import BF, F32, Q4_0, Q4_K, SILU, attend, rope_frequencies, turn
+from models.shared.gguf import Weights, pack, pack_k
+from models.shared.layers import BF, F32, Q4_0, Q4_K, SILU, mix_with_last, rope_frequencies
+from models.shared.memories import ALL, FIXED, Memory
 from models.shared.modules import CachedExperts, Linear4, Linear8
-from models.shared.own import Own, Stack, norm
+from models.shared.own import Attention, Own, Stack, norm
 
 EXPERTS = {"q4_0": Q4_0, "q4_k": Q4_K}  # the forms that a file can have
 MATRICES = {"q4_0": Linear4, "q8_0": Linear8}
@@ -44,11 +44,12 @@ class Config:
         self.freq = rope_frequencies(m("rope.freq_base"), self.head_dim[0])
         self.past = m("shortconv.l_cache") - 1  # tokens before its own that a mixing layer sees
         self.fixed = [h == 0 for h in heads]  # these mix; they remember only the last tokens' numbers
-        self.fixed_size = self.past * self.dim
-        self.near, self.window = (
-            self.fixed,
-            0,
-        )  # which is like a window of no positions (engine/memory/layers.mojo)
+        self.window = 0  # no layer has one
+        mixing = Memory(FIXED, size=self.past * self.dim)
+        self.memories = [
+            mixing if fixed else Memory(ALL, heads, d)
+            for fixed, heads, d in zip(self.fixed, self.kv_heads, self.head_dim)
+        ]
         self.form = EXPERTS[f.kind(f"blk.{self.without}.ffn_gate_exps.weight")]
         self.matrix = MATRICES[f.kind("blk.0.ffn_gate.weight")]
         assert m("expert_gating_func") == 2, "the router should use a sigmoid"
@@ -58,27 +59,13 @@ class Config:
 
 
 @F.functional
-def attention(qkv: TensorValue, norms: TensorValue, kv: BufferValue, start: TensorValue, l, c):
-    q = turn(qkv, kv, start, c.heads, c.freq, norms=norms, norm_values=False)
-    return ops.reshape(attend(q, kv, start), [qkv.shape[0], c.heads * c.head_dim[l]])
-
-
-@F.functional
 def mixing(three: TensorValue, weight: TensorValue, memory: BufferValue, start: TensorValue, past):
     """`three`: for every token a gate for what goes in, a gate for what comes out, and the numbers themselves.
 
-    `weight` [dim, past + 1]: how much a number takes of the same one in each of the last tokens, its own token's last.
-    `memory`: the gated numbers of the `past` tokens before these. At `start` 0 there are none.
+    `memory` has the gated numbers of the `past` tokens before these.
     """
-    n, dim = three.shape[0], int(three.shape[1]) // 3
-    gate_in, gate_out, x = ops.split(three.cast(F32), [dim] * 3, axis=-1)
-    begun = ops.greater(start.to(memory.device), ops.constant(0, start.dtype, device=memory.device))
-    before = ops.reshape(ops.buffer_load(memory), [past, dim]) * begun.cast(F32)
-    all = ops.concat([before, gate_in * x], axis=0)
-    shifted = (all[(slice(i, i - past if i < past else None), n), :] for i in range(past + 1))
-    out = sum(rows * weight[:, i] for i, rows in enumerate(shifted))
-    ops.buffer_store(memory, ops.reshape(all[-past:], [past * dim]))
-    return (gate_out * out).cast(BF)
+    gate_in, gate_out, x = ops.split(three.cast(F32), [int(three.shape[1]) // 3] * 3, axis=-1)
+    return (gate_out * mix_with_last(gate_in * x, weight, memory, start, past)).cast(BF)
 
 
 @F.functional
@@ -90,20 +77,6 @@ def route(x: TensorValue, weight: TensorValue, bias: TensorValue, k):
 
 
 # The parts
-
-
-class Attention(Module):
-    def __init__(self, l, c):
-        super().__init__()
-        self.l, self.c = l, c
-        out = c.heads * c.head_dim[l]
-        self.mixed = c.matrix(out + 2 * c.kv_heads[l] * c.head_dim[l], c.dim, BF)
-        self.norms = Tensor.zeros([2 * c.head_dim[l] + 1], dtype=F32)
-        self.out = c.matrix(c.dim, out, F32)
-
-    def forward(self, x, conversation):
-        kv = conversation.layers[self.l]
-        return self.out(attention(self.mixed(x), self.norms, kv, conversation.start, self.l, self.c))
 
 
 class Mixing(Module):
@@ -148,7 +121,7 @@ class Layer(Module):
     def __init__(self, l, c, places):
         super().__init__()
         self.first_norm, self.second_norm = norm(c), norm(c)
-        self.first = (Mixing if c.fixed[l] else Attention)(l, c)
+        self.first = Mixing(l, c) if c.fixed[l] else Attention(l, c, matrix=c.matrix)
         if l < c.without:
             self.second = Dense(c)
         else:
@@ -172,29 +145,24 @@ class Lfm25(Own):
         return Stack(c, [Layer(l, c, places) for l in range(c.layers)], norm(c), mesh)
 
     def weights(self):
-        f, c = self.file, self.c
-        out = {"model.last.weight": f.floats("token_embd_norm.weight")}
-
-        def matrix(name, *files):
-            out.update({f"{name}.{k}": a for k, a in stacked(f, *files).items()})
-
-        out |= {f"model.head.{k}": a for k, a in to_8(f, "token_embd.weight").items()}
+        f, c, out = self.file, self.c, Weights(self.file)
+        out["model.last.weight"] = f.floats("token_embd_norm.weight")
+        out.matrix("model.head", "token_embd.weight")
         for l in range(c.layers):
             name, blk = f"model.layers.{l}.", f"blk.{l}."
             out[name + "first_norm.weight"] = f.floats(blk + "attn_norm.weight")
             out[name + "second_norm.weight"] = f.floats(blk + "ffn_norm.weight")
             if c.fixed[l]:
-                matrix(name + "first.three", blk + "shortconv.in_proj.weight")
-                matrix(name + "first.out", blk + "shortconv.out_proj.weight")
+                out.as_it_is(name + "first.three", blk + "shortconv.in_proj.weight")
+                out.as_it_is(name + "first.out", blk + "shortconv.out_proj.weight")
                 out[name + "first.weight"] = f.floats(blk + "shortconv.conv.weight")
             else:
-                matrix(name + "first.mixed", *(f"{blk}attn_{m}.weight" for m in "qkv"))
-                matrix(name + "first.out", blk + "attn_output.weight")
-                norms = [f.floats(f"{blk}attn_{m}_norm.weight") for m in "qk"]
-                out[name + "first.norms"] = np.append(np.concatenate(norms), c.eps).astype(np.float32)
+                out.as_it_is(name + "first.mixed", *(f"{blk}attn_{m}.weight" for m in "qkv"))
+                out.as_it_is(name + "first.out", blk + "attn_output.weight")
+                out.norms(name + "first.norms", *(f"{blk}attn_{m}_norm.weight" for m in "qk"), eps=c.eps)
             if l < c.without:
-                matrix(name + "second.gate_up", blk + "ffn_gate.weight", blk + "ffn_up.weight")
-                matrix(name + "second.down", blk + "ffn_down.weight")
+                out.as_it_is(name + "second.gate_up", blk + "ffn_gate.weight", blk + "ffn_up.weight")
+                out.as_it_is(name + "second.down", blk + "ffn_down.weight")
             else:
                 out[name + "second.gate.weight"] = f.floats(blk + "ffn_gate_inp.weight")
                 out[name + "second.gate.bias"] = f.floats(blk + "exp_probs_b.bias")

@@ -153,7 +153,7 @@ struct Engine(Movable):
         self.experts.read(about)
         self.words = Words(about)
         print(t"experts loaded in {tenths(seconds() - t)} s")
-        var layers = Layers(self.gpu, memory^, about.memories.copy(), about.near, about.window)
+        var layers = Layers(self.gpu, memory^, about.memories.copy(), about.window)
         self.past = Conversations(layers^, how.keep if how.keep >= 0 else spare_ram(), Disk(how.saved if how.keep else "", about.identity))
         self.recorded = List[Optional[ArcPointer[Recorded]]](length=len(materialize[RECORDED]()), fill=None)
         self.about = about^

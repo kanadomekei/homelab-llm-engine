@@ -6,6 +6,6 @@ from .attention.turn import *
 from .attention.delta import DeltaStep
 from .experts.join import *
 from .experts.moe import *
-from .products.mixer import MixerUpMix
+from .mixer import MixerUpMix
 from .products.dense import *
 from .products.linear import *

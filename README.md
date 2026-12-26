@@ -64,7 +64,9 @@ pixi run models フォルダ
 pixi run chat gpt-oss
 ```
 
-最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。`models/` や `kernels/` を変えると、準備のし直しを勧める1行が出ます（`pixi run prepare gpt-oss`）。会話の記憶（KVキャッシュ）を8bit（FP8。半分のVRAM、長い文脈向け）にしたいときは、`pixi run prepare gemma-4-26B --fp8-kv on` とします。この設定は次に準備し直しても残り、`--fp8-kv off` で戻ります。
+窓口（下の `pixi run serve`）が動いていれば、会話もその窓口のエンジンを使います。エンジンを2つ起動するとVRAMが足りないためです。動いていなければ、自分でエンジンを起動し、終わるときに止めます。
+
+最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。MojoやMAXの版を変えたときも、自動で準備し直します。`models/` や `kernels/` を変えると、準備のし直しを勧める1行が出ます（`pixi run prepare gpt-oss`）。会話の記憶（KVキャッシュ）を8bit（FP8。半分のVRAM、長い文脈向け）にしたいときは、`pixi run prepare gemma-4-26B --fp8-kv on` とします。この設定は次に準備し直しても残り、`--fp8-kv off` で戻ります。
 
 **OpenAI互換の窓口**（OpenAIのAPI向けに作られたプログラムから使う）:
 
@@ -80,17 +82,18 @@ pixi run serve
 - `max_tokens`、`stop`、`temperature`、`top_k`、`top_p`、`min_p`、`seed`、`reasoning_effort` に対応しています。指定しないと、モデルのファイルにある推奨値で選びます。`temperature` を0にすると、いつも最有力の言葉を選びます。
 - 考えは、答えと分けて `reasoning_content` に入れます。Gemma 4は、`reasoning_effort` を付けたときだけ考えます。Qwen3.6はいつも考え、`none` を付けたときだけ考えません。
 
-どちらも、次の設定ができます。
+どちらも、次の設定ができます。`--length` `--vram` `--keep` `--disk` `--spec` はエンジンを起動するときの設定なので、チャットに付けると、窓口を使わずに自分でエンジンを起動します。
 
 | 設定 | 意味 | 標準 |
 |---|---|---|
 | `--length` | 1つの会話の長さの上限（トークン） | 32768 |
-| `--port`（窓口だけ） | 待ち受ける番号 | 8090 |
+| `--port` | 窓口が待ち受ける番号。チャットでは、使う窓口の番号 | 8090 |
 | `--idle`（モデルを書かない窓口だけ） | 質問がないまま何分たったら、エンジンを止めるか | 10 |
 | `--vram` | 使うVRAMの上限（MiB） | 空いている分から300を引いた量 |
+| `--temperature`（チャットだけ） | 言葉の選び方の幅。0なら、いつも最有力の言葉 | モデルの推奨値 |
 | `--think`（チャットだけ） | `off` は考えずに答える、`on` は考えてから答える。gpt-ossは考えるのをやめられないので、`off` でも少し考える | モデルの普段どおり |
 | `--keep` | 離れている会話を覚えておくRAM（MiB） | 空いているRAMから自動（最大2048） |
-| `--disk`（窓口だけ） | エンジンが止まるときに、最近の会話（モデルごとに4つまで）をSSDに保存し、次に起動したときに使うか（`on` / `off`、または保存先のフォルダー） | `on` |
+| `--disk` | エンジンが止まるときに、最近の会話（モデルごとに4つまで）をSSDに保存し、次に起動したときに使うか（`on` / `off`、または保存先のフォルダー） | 窓口は `on`、チャットは `off` |
 | `--spec` | 前に出た言葉の並びから続きを予想し、まとめて確かめるか（`on` / `off`）。得にならない文章では、自分で休む | `on` |
 
 **1回だけ答え、速さを表示する**（文章をいくつか並べると、1つの会話になる）:
@@ -106,42 +109,47 @@ pixi run say gpt-oss "日本の四季を紹介してください。"
 ## 構成
 
 ```
-server/       CLI・起動・モデル管理・systemd制限・HTTP窓口（Rust）
-engine/       計算の実行、会話の記憶、窓口（Mojo）
+cli/          命令、チャット、HTTPの窓口、モデル管理、systemdの制限（Rust）
+engine/       計算の実行、会話の記憶、文字とトークン（Mojo）
 kernels/      GPUの計算（Mojo）
-models/       モデルの定義と準備（Python）。1モデル1ファイル、共通の部品は shared/
-tests/        検査
+models/       モデルの定義と準備（Python）。1系統1ファイルが families/、共通の部品は shared/
+tests/        検査。engine/ はエンジン（Mojo）、server/ は窓口とチャット（Python）、cases/ は見本
+tools/        新しいモデルを足すときの道具（1層ずつ比べる、見本を作る、VRAMを測る）
 benchmarks/   速さの測定
 docs/         今の説明。これまでの記録は log/
 data/         準備したモデルなど。Gitに入れない
 pixi.toml     道具の版と、命令の一覧
 ```
 
-| `server/src/` | 内容 |
+| `cli/src/` | 内容 |
 |---|---|
-| `main.rs` | CLI（`chat`・`say`・`prepare`・`serve`・`models`・`limit`）の振り分けと HTTP 窓口の起動 |
-| `cli.rs` | エンジンのコンパイル、モデルの準備、エンジンの起動 |
-| `prepared.rs` | コンパイルや準備が今のコードに合っているかを、ファイルの中身から判定する |
-| `limited.rs` | `systemd-run` による RAM・CPU・ネットワーク制限とメモリ圧迫監視 |
+| `main.rs`、`cli.rs` | 命令の振り分け。エンジンのコンパイル、モデルの準備、エンジンの起動 |
 | `front.rs` | **HTTPの窓口はここだけ。** 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
+| `openai.rs` | **OpenAIのAPIの形はここだけ。** 依頼をエンジンへの質問に直し、エンジンの言葉を答えに直す |
 | `engine.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す。エンジンとは標準入出力で1行ずつやりとりする |
-| `models.rs` | GGUF モデルの検索・一覧・準備済み判定 |
+| `chat.rs`、`terminal.rs` | ターミナルの会話と `say`、行の入力 |
+| `client.rs` | 動いている窓口のエンジンか、自分で起動したエンジンに、同じやり方で聞く |
+| `prepared.rs` | コンパイルや準備が、今のコードとMojo・MAXの版に合っているかを判定する |
+| `limited.rs` | `systemd-run` によるRAM・CPU・ネットワークの制限と、メモリの見張り |
+| `models.rs`、`checks.rs` | GGUFのモデルを探す・一覧にする、`pixi run test` |
 
 | `engine/` | 内容 |
 |---|---|
-| `main.mojo` | 命令の入り口（会話、窓口、1回だけ答える） |
+| `main.mojo` | 入り口。モデルを1つ読み、質問を待つ |
 | `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、サイズ別（1・2・4・8トークン）の記録と再生、VRAMの配分 |
-| `runtime/loader.mojo`、`weights.mojo` | GGUFからエキスパートとQwen4のn-gram表を並列で読む、重みを並べ替える |
-| `runtime/max_c.mojo`、`model.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む |
-| `memory/conversations.mojo` | **会話の記憶**。ほかの会話に場所を譲るときRAMに移し、続きが来たら戻す |
+| `runtime/reading.mojo` | 会話の新しい部分を、少しずつ読む |
+| `runtime/experts.mojo`、`words.mojo` | エキスパートの置き場（RAMとVRAM）、言葉の表とQwen4のn-gram表 |
+| `runtime/max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える |
+| `memory/places.mojo` | **どこから続けられるかを決める。** 数字だけの計算なので、GPUなしで検査できる |
+| `memory/conversations.mojo` | **会話の記憶**。決まったとおりに、VRAM・RAM・SSDの間でデータを動かす |
 | `memory/layers.mojo`、`disk.mojo` | 層の種類ごとの出し入れ、SSDのファイル |
 | `text/tokenizer.mojo`、`letters.mojo`、`template.mojo` | 文字とトークンの変換、単語分割・Unicode正規化、会話の形（Jinja）の実行 |
 | `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
-| `text/forms.mojo`、`picking.mojo` | 決まった形（JSON）に合う言葉だけに絞る、次の言葉を選ぶ |
+| `text/grammar.mojo`、`schema.mojo`、`forms.mojo` | 決まった形（JSON）の文法、JSON Schemaを文法に直す、合う言葉だけに絞る |
+| `text/picking.mojo` | 次の言葉を選ぶ |
+| `front/service.mojo`、`question.mojo` | CLIとの1行ずつのやりとり、質問を計算の仕事に直す |
 | `front/answering.mojo`、`drafts.mojo` | 1つの答えを書き進める、続きの予想 |
-| `front/service.mojo`、`requests.mojo` | サーバーとの1行ずつのやりとり、依頼の確認 |
-| `front/chat.mojo`、`terminal.mojo` | ターミナルの会話、行の入力 |
-| `base/json.mojo`、`system.mojo` | JSON、ファイル・空いているRAMとVRAM |
+| `base/json.mojo`、`system.mojo` | JSON、ファイルとメモリ |
 
 | `kernels/` | 内容 |
 |---|---|
@@ -153,16 +161,17 @@ pixi.toml     道具の版と、命令の一覧
 | `products/one_token.mojo` | 1トークンの掛け算 |
 | `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
 | `attention/step.mojo`、`tiles.mojo`、`turn.mojo`、`chosen.mojo` | 注意機構の入り口・計算・準備（BF16 / FP8 KVキャッシュ対応）、Qwen4の選択的注意機構 |
-| `attention/delta.mojo`、`products/mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
+| `attention/delta.mojo`、`mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
 
 | `models/` | 内容 |
 |---|---|
-| `gemma4.py`、`gpt_oss.py` | そのモデルだけのもの。大きさ、重みの名前、差し替える部品。層の組み立てはMAXのモデル集から借りる |
-| `qwen36.py`、`qwen4.py`、`lfm25.py` | 同じくQwen3.6、Qwen4、LFM2.5。設計図がないので、層の組み立ても自分で書いた |
+| `families/gemma4.py`、`gpt_oss.py` | そのモデルだけのもの。大きさ、重みの名前、差し替える部品。層の組み立てはMAXのモデル集から借りる |
+| `families/qwen36.py`、`qwen4.py`、`lfm25.py` | 同じくQwen3.6、Qwen4、LFM2.5。設計図がないので、層の組み立ても自分で書いた |
 | `__main__.py` | 設計図と重みを、エンジンが読む形で保存する |
 | `shared/borrowed.py`、`modules.py`、`layers.py` | MAXのモデルを組み立てて自作の部品を差し込む、その部品、GPUの計算の呼び出し |
+| `shared/memories.py` | 層が会話の何を覚えるか（全部・最近の分・決まった大きさ）。エンジンも同じ3つの名前を使う |
 | `shared/own.py` | 設計図がないモデルの、層の組み立ての共通部分 |
-| `shared/gguf.py`、`tokens.py`、`sources.py` | GGUFを読む、文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
+| `shared/gguf.py`、`tokens.py`、`sources.py` | GGUFを読んで重みを取り出す、文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
 
 | 文書 | 内容 |
 |---|---|
@@ -177,12 +186,15 @@ pixi.toml     道具の版と、命令の一覧
 
 | 命令 | すること | 目安 |
 |---|---|---|
-| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 1〜3分 |
+| `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 1分 |
+| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels picking forms places text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
+| `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で | 30秒 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
 | `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 30秒 |
-| `pixi run test-server-code` | Rustのコードの検査 | 10秒 |
+| `pixi run test-chat` | ターミナルの会話。偽のエンジンを使い、キーを打って画面を見る | 30秒 |
+| `pixi run test-cli-code` | Rustのコードの検査 | 10秒 |
 | `pixi run test-hours 2` | 何時間も使い続ける。行儀の悪い使い方（途中で切る、長すぎる、壊れた質問）も混ぜる | 指定した時間 |
-| `pixi run layers MODEL` | 新しいモデルを、1層ずつ素直な計算と比べる（`tests/plain/`） | 1分 |
+| `pixi run layers MODEL` | 新しいモデルを、1層ずつ素直な計算と比べる（`tools/plain/`） | 1分 |
 | `pixi run cases MODEL.gguf TOKENIZER.json 名前` | 新しいモデルの文字の変換と会話の形の見本を、公開元のトークナイザーから作る | 1分 |
 | `pixi run test-memory 8090 none 5` | 動いている窓口のメモリが、使い続けても増えないか | 2分 |
 | `pixi run test-alone gpt-oss` | PythonもMojoも入っていないUbuntuで動くか（Dockerが必要） | 30秒 |
@@ -199,6 +211,7 @@ pixi.toml     道具の版と、命令の一覧
 | `kernels` | 重みの形式ごとに、GPUの掛け算が正しいか。かかる時間も出す | CPUで素直に計算した答え |
 | `picking` | 言葉を正しい割合で選ぶか | 計算した確率 |
 | `forms` | JSONの形に合う文章の判定 | `tests/cases/` に記録した例 |
+| `places` | 会話のどこから続けるかの判断。でたらめな順の質問を、層の種類ごとに3,000問 | 遅くて素朴な数え方 |
 | `text` | 文字の変換、会話の形、答えの仕分け | `tests/cases/` に記録した例 |
 | `answers` | 答えが正しいか、GPUに置いたエキスパートがRAMのものと同じか | llama.cpp の答え（先に `pixi run reference` で記録する）。揺れやすいモデルでは、llama.cpp自身の揺れとも比べる |
 | `reuse` | 会話の新しい部分だけを読んでも、答えが同じか | 全部読み直した答え |

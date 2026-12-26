@@ -41,7 +41,7 @@ def _linear_kernel[
 
 
 @extensibility.register("product.linear")
-struct ExpertCacheLinear:
+struct ProductLinear:
     """An ordinary product by the experts' method: `x` [tokens, k], 8-bit `weights` [n, k], `scales` [n, k / 32].
 
     4-bit weights are [n, k * 9 / 16] bytes with the scales inside, as for the experts, and `scales` is not read.

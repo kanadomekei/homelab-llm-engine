@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::Problem;
 
-pub const VERSION: u64 = 3; // of prepared models; the same as in models/__main__.py and engine/runtime/model.mojo
+pub const VERSION: u64 = 4; // of prepared models; the same as in models/__main__.py and engine/runtime/model.mojo
 
 /// `ready.json`, which models/ writes last: without it a folder is not complete.
 pub struct Ready {
@@ -18,15 +18,16 @@ pub struct Ready {
     ram: u64,                          // GB of experts
     pub fp8_kv: bool,                  // whether conversations are kept in 8 bits
     sources: BTreeMap<String, String>, // the files of ours that it was made with
+    tools: String,                     // and Mojo and MAX
 }
 
 pub fn folder(root: &Path, model: &str) -> PathBuf {
     root.join("data/prepared").join(model)
 }
 
-/// A prepared model that this engine can run.
+/// A prepared model that this engine can run: with other versions of Mojo and MAX it must be prepared again.
 pub fn ready(root: &Path, model: &str) -> Option<Ready> {
-    any(root, model).filter(|r| r.version == VERSION)
+    any(root, model).filter(|r| r.version == VERSION && r.tools == tools(root))
 }
 
 /// Also one from another version.
@@ -36,6 +37,7 @@ pub fn any(root: &Path, model: &str) -> Option<Ready> {
         version: about["version"].as_u64()?,
         ram: about["ram"].as_u64()?,
         fp8_kv: about["fp8_kv"].as_bool()?,
+        tools: about["tools"].as_str().unwrap_or("").into(),
         sources: about["sources"].as_object()?.iter().filter_map(|(path, n)| Some((path.clone(), n.as_str()?.to_string()))).collect(),
     })
 }

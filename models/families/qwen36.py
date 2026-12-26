@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import numpy as np
 from max import functional as F
-from max.graph import BufferValue, TensorValue, ops
+from max.graph import BufferValue, TensorValue
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.shared.gguf import pack_k, split_8
+from models.shared.gguf import Weights, pack_k
 from models.shared.layers import (
     BF,
     DELTA_HEAD,
@@ -25,13 +25,12 @@ from models.shared.layers import (
     F32,
     Q4_K,
     SILU,
-    attend,
     delta,
     rope_frequencies,
-    turn,
 )
+from models.shared.memories import ALL, FIXED, Memory
 from models.shared.modules import CachedExperts, Linear8
-from models.shared.own import Own, Stack, norm
+from models.shared.own import Attention, Own, Stack, norm
 
 
 class Config:
@@ -52,11 +51,12 @@ class Config:
         self.kv_heads = [m("attention.head_count_kv")] * self.layers
         self.head_dim = [m("attention.key_length")] * self.layers
         self.fixed = m("attention.recurrent_layers")  # these have linear attention
-        self.fixed_size = DELTA_MEMORY
-        self.near, self.window = (
-            self.fixed,
-            0,
-        )  # which is like a window of no positions (engine/memory/layers.mojo)
+        self.window = 0  # no layer has one
+        linear = Memory(FIXED, size=DELTA_MEMORY)
+        self.memories = [
+            linear if fixed else Memory(ALL, heads, d)
+            for fixed, heads, d in zip(self.fixed, self.kv_heads, self.head_dim)
+        ]
         sizes = m("ssm.group_count"), m("ssm.time_step_rank"), m("ssm.state_size"), m("ssm.conv_kernel")
         assert sizes == (DELTA_KEYS, DELTA_HEADS, DELTA_HEAD, 4), (
             "kernels/attention/delta.mojo is made for other sizes"
@@ -73,18 +73,19 @@ class Config:
         still = d // 2 - half
         return np.concatenate([np.arange(half), rest[:still], np.arange(half, self.turned), rest[still:]])
 
+    def row_order(self, l):
+        """The rows of the file's matrices for queries, keys and values, one above the other, as our attention wants them: the file has
+        each head's query and then its gate."""
+        d, kv, inside = self.head_dim[l], self.kv_heads[l], self.order()
+        both = 2 * self.heads * d
+        queries = [2 * h * d + inside for h in range(self.heads)]
+        keys = [both + h * d + inside for h in range(kv)]
+        values = [np.arange(kv * d) + both + kv * d]
+        gates = [(2 * h + 1) * d + np.arange(d) for h in range(self.heads)]
+        return np.concatenate(queries + keys + values + gates)
+
 
 # What our parts do between their matrices
-
-
-@F.functional
-def attention(mixed: TensorValue, norms: TensorValue, kv: BufferValue, start: TensorValue, l, c):
-    """`mixed`: queries, keys, values, and the gate of every number that comes out."""
-    out = c.heads * c.head_dim[l]
-    at = out + 2 * c.kv_heads[l] * c.head_dim[l]
-    q = turn(mixed[:, :at], kv, start, c.heads, c.freq, norms=norms, norm_values=False)
-    y = ops.reshape(attend(q, kv, start), [mixed.shape[0], out])
-    return (y.cast(F32) * ops.sigmoid(mixed[:, at:].cast(F32))).cast(BF)
 
 
 @F.functional
@@ -95,20 +96,6 @@ def linear_attention(
 
 
 # The parts
-
-
-class Attention(Module):
-    def __init__(self, l, c):
-        super().__init__()
-        self.l, self.c = l, c
-        out = c.heads * c.head_dim[l]
-        self.mixed = Linear8(2 * out + 2 * c.kv_heads[l] * c.head_dim[l], c.dim, BF)
-        self.norms = Tensor.zeros([2 * c.head_dim[l] + 1], dtype=F32)
-        self.out = Linear8(c.dim, out, F32)
-
-    def forward(self, x, conversation):
-        kv = conversation.layers[self.l]
-        return self.out(attention(self.mixed(x), self.norms, kv, conversation.start, self.l, self.c))
 
 
 class LinearAttention(Module):
@@ -161,7 +148,7 @@ class Layer(Module):
     def __init__(self, l, c, places):
         super().__init__()
         self.attention_norm, self.experts_norm = norm(c), norm(c)
-        self.attention = (LinearAttention if c.fixed[l] else Attention)(l, c)
+        self.attention = LinearAttention(l, c) if c.fixed[l] else Attention(l, c, gated=True)
         self.experts = Experts(l, c, places)
 
     def forward(self, x, conversation):
@@ -169,18 +156,31 @@ class Layer(Module):
         return x + self.experts(self.experts_norm(x))
 
 
-def linear_extra(f, blk, eps):
-    """`extra` of kernels/attention/delta.mojo, from the file."""
+def add_common(out, name, blk):
+    """The experts' weights but their matrices, which are the same in Qwen4."""
+    out[name + "experts.cached.gate.weight"] = out.file.floats(blk + "ffn_gate_inp.weight")
+    out[name + "experts.shared_gate"] = out.file.floats(blk + "ffn_gate_inp_shexp.weight").reshape(-1, 1)
+    out.matrix(name + "experts.shared_gate_up", *(f"{blk}ffn_{m}_shexp.weight" for m in ("gate", "up")))
+    out.matrix(name + "experts.shared_down", blk + "ffn_down_shexp.weight")
+
+
+def add_linear(out, name, blk, eps, files):
+    """The weights of a layer's linear attention. `files`: the parts of its first matrix."""
+    f = out.file
+    out.matrix(name + "attention.mixed", *(f"{blk}{n}.weight" for n in files))
+    out.matrix(name + "attention.out", blk + "ssm_out.weight")
+    out[name + "attention.mix"] = f.floats(blk + "ssm_conv1d.weight").T
+    # `extra` of kernels/attention/delta.mojo
     parts = -f.floats(blk + "ssm_a"), f.floats(blk + "ssm_dt.bias"), f.floats(blk + "ssm_norm.weight")
-    return np.append(np.concatenate(parts), eps).astype(np.float32)
+    out[name + "attention.extra"] = np.append(np.concatenate(parts), eps).astype(np.float32)
 
 
-# A layer's small weights: ours -> the file's
-SMALL = {
-    "attention_norm.weight": "attn_norm.weight",
-    "experts_norm.weight": "post_attention_norm.weight",
-    "experts.cached.gate.weight": "ffn_gate_inp.weight",
-}
+def add_attention(out, name, blk, l, c):
+    """The weights of a layer's ordinary attention."""
+    out.matrix(name + "attention.mixed", *(f"{blk}attn_{m}.weight" for m in "qkv"), order=c.row_order(l))
+    out.matrix(name + "attention.out", blk + "attn_output.weight")
+    norms = (f"{blk}attn_{m}_norm.weight" for m in "qk")
+    out.norms(name + "attention.norms", *norms, eps=c.eps, order=c.order())
 
 
 class Qwen36(Own):
@@ -193,44 +193,16 @@ class Qwen36(Own):
         return Stack(c, [Layer(l, c, places) for l in range(c.layers)], norm(c), mesh)
 
     def weights(self):
-        f, c = self.file, self.c
-        out = {"model.last.weight": f.floats("output_norm.weight")}
-
-        def matrix(name, *parts):
-            """8-bit matrices, one above the other: names in the file, or (weights, scales)."""
-            parts = [split_8(np.array(f.raw(p)[0])) if isinstance(p, str) else p for p in parts]
-            out[name + ".weight"], out[name + ".scale"] = (np.concatenate(p) for p in zip(*parts))
-
-        def heads(name):
-            """An 8-bit matrix with [heads, numbers in a head] rows, as (weights, scales) of that shape."""
-            parts = split_8(np.array(f.raw(name)[0]))
-            return [p.reshape(-1, c.head_dim[0], p.shape[-1]) for p in parts]
-
-        flat = lambda parts: [p.reshape(-1, p.shape[-1]) for p in parts]
-        matrix("model.head", "output.weight")
-        order = c.order()
+        f, c, out = self.file, self.c, Weights(self.file)
+        out["model.last.weight"] = f.floats("output_norm.weight")
+        out.matrix("model.head", "output.weight")
         for l in range(c.layers):
             name, blk = f"model.layers.{l}.", f"blk.{l}."
-            out |= {name + k: f.floats(blk + n) for k, n in SMALL.items()}
-            out[name + "experts.shared_gate"] = f.floats(blk + "ffn_gate_inp_shexp.weight").reshape(-1, 1)
-            matrix(
-                name + "experts.shared_gate_up", blk + "ffn_gate_shexp.weight", blk + "ffn_up_shexp.weight"
-            )
-            matrix(name + "experts.shared_down", blk + "ffn_down_shexp.weight")
+            out[name + "attention_norm.weight"] = f.floats(blk + "attn_norm.weight")
+            out[name + "experts_norm.weight"] = f.floats(blk + "post_attention_norm.weight")
+            add_common(out, name, blk)
             if c.fixed[l]:
-                files = "attn_qkv", "attn_gate", "ssm_beta", "ssm_alpha"
-                matrix(name + "attention.mixed", *(f"{blk}{n}.weight" for n in files))
-                matrix(name + "attention.out", blk + "ssm_out.weight")
-                out[name + "attention.mix"] = f.floats(blk + "ssm_conv1d.weight").T
-                out[name + "attention.extra"] = linear_extra(f, blk, c.eps)
+                add_linear(out, name, blk, c.eps, ("attn_qkv", "attn_gate", "ssm_beta", "ssm_alpha"))
             else:
-                # the file has each head's query and then its gate
-                both, keys = heads(blk + "attn_q.weight"), heads(blk + "attn_k.weight")
-                queries = flat(p[::2][:, order] for p in both)
-                gates = flat(p[1::2] for p in both)
-                keys = flat(p[:, order] for p in keys)
-                matrix(name + "attention.mixed", queries, keys, blk + "attn_v.weight", gates)
-                matrix(name + "attention.out", blk + "attn_output.weight")
-                norms = [f.floats(f"{blk}attn_{m}_norm.weight")[order] for m in "qk"]
-                out[name + "attention.norms"] = np.append(np.concatenate(norms), c.eps).astype(np.float32)
+                add_attention(out, name, blk, l, c)
         return out

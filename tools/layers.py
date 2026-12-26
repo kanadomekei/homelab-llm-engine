@@ -21,9 +21,9 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 
 from models import model_class
-from models.shared.borrowed import Whole
+from models.shared.borrowed import CHUNK, Whole
 from models.shared.gguf import TYPES, UNPACK
-from models.shared.layers import BF, F32
+from models.shared.layers import F32
 from models.shared.modules import expert_shapes
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,12 +92,11 @@ def standing_inputs(e, length):
     """Memories, the cache's state and the experts, as the engine makes them."""
     c, put = e.c, lambda a: Buffer.from_numpy(a).to(e.dev)
     out = []
-    for l in range(len(c.fixed)):
-        if c.fixed[l]:
-            out.append(put(np.zeros(c.fixed_size[l], np.float32)))
-        else:
-            shape = [2, e.max_len if c.near[l] else length, c.kv_heads[l], c.head_dim[l]]
-            out.append(put(np.zeros(shape, np.uint16)).view(BF))
+    for m in c.memories:
+        dtype, shape = m.described(c, length, CHUNK)
+        out.append(put(np.zeros(shape, np.float32 if dtype == F32 else np.uint16)))
+        if dtype != F32:
+            out[-1] = out[-1].view(dtype)
     out += [put(np.zeros((c.layers, STATE), np.int32)), put(np.ones((1, 1), np.float32))]
     first = Buffer(DType.uint8, [1 << 20], device=e.dev, usage=Usage.STAGING)  # keeps MAX's pinned pool small
     for l in range(c.without, c.layers):

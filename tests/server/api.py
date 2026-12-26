@@ -104,7 +104,7 @@ names = [
     for s in (4, 1, 1, 2, 3)
 ]
 check("chance, and the same seed", len(set(names)) > 1 and names[1] == names[2], names)
-check("top_p", bool(ask(story, temperature=1, top_p=0.9).choices[0].message.content))
+check("top_p", bool(ask(story, temperature=1, top_p=0.9, max_tokens=600, **brief).choices[0].message.content))
 
 
 # tools

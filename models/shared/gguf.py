@@ -257,3 +257,31 @@ def to_8(f, name, rows=8192):
         weights.append(np.clip(np.rint(whole), -127, 127).astype(np.int8).reshape(len(x), -1))
         scales.append(scale[..., 0])
     return {"weight": np.concatenate(weights), "scale": np.concatenate(scales)}
+
+
+class Weights(dict):
+    """A model's weights, by MAX's names. Those of a matrix are its name with .weight, and .scale if it is in 8 bits."""
+
+    def __init__(self, file):
+        super().__init__()
+        self.file = file
+
+    def floats(self, name, blk, files):
+        """The small ones of a layer: {what follows on `name`: what follows on `blk` in the file}."""
+        self.update({name + ours: self.file.floats(blk + theirs) for ours, theirs in files.items()})
+
+    def matrix(self, name, *files, order=None):
+        """8-bit matrices, one above the other. `order`: of the rows."""
+        parts = [to_8(self.file, n) for n in files]
+        for k in "weight", "scale":
+            a = np.concatenate([p[k] for p in parts])
+            self[f"{name}.{k}"] = a if order is None else a[order]
+
+    def as_it_is(self, name, *files):
+        """The same in the form that the file has: Q4_0 or 8 bits."""
+        self.update({f"{name}.{k}": a for k, a in stacked(self.file, *files).items()})
+
+    def norms(self, name, *files, eps, order=slice(None)):
+        """The weights of the queries' and of the keys' norm, and epsilon, in one row. `order`: of each one's numbers."""
+        both = [self.file.floats(n)[order] for n in files]
+        self[name] = np.append(np.concatenate(both), eps).astype(np.float32)

@@ -51,7 +51,7 @@ def _pieces[dtype: DType](rows: Int, dim: Int, ffn: Int) -> Tuple[Int, Int, Int]
 
 
 @extensibility.register("product.dense")
-struct ExpertCacheDense:
+struct ProductDense:
     """`x` [tokens, dim]; `up` is the gate's matrix above the other one, [2 * ffn, dim], and `down` [dim, ffn], both packed (models/shared/gguf.py).
 
     `h` [1, 2 * ffn], `whole_x` and `whole_h` (5 / 4 bytes a number, for each token) are working space.

@@ -2,7 +2,7 @@
 
 調べたこと、試したこと、測ったことを、その時のまま残している。今の説明は [design.md](../design.md)、[comparison.md](../comparison.md)、[next.md](../next.md)。
 
-**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。
+**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。12-27に、もう一度整理した。
 
 | 記録の中の名前 | 今の場所 |
 |---|---|
@@ -13,11 +13,17 @@
 | `attention.mojo`、`attention_tiles.mojo` | `attention/step.mojo`、`tiles.mojo` |
 | `expert_cache.linear`、`expert_cache.dense` | `product.linear`、`product.dense` |
 | `engine/prepare.py` | `models/__main__.py` |
-| `engine/models/` | `models/` |
+| `engine/models/`、`models/gemma4.py` など | `models/families/` |
 | `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/shared/` |
 | `engine/core/` | `engine/runtime/`、`memory/`、`base/`、`text/picking.mojo` |
-| `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `server/src/front.rs`） |
-| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/products/mixer.mojo`、`kernels/state.mojo` |
+| `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `cli/src/front.rs`） |
+| `server/` | `cli/` |
+| `engine/front/chat.mojo`、`terminal.mojo`、`requests.mojo` | `cli/src/chat.rs`、`terminal.rs`、`openai.rs` |
+| `engine/runtime/loader.mojo` | `engine/runtime/experts.mojo`、`words.mojo` |
+| `tests/run.sh` | `cli/src/checks.rs` |
+| `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/` |
+| `tests/test_*.mojo`、`tests/server.py`、`serving.py` など | `tests/engine/`、`tests/server/`（`server.py` は `api.py`） |
+| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/mixer.mojo`、`kernels/state.mojo` |
 | `./llm chat` など | `pixi run chat` など |
 | `run.sh`、Pythonの版のエンジン（`engine/*.py`）、OLMoE、`research/`、`support/`、`benchmarks/` と `tests/` のほかのPython | 今はない。Gitの履歴に残っている |
 

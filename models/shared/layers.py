@@ -112,7 +112,29 @@ def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None):
     )[0].tensor
 
 
-# Attention with a memory of fixed size
+def with_gate(mixed, y, at):
+    """The attention's result `y`, each number as much as its gate says. `mixed` has the gates from column `at` on."""
+    return (y.cast(F32) * ops.sigmoid(mixed[:, at:].cast(F32))).cast(BF)
+
+
+# Memories of fixed size
+
+
+def mix_with_last(x, weight, memory, start, past, step=1):
+    """Mixes each token's numbers with the same ones of tokens before it: 0, `step`, 2 * `step` ... `past` tokens ago.
+
+    `weight` [numbers, past / step + 1]: how much of each, its own token's last. `memory`: x of the `past` tokens before these. At
+    `start` 0 there are none.
+    """
+    n, dim = x.shape[0], int(x.shape[1])
+    begun = ops.greater(start.to(memory.device), ops.constant(0, start.dtype, device=memory.device))
+    before = ops.reshape(ops.buffer_load(memory), [past, dim]) * begun.cast(F32)
+    all = ops.concat([before, x], axis=0)
+    shifted = (all[(slice(i, i - past if i < past else None), n), :] for i in range(0, past + 1, step))
+    out = sum(rows * weight[:, i] for i, rows in enumerate(shifted))
+    ops.buffer_store(memory, ops.reshape(all[-past:], [past * dim]))
+    return out
+
 
 DELTA_HEADS, DELTA_KEYS, DELTA_HEAD = 32, 16, 128  # the sizes that kernels/attention/delta.mojo is made for
 DELTA_MIXED = (2 * DELTA_KEYS + DELTA_HEADS) * DELTA_HEAD  # a token's queries, keys and values
