@@ -34,21 +34,22 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 - MojoとMAXの特徴をどう活かしているかは [docs/design.md](docs/design.md)。
 
 ### 今の制限
-**この3つのモデル以外には、llama.cpp を勧めます。**
-- 普段使えるのは、Qwen3.6-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4Bの3つだけ。4つ目のLFM2.5-24B-A2Bは、試験用に作ったファイルで動いた段階（[記録](docs/log/lfm25.md)）。扱えるのは文章だけで、画像は扱えない。
-- NVIDIAのGPUだけ。試したのはRTX 4070だけ。
+**対応モデル以外には、llama.cpp を勧めます。**
+- 普段使えるのは、Qwen3.6-35B-A3B、Qwen4-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4Bの4つ。5つ目のLFM2.5-24B-A2Bは、試験用に作ったファイルで動いた段階（[記録](docs/log/lfm25.md)）。扱えるのは文章だけで、画像は扱えない。
+- NVIDIAのGPUだけ（ただし GPU 固有命令は `kernels/products/arch.mojo` の 2 箇所に隔離済み）。試したのはRTX 4070だけ。
 - 質問には1つずつ順番に答える。
-- 起動は、gpt-ossが約7秒、Gemma 4が約9秒、Qwen3.6が約17秒（llama.cpp は3〜18秒）。モデルを初めて使うときは、準備に数分かかり、ディスクを1.3〜2.1GB使う。
-- エキスパートを全部RAMに固定するので、RAMを13〜17GB、Qwen3.6では約20GB使う。
+- 起動は、gpt-ossが約7秒、Gemma 4が約8.5秒、Qwen3.6・Qwen4が約17〜18秒（llama.cpp は3〜18秒）。モデルを初めて使うときは、準備に数分かかり、ディスクを1.3〜2.1GB使う。
+- エキスパートを全部RAMに固定するので、RAMを13〜17GB、Qwen3.6・Qwen4では約20GB使う（Qwen4の11.5GBのn-gram表はSSDに置いたまま並列で読む）。
 
 ## 使い方
 
-必要なもの: NVIDIAのGPUがあるLinux、[pixi](https://pixi.sh) 0.87以上、空きディスク約20GB（Qwen3.6はモデルだけで21GBなので、約30GB）。MojoやMAXは、最初の命令のときにpixiが決まった版を入れます。
+必要なもの: NVIDIAのGPUがあるLinux、[pixi](https://pixi.sh) 0.87以上、空きディスク約20GB（Qwen3.6はモデルだけで21GB、Qwen4は33GB）。MojoやMAXは、最初の命令のときにpixiが決まった版を入れます。
 
 使えるモデル:
 - gpt-oss-20b: [ggml-org/gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF) の `gpt-oss-20b-MXFP4.gguf`
 - Gemma 4: `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf`
 - Qwen3.6（RAM 32GBが必要）: [ggml-org/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF) の `Qwen3.6-35B-A3B-Q4_K_M.gguf`
+- Qwen4（RAM 32GB・NVMe SSD推奨）: `Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf`（3分割GGUF）
 
 **最初に1回だけ、モデルを置いているフォルダを教える**（あとは `pixi run models` で一覧が見られます）:
 
@@ -62,7 +63,7 @@ pixi run models フォルダ
 pixi run chat gpt-oss
 ```
 
-最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。`models/` や `kernels/` を変えたときは、`pixi run prepare gpt-oss` で準備し直します。
+最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。`models/` や `kernels/` を変えたときは、`pixi run prepare gpt-oss` で準備し直します。会話の記憶（KVキャッシュ）を FP8（半分のVRAM、64K文脈向け）にしたいときは `pixi run prepare gemma-4 --fp8-kv` を付けます。
 
 **OpenAI互換の窓口**（OpenAIのAPI向けに作られたプログラムから使う）:
 
@@ -88,6 +89,8 @@ pixi run serve
 | `--vram` | 使うVRAMの上限（MiB） | 空いている分から300を引いた量 |
 | `--think`（チャットだけ） | `off` は考えずに答える、`on` は考えてから答える。gpt-ossは考えるのをやめられないので、`off` でも少し考える | モデルの普段どおり |
 | `--keep` | 離れている会話を覚えておくRAM（MiB） | 空いているRAMから自動（最大2048） |
+| `--disk` | 長い会話の先頭をSSDに保存し、再起動・切替後も使い回すか（`on` / `off`） | `on` |
+| `--spec` | 対応モデル（Gemma 4）で履歴のN-gram先読みを使うか（`on` / `off`） | `on` |
 
 **1回だけ答え、速さを表示する**（文章をいくつか並べると、1つの会話になる）:
 
@@ -122,12 +125,13 @@ pixi.toml     道具の版と、命令の一覧
 | `engine/` | 内容 |
 |---|---|
 | `main.mojo` | 命令の入り口（会話、窓口、1回だけ答える） |
-| `engine.mojo` | **エンジンの本体**。1回分の計算、記録と再生、GGUFからエキスパートをRAMに置く |
-| `conversations.mojo` | 会話を覚え、前に読んだ分を使い回す |
-| `max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える |
+| `engine.mojo` | **エンジンの本体**。設定（`EngineConfig`）、1回分の計算、サイズ別（1・2・4・8トークン）の記録と再生 |
+| `loader.mojo` | GGUFからエキスパートとQwen4のn-gram表を並列で読む |
+| `conversations.mojo`、`disk_cache.mojo` | 会話をVRAM/RAMで使い回す、長い先頭をSSDに保存・復帰する |
+| `max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える（`IQ4_NL` 含む） |
 | `tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語の分け方とUnicodeの正規化 |
 | `template.mojo` | モデルに付いてくる会話の形（Jinja）を実行する |
-| `readers.mojo`、`answering.mojo` | 考え、答え、道具の呼び出しに分ける、1つの答えを書き進める |
+| `readers.mojo`、`answering.mojo` | 考え、答え、道具の呼び出しに分ける、1つの答えを書き進める（N-gram先読み検証を含む） |
 | `picking.mojo`、`forms.mojo` | 次の言葉を選ぶ、決まった形（JSON）に合う言葉だけを選ぶ |
 | `server.mojo`、`requests.mojo`、`json.mojo` | OpenAI互換の窓口、依頼の確認、JSON |
 | `chat.mojo`、`terminal.mojo` | ターミナルの会話、行の入力 |
@@ -137,17 +141,17 @@ pixi.toml     道具の版と、命令の一覧
 |---|---|
 | `experts/lookup.mojo`、`state.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
 | `experts/moe.mojo`、`join.mojo` | エキスパートを運びながら計算する、その答えを足し合わせる |
-| `products/weights.mojo` | **重みの形式**（Q4_0、MXFP4、Q4_K、8bit）。32個ごとに目盛りを持つ4bitの形式なら、ここに部品を1つ足す |
-| `products/many_tokens.mojo` | 行列専用の回路（Tensor Core）で、たくさんのトークンをまとめて掛け算する |
+| `products/weights.mojo`、`arch.mojo` | **重みの形式**（Q4_0、MXFP4、Q4_K、8bit）と、GPU固有命令の隔離先（`dp4a_s8`、`mma_s8`、`byte_permute`） |
+| `products/many_tokens.mojo` | 行列専用の回路（Tensor Core）と `TileTensor` で、たくさんのトークンをまとめて掛け算する |
 | `products/one_token.mojo` | 1トークンの掛け算 |
 | `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
-| `attention/step.mojo`、`tiles.mojo`、`turn.mojo` | 注意機構の入り口、その計算、その前の準備 |
-| `delta.mojo` | 線形の注意機構（Qwen3.6） |
+| `attention/step.mojo`、`tiles.mojo`、`turn.mojo`、`chosen.mojo` | 注意機構の入り口・計算・準備（BF16 / FP8 KVキャッシュ対応）、Qwen4の選択的注意機構 |
+| `delta.mojo`、`mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
 
 | `models/` | 内容 |
 |---|---|
 | `gemma4.py`、`gpt_oss.py` | そのモデルだけのもの。大きさ、重みの名前、差し替える部品。層の組み立てはMAXのモデル集から借りる |
-| `qwen36.py`、`lfm25.py` | 同じくQwen3.6とLFM2.5。設計図がないので、層の組み立ても自分で書いた |
+| `qwen36.py`、`qwen4.py`、`lfm25.py` | 同じくQwen3.6、Qwen4、LFM2.5。設計図がないので、層の組み立ても自分で書いた |
 | `__main__.py` | 設計図と重みを、エンジンが読む形で保存する |
 | `shared/borrowed.py`、`modules.py`、`layers.py` | MAXのモデルを組み立てて自作の部品を差し込む、その部品、GPUの計算の呼び出し |
 | `shared/gguf.py`、`tokens.py` | GGUFを読む、文字の変換に要るものと会話の形を取り出す |
