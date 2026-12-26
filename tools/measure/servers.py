@@ -2,22 +2,19 @@
 
 Usage: pixi run bench [URL] [KEY] [ROUNDS] [OUT.json]        without a URL, our own server: http://127.0.0.1:8090/v1
 
-Every server gets the same texts in the same order: this repository's documents and code as they were in one commit. The time at the
+Every server gets the same texts in the same order: an early state of this repository's documents and code (tools/texts/). The time at the
 beginning is new in every round, so nothing can be reused, except where a conversation goes on: not even by a server that keeps what
 it has read on the disk, as Strata does.
 """
 
 import json
 import statistics
-import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-COMMIT = "bd125a3"
-FILES = """README.md docs/gemma4.md engine/server.py docs/speed.md engine/engine.py docs/mojo-max.md engine/models/gemma4.py
-docs/experiments.md engine/tokenizer.py docs/mojo-max-features.md engine/borrowed.py docs/max-model.md docs/gpt-oss.md""".split()
 LENGTHS = 300, 2500, 9000, 22000, 45000, 70000  # characters
 ANSWER = 200  # tokens
 ASK = "\n\nここまでの文書の内容を、日本語で詳しく説明してください。"
@@ -26,7 +23,7 @@ url = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8090/v1").rstrip(
 key = sys.argv[2] if len(sys.argv) > 2 else "none"
 rounds = int(sys.argv[3]) if len(sys.argv) > 3 else 3
 started = time.time_ns()
-text = "\n".join(subprocess.check_output(["git", "show", f"{COMMIT}:{f}"], text=True) for f in FILES)
+text = (Path(__file__).resolve().parents[1] / "texts/documents.txt").read_text()
 
 
 def post(messages, **more):

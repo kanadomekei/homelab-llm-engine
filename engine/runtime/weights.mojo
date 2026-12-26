@@ -30,11 +30,6 @@ def block(kind: Int) raises -> Tuple[Int, Int]:
     raise Error("weights of GGUF type ", kind, " are not known here")
 
 
-def packed_size(kind: Int, blocks: Int) -> Int:
-    """Bytes of so many blocks as the GPU operations read them."""
-    return blocks * (144 if kind == Q4_K else 18)
-
-
 @always_inline
 def line(address: Int) -> Line:
     return at(address).unsafe_load[width=16, alignment=1](0)
