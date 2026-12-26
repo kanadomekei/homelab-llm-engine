@@ -9,7 +9,11 @@ for F in "$L/libmax.so" "$L/libcublas.so.13" $(ldd "$L/libmax.so" "$L/libcublas.
 sed "s#$CONDA_PREFIX/lib#/lib-max#g; s#$MODULAR_HOME#/share-max#g" "$MODULAR_HOME/modular.cfg" > "$OUT/share/modular.cfg"
 echo "libraries $(du -smL "$OUT/lib" | cut -f1) MB, engine $(du -k "$BIN" | cut -f1) kB, model besides its GGUF $(du -sm "$R/data/prepared/$NAME" | cut -f1) MB"
 MEM="$("$R/data/cargo/release/llm-cli" model-ram "$1")g"
-docker run --rm --init --network none --device nvidia.com/gpu=all --cpus 6 --memory "$MEM" --memory-swap "$MEM" --ulimit memlock=-1 --user "$(id -u):$(id -g)" \
+ASK='ask 1 {"messages": [{"role": "user", "content": "What is the capital of Japan? One sentence."}], "temperature": 0}'
+: > "$OUT/said"
+# The engine ends when its input does, so that stays open until the answer is there, for 5 minutes at most
+{ echo "$ASK"; for _ in $(seq 600); do grep -qE '^1 (end|failed) ' "$OUT/said" && break; sleep 0.5; done; } | docker run --rm --init --network none --device nvidia.com/gpu=all --cpus 6 --memory "$MEM" --memory-swap "$MEM" --ulimit memlock=-1 --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e LD_LIBRARY_PATH=/lib-max -e MODULAR_HOME=/share-max -e MODULAR_MAX_CACHE_DIR=/tmp/cache -e MAX_SERVE_DISABLE_TELEMETRY=1 -e OTEL_SDK_DISABLED=true \
   -v "$OUT/lib:/lib-max:ro" -v "$OUT/share:/share-max:ro" -v "$BIN:/llm:ro" -v "$R/data/prepared:/data/prepared:ro" -v "$(dirname "$FILE"):/models:ro" \
-  --entrypoint sh ubuntu:24.04 -c "command -v python3 python mojo || echo 'no Python and no Mojo here'; /llm say /models/$NAME.gguf --data /data 'What is the capital of Japan? One sentence.'"
+  -i --entrypoint sh ubuntu:24.04 -c "command -v python3 python mojo || echo 'no Python and no Mojo here'; /llm /models/$NAME.gguf --data /data --disk off" | tee "$OUT/said"
+grep -q Tokyo "$OUT/said"

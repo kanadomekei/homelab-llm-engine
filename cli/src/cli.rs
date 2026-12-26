@@ -70,11 +70,15 @@ fn make_ready(root: &Path, model: &Model, fp8_kv: Option<bool>) -> Result<i32, P
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(14)), stdin: false, ..from_env })
 }
 
-/// Runs the engine with a model until it ends. `action`: chat, say, or serve, which answers through its input and output.
-pub fn run(root: &Path, action: &str, args: &[String]) -> Result<i32, Problem> {
-    let [name, rest @ ..] = args else {
-        return Err(format!("usage: pixi run {action} MODEL ...").into());
-    };
+/// What an engine can start with.
+pub struct Start {
+    bin: PathBuf,
+    model: Model,
+    ram: u64, // GB that it may take
+}
+
+/// Compiles the engine and prepares the model, where that is still to do.
+pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
     let bin = engine(root)?;
     let model = models::find_file(root, name)?;
     match prepared::ready(root, &model.name) {
@@ -85,13 +89,20 @@ pub fn run(root: &Path, action: &str, args: &[String]) -> Result<i32, Problem> {
         None => {
             let code = make_ready(root, &model, None)?;
             if code != 0 {
-                return Ok(code);
+                return Err(format!("preparing {} failed with status {code}", model.name).into());
             }
         }
     }
     let ram = prepared::ready(root, &model.name).ok_or("the model is not ready, although it was prepared")?.engine_ram();
-    let mut command = words([&bin, &action, &model.file, &"--data", &root.join("data")]);
+    Ok(Start { bin, model, ram })
+}
+
+/// Runs the engine with a model until its input ends. Questions come in and answers go out there (engine/front/service.mojo).
+pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
+    let [name, rest @ ..] = args else { return Err("usage: llm-cli engine MODEL [settings]".into()) };
+    let start = get_ready(root, name)?;
+    let mut command = words([&start.bin, &start.model.file, &"--data", &root.join("data")]);
     command.extend(rest.iter().map(OsString::from));
     let from_env = Limits::from_env();
-    limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram)), ..from_env })
+    limited::run(&command, &Limits { memory: from_env.memory.or(Some(start.ram)), ..from_env })
 }

@@ -1,6 +1,7 @@
 //! The command behind `pixi run`, and the server that programs made for OpenAI's API talk to.
 //!
-//!   llm-cli chat|say MODEL ...            the engine in the terminal
+//!   llm-cli chat MODEL [settings]         a chat in the terminal
+//!   llm-cli say MODEL TEXT... [settings]  asks one thing after the other, and shows where the time goes
 //!   llm-cli serve [MODEL] [settings]      the server, for one model or for all that are prepared
 //!   llm-cli prepare MODEL [--fp8-kv on|off]
 //!   llm-cli models [FOLDER]
@@ -10,13 +11,17 @@
 //!   llm-cli limit COMMAND [ARGS...]       any command with limits: MEM, CPUS, NET, WATCH
 //!   llm-cli engine FILE [settings]        an engine for the server itself
 
+mod chat;
 mod checks;
 mod cli;
+mod client;
 mod engine;
 mod front;
 mod limited;
 mod models;
+mod openai;
 mod prepared;
+mod terminal;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -33,6 +38,7 @@ pub type Problem = Box<dyn std::error::Error>;
 
 const USAGE: &str = "usage: llm-cli chat|say|serve|prepare|models|test|limit ...";
 pub const ENGINE_SETTINGS: [&str; 5] = ["--length", "--vram", "--keep", "--disk", "--spec"]; // engine/main.mojo reads them
+pub const PORT: u16 = 8090;
 
 struct Settings {
     root: PathBuf,
@@ -48,7 +54,7 @@ fn settings(root: &Path, args: &[String]) -> Result<Settings, Problem> {
         [name, rest @ ..] if !name.starts_with("--") => (Some(name), rest),
         _ => (None, args),
     };
-    let (mut port, mut idle, mut engine) = (8090, name.is_none().then_some(10.0), vec![]);
+    let (mut port, mut idle, mut engine) = (PORT, name.is_none().then_some(10.0), vec![]);
     while let [name, more @ ..] = rest {
         let [value, more @ ..] = more else { return Err(format!("{name} has no value after it").into()) };
         match name.as_str() {
@@ -81,13 +87,12 @@ fn run(raw: &[OsString]) -> Result<i32, Problem> {
     let root = cli::find_root();
     let args: Vec<String> = rest.iter().map(|s| s.to_string_lossy().into_owned()).collect();
     match action.to_string_lossy().as_ref() {
-        "chat" => cli::run(&root, "chat", &args),
-        "say" => cli::run(&root, "say", &args),
-        "engine" => cli::run(&root, "serve", &args),
+        "chat" => in_turns(chat::chat(&root, &args)),
+        "say" => in_turns(chat::say(&root, &args)),
+        "engine" => cli::run(&root, &args),
         "serve" => {
             let settings = settings(&root, &args)?;
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-            rt.block_on(tokio::task::LocalSet::new().run_until(serve(settings)))
+            in_turns(serve(settings))
         }
         "test" => checks::run(&root, &args),
         "prepare" => cli::prepare(&root, &args),
@@ -104,6 +109,12 @@ fn run(raw: &[OsString]) -> Result<i32, Problem> {
         "limit" => limited::run(rest, &limited::Limits::from_env()),
         other => Err(format!("there is no \"{other}\"; {USAGE}").into()),
     }
+}
+
+/// Runs something that waits for many things, all in one thread.
+fn in_turns(what: impl Future<Output = Result<i32, Problem>>) -> Result<i32, Problem> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(tokio::task::LocalSet::new().run_until(what))
 }
 
 /// Answers requests from this PC until it is told to end.

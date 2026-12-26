@@ -3,14 +3,14 @@ name = "llm-cli"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "The commands and the HTTP server: prepares models, starts the engine when somebody asks, and stops it when nobody does"
+description = "The commands, the chat in the terminal and the HTTP server: prepares models, and starts and stops the engine"
 
 [dependencies]
 http-body-util = "0.1"  # reading and passing on what requests and answers contain
-hyper = { version = "1", features = ["http1", "server"] }  # HTTP
+hyper = { version = "1", features = ["client", "http1", "server"] }  # HTTP
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"  # signals, and whether there is a terminal
-serde_json = "1"
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }  # what is handed on to a model stays as it was written
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }  # many things at a time
 
 [profile.release]

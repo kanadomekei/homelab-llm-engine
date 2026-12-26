@@ -1,17 +1,34 @@
-"""Answers questions that come in through a pipe, for the server (cli/src/), which does all that has to do with the network.
+"""Answers questions that come in through a pipe. The CLI (cli/src/) starts the engine and has the other end of the pipe: it knows what
+programs and people want, and the engine knows the model.
 
 One line is one message. In:
 
-    ask NUMBER {...}             a question in the form of OpenAI's API; the server chooses the number
+    ask NUMBER {...}             a question; the CLI chooses the number
+    stop NUMBER                  its answer is long enough
     leave NUMBER                 nobody waits for its answer any more
     (the end)                    the engine puts its conversations away and ends
 
 Out:
 
-    ready LENGTH                 once, when the first question can come
-    NUMBER whole STATUS {...}    the answer in one piece, or why there is none, with an HTTP status
-    NUMBER event {...}           a part of a stream
-    NUMBER end                   and its end
+    ready {...}                  once, when the first question can come: "length", the tokens that a conversation can have, and "thinking",
+                                 whether the model can do without it: "free", "always" or "fixed" (it does as it likes)
+    NUMBER begin {...}           its turn has come. "forgotten": how many old questions there was no room for
+    NUMBER thinking "..."        what is written, bit by bit
+    NUMBER answer "..."
+    NUMBER call "..."            the name of a tool
+    NUMBER arguments "..."       of the last call; all of them together are one JSON object
+    NUMBER end {...}             the answer is over. "complete": whether the model has said so. The rest are numbers about it
+    NUMBER failed {...}          there is no answer, or no more of it: "status" as in HTTP, "code" and "message"
+
+A question has
+
+    messages                     as `Tokenizer.chat` wants them
+    tools, begin                 the tools' descriptions, and the names of those of which the answer must call one; or null
+    form                         null, or what the answer must look like: {} for any JSON object, else with "schema", "name", "description"
+    effort                       "none", "low", "medium", "high", or "" for what the model likes
+    most                         tokens to write, or null
+    temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
+    forget                       true: if there is no room for all of it, leave out its oldest questions with their answers
 
 Questions wait for each other. There is one thread: it looks between two tokens whether something has come, which takes microseconds.
 What others print goes to the second output, so that nothing gets between these lines.
@@ -21,17 +38,18 @@ from std.ffi import external_call
 
 from base.json import *
 from front.answering import Answering
-from front.requests import *
-from runtime.engine import Engine, tenths
+from front.question import Question, Refusal
+from runtime.engine import Counters, Engine, tenths
 from text.forms import Form
-from text.pieces import ANSWER, CALL, Piece, THINKING
+from text.pieces import Piece
 from text.tokenizer import Tokenizer
 
 comptime CAN_READ = 1  # POLLIN
+comptime KINDS = ["thinking", "answer", "call", "arguments"]  # of pieces, by their numbers
 
 
 struct Pipe(Movable):
-    """What the server sends, line by line, and what it gets."""
+    """What the CLI sends, line by line, and what it gets."""
 
     var to: Int32
     var got: List[UInt8]
@@ -84,34 +102,46 @@ struct Pipe(Movable):
                 return  # nobody is there any more: `lines` will notice
             sent += n
 
+    def send(self, number: String, kind: String, content: Value):
+        self.send(message(number, kind, content))
+
+    def fail(self, number: String, status: Int, why: String, code: String = ""):
+        var about = new_object()
+        about.put("status", status)
+        about.put("code", code)
+        about.put("message", why)
+        self.send(number, "failed", about)
+
+
+def message(number: String, kind: String, content: Value) -> String:
+    return String(number, " ", kind, " ", content.json(), "\n")
+
 
 struct Waiting(Movable):
     """A question whose turn has not come yet."""
 
     var number: String
-    var asked: Asked
+    var question: Question
 
-    def __init__(out self, var number: String, var asked: Asked):
+    def __init__(out self, var number: String, var question: Question):
         self.number = number^
-        self.asked = asked^
+        self.question = question^
 
 
 struct Service(Movable):
     var pipe: Pipe
     var queue: List[Waiting]
     var now: String  # the number of the question that is being answered
-    var left: Bool  # whether nobody waits for that any more
-    var thoughts: Thoughts
-    var name: String
+    var enough: Bool  # its answer can end here
+    var left: Bool  # nobody waits for it any more
     var length: Int
 
-    def __init__(out self, var name: String, length: Int):
+    def __init__(out self, length: Int):
         self.pipe = Pipe()
         self.queue = List[Waiting]()
         self.now = ""
+        self.enough = False
         self.left = False
-        self.thoughts = Thoughts()
-        self.name = name^
         self.length = length
 
     def look(mut self, tok: Tokenizer, wait: Int):
@@ -120,226 +150,90 @@ struct Service(Movable):
             var words = line.split(" ", 2)
             var number = String(words[1]) if len(words) > 1 else String()
             if words[0] == "ask" and len(words) == 3:
+                var asked: Value
                 try:
-                    self.queue.append(Waiting(number, Asked(self.body(String(words[2])), tok, self.length, self.thoughts)))
+                    asked = parse(String(words[2]))
                 except problem:
-                    self.refuse(number, problem)
+                    self.pipe.fail(number, 400, String("the question cannot be read: ", problem))
+                    continue
+                try:
+                    self.queue.append(Waiting(number, Question(asked, tok, self.length)))
+                except refusal:
+                    self.pipe.fail(number, 400, refusal.message, refusal.code)
+            elif words[0] == "stop":
+                self.enough = self.enough or number == self.now
             elif words[0] == "leave":
                 self.left = self.left or number == self.now
                 for i in range(len(self.queue) - 1, -1, -1):
                     if self.queue[i].number == number:
                         _ = self.queue.pop(i)
 
-    def body(self, text: String) raises -> Value:
-        var out: Value
-        try:
-            out = parse(text)
-        except:
-            raise refused(400, "the request is not JSON")
-        if out.kind != OBJECT:
-            raise refused(400, "the request must be a JSON object")
-        return out^
-
-    def whole(self, number: String, status: Int, content: Value):
-        self.pipe.send(String(number, " whole ", status, " ", content.json(), "\n"))
-
-    def refuse(self, number: String, problem: Error):
-        var parts = String(problem).split(APART)
-        var status = 500
-        try:
-            status = atol(parts[0]) if len(parts) == 3 else 500
-        except:
-            pass
-        if len(parts) != 3:
-            print("a request failed:", problem, flush=True)
-        var about = new_object()
-        about.put("message", String(parts[2]) if len(parts) == 3 else "the engine failed; its output says why")
-        about.put("type", "server_error" if status >= 500 else "invalid_request_error")
-        about.put("code", Value.of(String(parts[1])) if len(parts) == 3 and parts[1] else Value())
-        var content = new_object()
-        content.put("error", about^)
-        self.whole(number, status, content)
-
     def answer(mut self, mut e: Engine, tok: Tokenizer, job: Waiting) raises:
-        var asked = job.asked.copy()
-        var out = Answer(job.number, self.name, asked)
-        if asked.stream:
-            self.pipe.send(out.begin())
-        var form = Form(asked.form.value()) if asked.form else Optional[Form]()
-        var a = Answering(e, tok, asked.ids.copy(), asked.most, asked.picker(), asked.tools, form^, asked.openings.copy())
-        while not a.finished and not out.stop.found and not self.left and not self.pipe.over:
-            var events = out.add(a.next(e, tok))
+        ref q = job.question
+        var begin = new_object()
+        begin.put("forgotten", q.forgotten)
+        self.pipe.send(job.number, "begin", begin)
+        var form = Form(q.form.value()) if q.form else Optional[Form]()
+        var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy())
+        var before = Counters()  # when the first token was there
+
+        def send(pieces: List[Piece]) {imm}:
+            var out = String()
+            for p in pieces:
+                out += message(job.number, materialize[KINDS]()[p.kind], Value.of(p.text))
+            if out:
+                self.pipe.send(out)
+
+        while not a.finished and not self.enough and not self.left and not self.pipe.over:
+            send(a.next(e, tok))
+            if len(a.written) == 1:
+                before = e.counters()
             self.look(tok, 0)
-            if events:
-                self.pipe.send(events)
+        var read = a.reading_ms()
+        var each = a.token_ms()
         if not self.left:
-            var events = out.end(a.rest(tok) if not out.stop.found else List[Piece](), a.complete, a.tokens(), len(a.written), a.reading.reused)
-            if asked.stream:
-                self.pipe.send(events)
-            else:
-                self.whole(job.number, 200, out.whole())
-        if len(out.calls):
-            self.thoughts.add(out.calls[0]["id"].text, out.thinking)
+            send(a.rest(tok))
+            var after = e.counters()
+            var end = new_object()
+            end.put("complete", Value.of(a.complete))
+            end.put("prompt", a.tokens())
+            end.put("reused", a.reading.reused)
+            end.put("written", len(a.written))
+            end.put("reading_ms", Value.real(tenths(read)))
+            end.put("token_ms", Value.real(tenths(each)))
+            end.put("experts", after.needed - before.needed)  # used since the first token
+            end.put("copied", after.copied - before.copied)  # and of these, fetched from RAM
+            self.pipe.send(job.number, "end", end)
         var new = a.tokens() - a.reading.reused
-        print(t"{a.tokens()} tokens, {new} new ones read in {tenths(a.reading_ms())} ms; {len(a.written)} written, {tenths(a.token_ms())} ms each", "; the client left" if self.left else "", sep="", flush=True)
+        print(t"{a.tokens()} tokens, {new} new ones read in {tenths(read)} ms; {len(a.written)} written, {tenths(each)} ms each", "; the client left" if self.left else "", sep="", flush=True)
 
 
-struct Answer(Movable):
-    """What the client gets, in the form of OpenAI's API."""
-
-    var line: String  # what every line about it begins with
-    var about: Value  # what every part of it says
-    var stream: Bool
-    var count: Bool
-    var stop: StopText
-    var text: String
-    var thinking: String
-    var calls: List[Value]
-    var reason: String
-    var usage: Value
-
-    def __init__(out self, number: String, name: String, asked: Asked):
-        self.line = number + " "
-        self.about = new_object()
-        self.about.put("id", "chatcmpl-" + new_id(32))
-        self.about.put("created", external_call["time", Int](0))
-        self.about.put("model", name)
-        self.stream = asked.stream
-        self.count = asked.count
-        self.stop = StopText(asked.stops.copy())
-        self.text = ""
-        self.thinking = ""
-        self.calls = List[Value]()
-        self.reason = "length"
-        self.usage = new_object()
-
-    def event(self, var choice: Optional[Value], usage: Bool = False) -> String:
-        var one = self.about.own()
-        one.put("object", "chat.completion.chunk")
-        var choices = new_list()
-        if choice:
-            choices.append(choice.value().copy())
-        one.put("choices", choices^)
-        if usage:
-            one.put("usage", self.usage.copy())
-        return self.line + "event " + one.json() + "\n"
-
-    def change(self, var delta: Value, reason: String = "") -> String:
-        var choice = new_object()
-        choice.put("index", 0)
-        choice.put("delta", delta^)
-        choice.put("finish_reason", Value.of(reason) if reason else Value())
-        return self.event(choice^)
-
-    def begin(self) -> String:
-        var delta = new_object()
-        delta.put("role", "assistant")
-        delta.put("content", "")
-        return self.change(delta^)
-
-    def add(mut self, pieces: List[Piece], last: Bool = False) raises -> String:
-        """Takes what is new. Returns the lines of a stream for it."""
-        var out = String()
-        for p in pieces:
-            if self.stop.found:
-                break
-            var delta = new_object()
-            if p.kind == ANSWER:
-                var text = self.stop.add(p.text)
-                if not text:
-                    continue
-                self.text += text
-                delta.put("content", text)
-            elif p.kind == THINKING:
-                self.thinking += p.text
-                delta.put("reasoning_content", p.text)
-            else:
-                var place = new_object()  # of the call in the answer, and what is new of it
-                var function = new_object()
-                if p.kind == CALL:
-                    function.put("name", p.text)
-                    function.put("arguments", "")
-                    var call = new_object()
-                    call.put("id", "call_" + new_id(24))
-                    call.put("type", "function")
-                    call.put("function", function.own())
-                    place.put("index", len(self.calls))
-                    place.put("id", call["id"])
-                    place.put("type", "function")
-                    self.calls.append(call^)
-                else:
-                    if len(self.calls) == 0:
-                        continue
-                    var f = self.calls[len(self.calls) - 1]["function"]
-                    f.put("arguments", f["arguments"].text + p.text)
-                    function.put("arguments", p.text)
-                    place.put("index", len(self.calls) - 1)
-                place.put("function", function^)
-                delta.put("tool_calls", Value.of([place^]))
-            if self.stream:
-                out += self.change(delta^)
-        return out^
-
-    def end(mut self, rest: List[Piece], complete: Bool, prompt: Int, written: Int, reused: Int) raises -> String:
-        """Closes the answer. Returns the last lines of a stream."""
-        var out = self.add(rest)
-        if not self.stop.found:
-            var text = self.stop.add("", last=True)
-            if text:
-                self.text += text
-                var delta = new_object()
-                delta.put("content", text)
-                out += self.change(delta^)
-        self.reason = "stop" if complete or self.stop.found else "length"
-        if len(self.calls) and self.reason == "stop":
-            self.reason = "tool_calls"
-        self.usage.put("prompt_tokens", prompt)
-        self.usage.put("completion_tokens", written)
-        self.usage.put("total_tokens", prompt + written)
-        var details = new_object()
-        details.put("cached_tokens", reused)
-        self.usage.put("prompt_tokens_details", details^)
-        out += self.change(new_object(), self.reason)
-        if self.count:
-            out += self.event(None, usage=True)
-        return out + self.line + "end\n"
-
-    def whole(self) -> Value:
-        var message = new_object()
-        message.put("role", "assistant")
-        message.put("content", Value() if not self.text and len(self.calls) else Value.of(self.text))
-        if len(self.calls):
-            message.put("tool_calls", Value.of(self.calls.copy()))
-        if self.thinking:
-            message.put("reasoning_content", self.thinking)
-        var choice = new_object()
-        choice.put("index", 0)
-        choice.put("message", message^)
-        choice.put("finish_reason", self.reason)
-        var out = self.about.own()
-        out.put("object", "chat.completion")
-        out.put("choices", Value.of([choice^]))
-        out.put("usage", self.usage.copy())
-        return out^
+def thinking(tok: Tokenizer) raises -> String:
+    if tok.thinks_the_same("medium", "none"):
+        return "fixed"
+    return "always" if tok.thinks_the_same("low", "none") else "free"
 
 
-def serve(mut e: Engine, tok: Tokenizer, var name: String) raises:
-    var s = Service(name^, e.length)
-    s.pipe.send(String("ready ", e.length, "\n"))
+def serve(mut e: Engine, tok: Tokenizer) raises:
+    var s = Service(e.length)
+    var about = new_object()
+    about.put("length", e.length)
+    about.put("thinking", thinking(tok))
+    s.pipe.send(String("ready ", about.json(), "\n"))
     while not s.pipe.over:
         s.look(tok, -1 if len(s.queue) == 0 else 0)
         if len(s.queue) == 0:
             continue
         var job = s.queue.pop(0)
         s.now = job.number
+        s.enough = False
         s.left = False
         try:
             s.answer(e, tok, job)
         except problem:
-            s.refuse(job.number, problem)
-            if len(String(problem).split(APART)) != 3:
-                # it did not refuse, it broke: a new engine is better than one that may stay broken. The server starts it
-                e.past.leave()  # unknown what is in VRAM; the conversations in RAM are whole
-                print("the engine ends after this failure", flush=True)
-                return
+            # a new engine is better than one that may stay broken. The CLI starts it
+            print("the engine ends, as a question failed:", problem, flush=True)
+            s.pipe.fail(job.number, 500, "the engine failed; its output says why")
+            e.past.leave()  # unknown what is in VRAM; the conversations in RAM are whole
+            return
         s.now = ""

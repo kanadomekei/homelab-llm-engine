@@ -7,7 +7,6 @@ Usage: pixi run test-serving                      with an engine that only prete
 import http.client
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -15,6 +14,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+from tests.server.pretend_engine import pretend_root
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL = len(sys.argv) > 2
@@ -57,7 +58,7 @@ def running():
 
 def engines():
     """The process numbers of all that run."""
-    pattern = "data/bin/llm serve" if REAL else "pretend_engine.py engine"
+    pattern = "data/bin/llm /" if REAL else "pretend_engine.py engine"
     out = subprocess.run(["pgrep", "-f", pattern], capture_output=True, text=True).stdout
     name = "llm" if REAL else "python"
     return [int(p) for p in out.split() if comm(p).startswith(name)]
@@ -77,22 +78,6 @@ def wait_for(what, seconds):
     return what()
 
 
-def pretend_root(folder):
-    """A folder like this repository's, with dummy models for the pretending engine."""
-    root = Path(folder)
-    code = (ROOT / "cli/src/prepared.rs").read_text()
-    version = int(re.search(r"VERSION: \w+ = (\d+)", code)[1])
-    (root / "models").mkdir()
-    for name in (A, B):
-        (root / f"models/{name}.gguf").touch()
-        (root / "data/prepared" / name).mkdir(parents=True)
-        ready = {"version": version, "ram": 1, "fp8_kv": False, "sources": {}}
-        (root / "data/prepared" / name / "ready.json").write_text(json.dumps(ready))
-    (root / "models/not-prepared.gguf").touch()
-    (root / "data/model_folder").write_text(f"{root}/models\n")
-    return root
-
-
 def vram():
     ask_for = ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
     return int(subprocess.run(ask_for, capture_output=True, text=True).stdout)
@@ -104,8 +89,7 @@ def start():
     command = [cli, "serve", "--port", str(PORT), "--idle", str(IDLE / 60)]
     command += ["--disk", str(ROOT / "data/tests/conversations")]  # not among the user's own
     if not REAL:
-        env["PIXI_PROJECT_ROOT"] = str(root)
-        env["ENGINE_CMD"] = str(ROOT / "tests/server/pretend_engine.py")
+        env |= pretending
     p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     threading.Thread(target=lambda: said.extend(p.stdout), daemon=True).start()
     wait_for(lambda: p.poll() is not None or any("ready at" in s for s in said), 120)
@@ -132,7 +116,7 @@ def together(*jobs):
 
 before = vram() if REAL else 0
 temporary = tempfile.TemporaryDirectory()
-root = ROOT if REAL else pretend_root(temporary.name)
+pretending = {} if REAL else pretend_root(temporary.name, (A, B))
 assert not engines(), "an engine is running already"
 server = start()
 try:

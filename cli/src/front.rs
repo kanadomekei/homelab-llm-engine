@@ -1,12 +1,18 @@
 //! What programs made for OpenAI's API see. All HTTP is here; the engine gets the questions through a pipe (engine.rs).
 //!
 //!   GET  /v1/models              all prepared models, whether they run or not
-//!   POST /v1/chat/completions    text only, in one piece or as a stream
+//!   POST /v1/chat/completions    text only, in one piece or as a stream (openai.rs)
 //!   POST /unload                 stops the engine, to have the GPU for something else
 //!   GET  /health                 also says which model is running
 //!
+//! For our own chat in the terminal (client.rs), which so need not start a second engine:
+//!
+//!   POST /load                   starts a model: {"model"}; returns "model", "length" and "thinking"
+//!   POST /ask                    {"model", "question"}, a question as the engine wants it; returns the engine's lines
+//!
 //! With ENGINE_API_KEY in the environment, everything but /health needs that key.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -21,6 +27,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::engine::{Engine, Question, Said, Use};
 use crate::models::{self, Model};
+use crate::openai::{self, Asked, Thoughts};
 
 const LARGEST: usize = 8 << 20; // bytes of a request
 
@@ -30,26 +37,44 @@ pub struct Front {
     root: PathBuf,
     key: String,
     only: Option<Model>, // then it answers all questions, whatever model they name
+    thoughts: Rc<RefCell<Thoughts>>,
     pub engine: Rc<Engine>,
 }
 
-struct Refused(StatusCode, &'static str, String);
+struct Refused(StatusCode, String, String);
 
-fn refused(status: StatusCode, code: &'static str, message: impl Into<String>) -> Refused {
-    Refused(status, code, message.into())
+fn refused(status: StatusCode, code: &str, message: impl Into<String>) -> Refused {
+    Refused(status, code.into(), message.into())
+}
+
+impl Refused {
+    fn wrong(message: impl Into<String>) -> Refused {
+        refused(StatusCode::BAD_REQUEST, "", message)
+    }
+
+    fn content(&self) -> Value {
+        let kind = if self.0.is_server_error() { "server_error" } else { "invalid_request_error" };
+        let code = if self.1.is_empty() { Value::Null } else { self.1.clone().into() };
+        json!({"error": {"message": self.2, "type": kind, "code": code}})
+    }
+}
+
+/// The engine has ended in the middle of an answer.
+fn ended() -> Refused {
+    refused(StatusCode::BAD_GATEWAY, "", "the engine ended before its answer")
+}
+
+fn failed(status: u16, code: &str, message: String) -> Refused {
+    refused(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), code, message)
 }
 
 impl Front {
     pub fn new(root: PathBuf, key: String, only: Option<Model>, settings: Vec<String>) -> Front {
-        Front { engine: Engine::new(root.clone(), settings), root, key, only }
+        Front { engine: Engine::new(root.clone(), settings, false), root, key, only, thoughts: Rc::default() }
     }
 
     pub async fn answer(self: Rc<Self>, request: Request<Incoming>) -> Result<Answer, std::convert::Infallible> {
-        Ok(self.try_to(request).await.unwrap_or_else(|Refused(status, code, message)| {
-            let kind = if status.is_server_error() { "server_error" } else { "invalid_request_error" };
-            let code = if code.is_empty() { Value::Null } else { code.into() };
-            whole(status, json!({"error": {"message": message, "type": kind, "code": code}}))
-        }))
+        Ok(self.try_to(request).await.unwrap_or_else(|refused| whole(refused.0, refused.content())))
     }
 
     async fn try_to(&self, request: Request<Incoming>) -> Result<Answer, Refused> {
@@ -71,7 +96,14 @@ impl Front {
                 let all: Vec<_> = self.models()?.iter().map(about).collect();
                 Ok(whole(StatusCode::OK, json!({"object": "list", "data": all})))
             }
-            (&Method::POST, "/v1/chat/completions") => self.chat(request).await,
+            (&Method::POST, "/v1/chat/completions") => self.chat(body_of(request).await?).await,
+            (&Method::POST, "/load") => {
+                let engine = self.start(self.wanted(&body_of(request).await?["model"])?).await?;
+                let running = engine.as_ref().expect("whoever has a share has an engine");
+                let about = &running.about;
+                Ok(whole(StatusCode::OK, json!({"model": running.model.name, "length": about.length, "thinking": about.thinking})))
+            }
+            (&Method::POST, "/ask") => self.ask(body_of(request).await?).await,
             (&Method::POST, "/unload") => {
                 self.engine.stop().await;
                 Ok(whole(StatusCode::OK, json!({"status": "ok"})))
@@ -95,42 +127,71 @@ impl Front {
         Err(refused(StatusCode::UNAUTHORIZED, "invalid_api_key", "wrong or missing API key"))
     }
 
-    async fn chat(&self, request: Request<Incoming>) -> Result<Answer, Refused> {
-        // A web page may send other types to this PC without the browser asking first
-        let kind = request.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-        if !kind.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json") {
-            return Err(refused(StatusCode::UNSUPPORTED_MEDIA_TYPE, "", "the request must be application/json"));
-        }
-        let body = Limited::new(request.into_body(), LARGEST).collect().await;
-        let body = body.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "", format!("a request can have {LARGEST} bytes")))?.to_bytes();
-        let asked: Value = serde_json::from_slice(&body).map_err(|_| refused(StatusCode::BAD_REQUEST, "", "the request is not JSON"))?;
-        if !asked.is_object() {
-            return Err(refused(StatusCode::BAD_REQUEST, "", "the request must be a JSON object"));
-        }
-        let model = self.wanted(asked["model"].as_str().unwrap_or(""))?;
+    async fn start(&self, model: Model) -> Result<Use, Refused> {
+        let engine = self.engine.clone().with(model).await;
+        engine.map_err(|e| refused(StatusCode::SERVICE_UNAVAILABLE, "", format!("the engine did not start: {e}")))
+    }
+
+    /// Waits until the engine has begun to answer. If the client leaves meanwhile, hyper drops all this, and so the question.
+    async fn begin(&self, model: Model, question: &Value) -> Result<(Question, Use, Said), Refused> {
         loop {
-            let engine = self.engine.clone().with(model.clone()).await;
-            let engine = engine.map_err(|e| refused(StatusCode::SERVICE_UNAVAILABLE, "", format!("the engine did not start: {e}")))?;
-            let mut question = engine.as_ref().expect("whoever has a share has an engine").ask(&body);
-            let first = question.said.recv().await; // if the client leaves now, hyper drops all this, and so the question
+            let engine = self.start(model.clone()).await?;
+            let mut question = engine.as_ref().expect("whoever has a share has an engine").ask(question);
+            let first = question.said.recv().await;
             self.engine.used();
             return match first {
-                Some(Said::Whole(status, content)) => {
-                    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                    Ok(answer(status, "application/json", Either::Left(Full::new(content.into()))))
-                }
-                Some(first) => {
-                    let (to, events) = unbounded_channel();
-                    tokio::task::spawn_local(hand_on(first, question, engine, self.engine.clone(), to));
-                    Ok(answer(StatusCode::OK, "text/event-stream; charset=utf-8", Either::Right(Events(events))))
-                }
+                Some(Said::Failed { status, code, message }) => Err(failed(status, &code, message)),
+                Some(first) => Ok((question, engine, first)),
                 None if question.never_begun() => continue, // the engine died before it got the question: another one is started
-                None => Err(refused(StatusCode::BAD_GATEWAY, "", "the engine ended before its answer")),
+                None => Err(ended()),
             };
         }
     }
 
-    fn wanted(&self, name: &str) -> Result<Model, Refused> {
+    async fn chat(&self, body: Value) -> Result<Answer, Refused> {
+        let model = self.wanted(&body["model"])?;
+        let asked = Asked::new(&body, &self.thoughts.borrow()).map_err(Refused::wrong)?;
+        let mut answer = openai::Answer::new(&model.name, &asked);
+        let (question, engine, _) = self.begin(model, &asked.question).await?;
+        let mut writing = Writing { question, _engine: engine, engines: self.engine.clone(), thoughts: self.thoughts.clone(), stopped: false };
+        if asked.stream {
+            let (to, events) = unbounded_channel();
+            tokio::task::spawn_local(async move { writing.stream(answer, to).await });
+            return Ok(new_answer(StatusCode::OK, "text/event-stream; charset=utf-8", Either::Right(Events(events))));
+        }
+        while !writing.next(&mut answer).await?.1 {}
+        Ok(whole(StatusCode::OK, answer.whole()))
+    }
+
+    /// The engine's own words, for a program of ours.
+    async fn ask(&self, body: Value) -> Result<Answer, Refused> {
+        let model = self.wanted(&body["model"])?;
+        let (mut question, engine, first) = self.begin(model, &body["question"]).await?;
+        let (to, events) = unbounded_channel();
+        let engines = self.engine.clone();
+        tokio::task::spawn_local(async move {
+            let _engine = engine;
+            let mut next = Some(first);
+            while let Some(said) = next {
+                engines.used();
+                if to.send(Some(said.line() + "\n")).is_err() {
+                    return;
+                }
+                if said.is_last() {
+                    let _ = to.send(None);
+                    return;
+                }
+                next = tokio::select! {
+                    said = question.said.recv() => said,
+                    _ = to.closed() => return,
+                };
+            }
+        });
+        Ok(new_answer(StatusCode::OK, "text/plain; charset=utf-8", Either::Right(Events(events))))
+    }
+
+    fn wanted(&self, name: &Value) -> Result<Model, Refused> {
+        let name = name.as_str().unwrap_or("");
         if let Some(only) = &self.only {
             return Ok(only.clone());
         }
@@ -143,30 +204,75 @@ impl Front {
     }
 }
 
-/// Passes a stream on as it is written. Until the engine is done with it, the engine keeps its model; a client that reads slowly holds up
-/// nobody after that. If the client leaves, the question is dropped, and that stops the engine's writing.
-async fn hand_on(first: Said, mut question: Question, _engine: Use, engines: Rc<Engine>, to: UnboundedSender<Option<String>>) {
-    let mut next = Some(first);
-    while let Some(said) = next {
-        engines.used(); // the time without questions begins when an answer is over
-        let sent = match said {
-            Said::Event(content) => to.send(Some(format!("data: {content}\n\n"))),
-            over => {
-                // Without [DONE] nobody takes an answer that broke off for a whole one
-                let last = if let Said::Whole(_, why) = over { why } else { "[DONE]".into() };
-                let _ = to.send(Some(format!("data: {last}\n\n")));
-                let _ = to.send(None);
-                return;
+/// An answer on its way from the engine to a client. Until it is over the engine keeps its model, and if it is dropped before, the engine
+/// stops writing.
+struct Writing {
+    question: Question,
+    _engine: Use,
+    engines: Rc<Engine>,
+    thoughts: Rc<RefCell<Thoughts>>,
+    stopped: bool, // the engine knows that it is enough
+}
+
+impl Writing {
+    /// The next parts of a stream, and whether the answer is over.
+    async fn next(&mut self, answer: &mut openai::Answer) -> Result<(Vec<Value>, bool), Refused> {
+        let said = self.question.said.recv().await.ok_or_else(ended)?;
+        self.engines.used(); // the time without questions begins when an answer is over
+        Ok(match said {
+            Said::Failed { status, code, message } => return Err(failed(status, &code, message)),
+            Said::End(end) => (answer.end(&end, &mut self.thoughts.borrow_mut()), true),
+            piece => {
+                let new = answer.add(piece);
+                if answer.is_enough() && !self.stopped {
+                    self.question.stop();
+                    self.stopped = true;
+                }
+                (new.into_iter().collect(), false)
             }
-        };
-        if sent.is_err() {
+        })
+    }
+
+    /// Passes the answer on as it is written. A client that reads slowly holds up nobody.
+    async fn stream(mut self, mut answer: openai::Answer, to: UnboundedSender<Option<String>>) {
+        let event = |content: &dyn std::fmt::Display| Some(format!("data: {content}\n\n"));
+        let _ = to.send(event(&answer.begin()));
+        loop {
+            let next = tokio::select! {
+                next = self.next(&mut answer) => next,
+                _ = to.closed() => return,
+            };
+            match next {
+                Ok((parts, over)) => {
+                    for part in parts {
+                        let _ = to.send(event(&part));
+                    }
+                    if !over {
+                        continue;
+                    }
+                    let _ = to.send(event(&"[DONE]"));
+                }
+                Err(why) => {
+                    let _ = to.send(event(&why.content())); // and no [DONE]: nobody should take it for a whole answer
+                }
+            }
+            let _ = to.send(None);
             return;
         }
-        next = tokio::select! {
-            said = question.said.recv() => said,
-            _ = to.closed() => return,
-        };
     }
+}
+
+/// What was sent, which must be a JSON object.
+async fn body_of(request: Request<Incoming>) -> Result<Value, Refused> {
+    // A web page may send other types to this PC without the browser asking first
+    let kind = request.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !kind.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json") {
+        return Err(refused(StatusCode::UNSUPPORTED_MEDIA_TYPE, "", "the request must be application/json"));
+    }
+    let body = Limited::new(request.into_body(), LARGEST).collect().await;
+    let body = body.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "", format!("a request can have {LARGEST} bytes")))?.to_bytes();
+    let body: Value = serde_json::from_slice(&body).map_err(|_| Refused::wrong("the request is not JSON"))?;
+    if body.is_object() { Ok(body) } else { Err(Refused::wrong("the request must be a JSON object")) }
 }
 
 /// The body of a stream. `None` is its right end; without one the engine has died, and the client must hear of it.
@@ -185,13 +291,13 @@ impl Body for Events {
     }
 }
 
-fn answer(status: StatusCode, kind: &str, body: Either<Full<Bytes>, Events>) -> Answer {
+fn new_answer(status: StatusCode, kind: &str, body: Either<Full<Bytes>, Events>) -> Answer {
     let out = Response::builder().status(status).header(CONTENT_TYPE, kind).header(CACHE_CONTROL, "no-cache");
     out.body(body).expect("nothing in it can be wrong")
 }
 
 fn whole(status: StatusCode, content: Value) -> Answer {
-    answer(status, "application/json", Either::Left(Full::new(content.to_string().into())))
+    new_answer(status, "application/json", Either::Left(Full::new(content.to_string().into())))
 }
 
 /// Always takes as long, so that the time says nothing about the key.
