@@ -14,27 +14,12 @@ from std.ffi import external_call
 
 from base.system import File, Writer, make_dir, remove_file, rename_file
 from memory.layers import There
+from memory.places import OVERLAP, back_to, common
 
 comptime MAGIC = 0x3445564153564B  # another number for another form of these files
 comptime LEAST_SAVED = 512  # shorter conversations are read again as quickly
 comptime SLOTS = 4
 comptime NUMBERS = 7  # before the points
-comptime OVERLAP = 32  # the next question may write the last one's end differently, so a return point reaches back a little further
-
-
-def common(a: List[Int], b: List[Int]) -> Int:
-    """How many tokens at the beginning are the same."""
-    var n = min(len(a), len(b))
-    for i in range(n):
-        if a[i] != b[i]:
-            return i
-    return n
-
-
-def back_to(first: Int, end: Int, position: Int, window: Int) -> Int:
-    """The latest position up to `position` that layers with a window can go on from, if they are known from `first` to `end`; or -1."""
-    var at = min(position, end)
-    return at if first == 0 or at >= first + window else -1
 
 
 struct Stored(Copyable, Movable):

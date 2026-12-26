@@ -7,7 +7,8 @@ from std.sys import argv
 
 from base.system import File, Writer
 from follow import *
-from memory.disk import Disk, OVERLAP, common
+from memory.disk import Disk
+from memory.places import OVERLAP, common
 
 comptime CHUNK = 512
 

@@ -43,9 +43,10 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 11] = [
+const CHECKS: [Check; 12] = [
     check("picking", false, Given::Nothing),
     check("forms", false, Given::Forms),
+    check("places", false, Given::Nothing),
     check("text", false, Given::Texts),
     check("kernels", true, Given::Nothing),
     check("numbers", true, Given::Numbers),
@@ -201,6 +202,28 @@ mod tests {
         ours.sort();
         assert_eq!(there, ours);
         assert!(root.join("tools/working.mojo").exists());
+    }
+
+    #[test]
+    fn no_folder_of_the_engine_uses_one_above_it() {
+        let may_use = |folder: &str| match folder {
+            "base" => vec!["base"],
+            "memory" => vec!["base", "memory"],
+            "runtime" => vec!["base", "memory", "runtime"],
+            "text" => vec!["base", "text"],
+            _ => vec!["base", "memory", "runtime", "text", "front"],
+        };
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine");
+        for file in prepared::mojo_files(&engine) {
+            let place = file.strip_prefix(&engine).unwrap();
+            let folder = place.iter().next().unwrap().to_str().unwrap();
+            for line in fs::read_to_string(&file).unwrap().lines() {
+                let used = line.strip_prefix("from ").and_then(|rest| rest.split(['.', ' ']).next()).unwrap_or("base");
+                if engine.join(used).is_dir() {
+                    assert!(may_use(folder).contains(&used), "{} uses {used}", place.display());
+                }
+            }
+        }
     }
 
     #[test]

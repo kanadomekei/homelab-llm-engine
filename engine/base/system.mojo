@@ -6,6 +6,7 @@ from std.time import perf_counter_ns
 comptime Bytes = Pointer[UInt8, MutUntrackedOrigin]
 comptime PAGE = 4096
 comptime MIB = 1 << 20
+comptime NUMBER = 4  # bytes of a float32, and of an Int32
 
 
 def at(address: Int) -> Bytes:
@@ -25,6 +26,10 @@ def zero(text: String) -> List[UInt8]:
 
 def seconds() -> Float64:
     return Float64(perf_counter_ns()) / 1e9
+
+
+def tenths(x: Float64) -> Float64:
+    return Float64(Int(x * 10 + 0.5)) / 10
 
 
 # Files

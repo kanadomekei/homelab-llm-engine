@@ -13,7 +13,7 @@ def main() raises:
     var checks = Checks()
     var e = Engine(Model(String(argv()[1]), String(argv()[2])), Settings(32768))
     e.warm_up()
-    print(e.slots, "of", e.about.experts, "experts of each layer in VRAM")
+    print(e.experts.slots, "of", e.about.experts, "experts of each layer in VRAM")
 
     def some(n: Int, seed: Int) -> List[Int]:
         var out = List[Int]()

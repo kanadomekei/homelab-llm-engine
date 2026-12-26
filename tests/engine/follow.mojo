@@ -6,6 +6,7 @@ from std.sys import exit
 from base.json import *
 from base.system import read_text, seconds
 from runtime.engine import *
+from runtime.reading import Reading
 from text.picking import Logits, likeliest
 
 

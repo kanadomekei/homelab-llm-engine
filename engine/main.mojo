@@ -3,9 +3,9 @@ the model must have been prepared once by models/."""
 
 from std.sys import argv, exit
 
-from base.system import MIB, seconds
+from base.system import MIB, seconds, tenths
 from front.service import serve
-from runtime.engine import Engine, Settings, tenths
+from runtime.engine import Engine, Settings
 from runtime.model import Model
 from text.tokenizer import Tokenizer
 
@@ -66,7 +66,7 @@ def run() raises:
     )
     var e = Engine(model^, how)
     e.warm_up()
-    print(t"{e.slots} of {e.about.experts} experts of each layer in VRAM, room for {e.length} tokens, {e.past.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
+    print(t"{e.experts.slots} of {e.about.experts} experts of each layer in VRAM, room for {e.length} tokens, {e.past.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
     serve(e, tok)
     var t = seconds()
     var n = e.past.store()

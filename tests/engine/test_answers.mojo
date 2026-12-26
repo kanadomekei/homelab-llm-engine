@@ -9,7 +9,9 @@ Usage: test_answers PREPARED_FOLDER MODEL.gguf ANSWERS.json...    from make_refe
 from std.math import exp, log
 from std.sys import argv, exit
 
+from kernels.state import STATE_WIDTH
 from runtime.engine import *
+from runtime.reading import Reading
 from base.json import *
 from text.picking import Logits, highest, likeliest
 from base.system import read_text
@@ -93,7 +95,7 @@ struct Tally(Movable):
 def different_experts(e: Engine) raises -> Tuple[Int, Int]:
     """How many matrices are in the slots, and how many of them are not the same as in RAM."""
     var state = e.gpu.enqueue_create_host_buffer[DType.int32](e.about.layers * STATE_WIDTH)
-    state.enqueue_copy_from(e.state)
+    state.enqueue_copy_from(e.experts.state)
     e.gpu.synchronize()
     var held = 0
     var wrong = 0
@@ -102,15 +104,15 @@ def different_experts(e: Engine) raises -> Tuple[Int, Int]:
     for l in range(with_experts):
         for part in range(2):
             var n = e.about.expert_bytes(part)
-            var pool = e.gpu.enqueue_create_host_buffer[DType.uint8](e.slots * n)
-            pool.enqueue_copy_from(e.pools[2 * l + part])
+            var pool = e.gpu.enqueue_create_host_buffer[DType.uint8](e.experts.slots * n)
+            pool.enqueue_copy_from(e.experts.here[2 * l + part])
             e.gpu.synchronize()
-            for slot in range(e.slots):
+            for slot in range(e.experts.slots):
                 var owner = Int(state[row + l * STATE_WIDTH + slot])  # the expert's number plus one, 0 for an empty slot
                 if owner:
                     held += 1
                     var here = pool.unsafe_ptr().unsafe_offset(slot * n)
-                    var there = e.experts[2 * l + part].unsafe_ptr().unsafe_offset((owner - 1) * n)
+                    var there = e.experts.there[2 * l + part].unsafe_ptr().unsafe_offset((owner - 1) * n)
                     var same = True
                     for i in range(0, n, 16):
                         same = same and here.unsafe_load[width=16](i) == there.unsafe_load[width=16](i)

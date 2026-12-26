@@ -119,3 +119,18 @@ def tensor(m: Max, map: Int, name: String) raises -> Int:
 
 def data(m: Max, tensor: Int) -> Int:
     return m.lib.call["M_getTensorData", Int](tensor)
+
+
+struct Lent(Copyable, Movable):
+    """An input that stays the same from step to step."""
+
+    var address: Int
+    var shape: List[Int]
+    var dtype: Int32
+    var on_host: Bool
+
+    def __init__(out self, address: Int, var shape: List[Int], dtype: Int32, on_host: Bool = False):
+        self.address = address
+        self.shape = shape^
+        self.dtype = dtype
+        self.on_host = on_host

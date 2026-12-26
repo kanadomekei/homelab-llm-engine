@@ -81,7 +81,7 @@ def main() raises:
         asked.append(one.copy())
         var begin = len(ids) - answer.read
         var places: List[Int] = [begin]
-        for place in [e.past.shared, max(len(ids) - e.past.tail, begin), len(ids)]:
+        for place in [e.past.now.shared, max(len(ids) - e.past.tail, begin), len(ids)]:
             if place > places[len(places) - 1]:
                 places.append(place)
         cuts.append(places^)

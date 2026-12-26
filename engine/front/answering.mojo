@@ -3,7 +3,8 @@
 from base.json import Value
 from base.system import seconds
 from front.drafts import Drafts
-from runtime.engine import Engine, Reading, TRIED
+from runtime.engine import Engine, TRIED
+from runtime.reading import Reading
 from text.forms import Form
 from text.picking import Logits, Picker
 from text.readers import AnswerReader, Piece

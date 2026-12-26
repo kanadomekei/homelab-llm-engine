@@ -16,6 +16,7 @@ def gpt_oss() -> Family:
         begin_call=begin_call,
         calls=no_calls,
         headers=True,
+        header=header,
     )
 
 
@@ -32,7 +33,7 @@ def no_calls(text: String, tools: Value) raises -> List[Piece]:
 
 
 def header(text: String) -> Tuple[Int, String]:
-    """What a message is, and the tool it calls."""
+    """See `Family`."""
     var to = after(text, "to=", ".-")
     if to.startswith("functions.") and to != "functions.":
         var short = without(to, 10)

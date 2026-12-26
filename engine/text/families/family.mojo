@@ -2,7 +2,7 @@
 
 from base.json import Value
 from text.letters import Cutter, Letters
-from text.pieces import Piece
+from text.pieces import ANSWER, Piece
 
 
 struct Family(Copyable, Movable):
@@ -18,6 +18,7 @@ struct Family(Copyable, Movable):
     var may_think_first: Bool  # it can begin with a thought where the prompt has not begun one
     var empty_lines: Bool  # those around the marks are not part of a text
     var headers: Bool  # its answers are messages with headers
+    var header: def(String) thin -> Tuple[Int, String]  # what a message with this header is, and the tool it calls, or ""
 
     def __init__(
         out self,
@@ -32,6 +33,7 @@ struct Family(Copyable, Movable):
         may_think_first: Bool = False,
         empty_lines: Bool = False,
         headers: Bool = False,
+        header: def(String) thin -> Tuple[Int, String] = no_header,
     ):
         self.thought = thought^
         self.call = call^
@@ -43,7 +45,12 @@ struct Family(Copyable, Movable):
         self.may_think_first = may_think_first
         self.empty_lines = empty_lines
         self.headers = headers
+        self.header = header
 
 
 def as_it_is(messages: Value) raises -> Value:
     return messages.copy()
+
+
+def no_header(text: String) -> Tuple[Int, String]:
+    return (ANSWER, "")

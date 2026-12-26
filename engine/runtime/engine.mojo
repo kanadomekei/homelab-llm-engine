@@ -4,15 +4,14 @@ from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.memory import ArcPointer
 
 from base.system import *
-from kernels.state import STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
 from memory.conversations import Conversations
 from memory.disk import Disk
-from memory.layers import Here, Layers, There
+from memory.layers import Here, Layers
 from runtime.budget import fit, spare_ram
-from runtime.loader import PAIRS_READERS, look_up_pairs, read_experts
+from runtime.experts import Counters, Experts
 from runtime.max_c import *
-from runtime.model import Memory, Model, NUMBER, Tensor
-from runtime.weights import unpack
+from runtime.model import Model
+from runtime.words import Words
 
 comptime RECORDED = [1, 2, 4, 8]  # so many tokens are read by replaying a recorded step
 comptime LARGEST = 8  # of them
@@ -36,32 +35,6 @@ struct Settings(Copyable, Movable):
         self.slots = slots
         self.saved = saved^
         self.drafts = drafts
-
-
-struct Lent(Copyable, Movable):
-    """An input that stays the same from step to step."""
-
-    var address: Int
-    var shape: List[Int]
-    var dtype: Int32
-    var on_host: Bool
-
-    def __init__(out self, address: Int, var shape: List[Int], dtype: Int32, on_host: Bool = False):
-        self.address = address
-        self.shape = shape^
-        self.dtype = dtype
-        self.on_host = on_host
-
-
-struct Counters(Copyable, Movable):
-    """What the expert cache has done so far, added up over the layers."""
-
-    var needed: Int  # experts asked for
-    var copied: Int  # of these, copied from RAM
-
-    def __init__(out self):
-        self.needed = 0
-        self.copied = 0
 
 
 struct Recorded(Movable):
@@ -110,18 +83,13 @@ struct Recorded(Movable):
 
 struct Engine(Movable):
     var about: Model
-    var slots: Int
     var length: Int  # tokens a conversation can have
     var max: Max
     var gpu: DeviceContext[]
     var graph: Int
     var weights: Mapped
-    var words: Room
-    var pairs_file: Optional[File]
-    var pairs_room: Room
-    var pools: List[Here]
-    var experts: List[There]
-    var state: DeviceBuffer[DType.int32]
+    var words: Words
+    var experts: Experts
     var one: DeviceBuffer[DType.float32]
     var staying: List[Lent]
     var past: Conversations
@@ -143,10 +111,10 @@ struct Engine(Movable):
         for m in about.memories:
             if self.drafts and m.fixed():  # Layers.mark copies these
                 fixed += m.size()
-        self.slots = how.slots
-        if not self.slots:
+        var slots = how.slots
+        if not slots:
             var each = len(about.expert_files) * (about.expert_bytes(0) + about.expert_bytes(1))
-            self.slots = fit(fixed, each, about.experts, how.vram)
+            slots = fit(fixed, each, about.experts, how.vram)
         var t = seconds()
         self.max = Max()
         self.gpu = DeviceContext()
@@ -174,36 +142,16 @@ struct Engine(Movable):
             memory[len(memory) - 1].enqueue_fill(0)
             var dtype = F32 if m.fixed() else (FP8 if m.bytes == 1 else BF16)
             self.staying.append(Lent(Int(memory[len(memory) - 1].unsafe_ptr()), m.shape.copy(), dtype))
-        self.state = self.gpu.enqueue_create_buffer[DType.int32](about.layers * STATE_WIDTH)
-        self.state.enqueue_fill(0)
-        self.staying.append(Lent(Int(self.state.unsafe_ptr()), [about.layers, STATE_WIDTH], I32))
+        self.experts = Experts(self.gpu, about, slots)
+        self.staying.append(self.experts.lent_state())
         self.one = self.gpu.enqueue_create_buffer[DType.float32](1)
         self.one.enqueue_fill(1)
         self.staying.append(Lent(Int(self.one.unsafe_ptr()), [1, 1], F32))
-        self.pools = List[Here]()
-        self.experts = List[There]()
-        for _ in range(len(about.expert_files)):
-            for part in range(2):
-                var n = about.expert_bytes(part)
-                self.pools.append(self.gpu.enqueue_create_buffer[DType.uint8](self.slots * n))
-                self.staying.append(Lent(Int(self.pools[len(self.pools) - 1].unsafe_ptr()), [self.slots, about.expert_shapes[part][0], about.expert_shapes[part][1]], U8))
-            for part in range(2):
-                var n = about.expert_bytes(part)
-                self.experts.append(self.gpu.enqueue_create_host_buffer[DType.uint8](about.experts * n))
-                self.staying.append(Lent(Int(self.experts[len(self.experts) - 1].unsafe_ptr()), [about.experts, about.expert_shapes[part][0], about.expert_shapes[part][1]], U8, on_host=True))
+        self.staying.extend(self.experts.lent(about))
         self.gpu.synchronize()
         t = seconds()
-        read_experts(about, self.experts)
-        self.words = Room(about.words.rows * about.words.row_bytes())
-        if not File(about.paths[about.words.file]).read(self.words.address, about.words.rows * about.words.row_bytes(), about.words.place):
-            raise Error("cannot read the word table")
-        if about.pairs:
-            ref p = about.pairs.value()
-            self.pairs_file = File(about.paths[p.table.file])
-            self.pairs_room = Room(PAIRS_READERS * p.table.row_bytes())
-        else:
-            self.pairs_file = None
-            self.pairs_room = Room(0)
+        self.experts.read(about)
+        self.words = Words(about)
         print(t"experts loaded in {tenths(seconds() - t)} s")
         var layers = Layers(self.gpu, memory^, about.memories.copy(), about.near, about.window)
         self.past = Conversations(layers^, how.keep if how.keep >= 0 else spare_ram(), Disk(how.saved if how.keep else "", about.identity))
@@ -211,17 +159,6 @@ struct Engine(Movable):
         self.about = about^
 
     # One step
-
-    def look_up(self, ids: Span[Int, _], start: Int) raises:
-        """The words' rows of the table (and any n-gram table rows from disk), on their way to VRAM."""
-        ref w = self.about.words
-        var width = self.about.row_width()
-        var base = Int(self.rows.unsafe_ptr())
-        for i in range(len(ids)):
-            unpack(w.kind, self.words.address + ids[i] * w.row_bytes(), w.row_blocks(), base + i * width * NUMBER, self.about.words_scale)
-        if not self.about.pairs:
-            return
-        look_up_pairs(self.about.pairs.value(), self.pairs_file.value(), self.pairs_room.address, ids, self.past.held, start, base, width, self.about.dim)
 
     def step(mut self, ids: Span[Int, _], start: Int, logits: Bool = True, each: Bool = False) raises:
         """Reads these tokens, the first of which is at position `start`. Then `token` and `logits` say what comes next,
@@ -235,9 +172,9 @@ struct Engine(Movable):
         for id in ids:
             if not 0 <= id < self.about.vocab:
                 raise Error("there is no token ", id)
-        var follows = start <= len(self.past.held)  # else there is a gap, and what comes after it cannot be reused
+        var follows = start <= len(self.past.now.held)  # else there is a gap, and what comes after it cannot be reused
         self.past.overwrite(start, start + len(ids))
-        self.look_up(ids, start)
+        self.words.look_up(ids, self.past.now.held, start, Int(self.rows.unsafe_ptr()))
         self.start[0] = Int64(start)
         var recorded = -1
         for i in range(len(materialize[RECORDED]())):
@@ -248,7 +185,7 @@ struct Engine(Movable):
         else:
             self.many(len(ids), logits)
         if follows:
-            self.past.held.extend(ids)
+            self.past.now.held.extend(ids)
 
     def many(mut self, n: Int, logits: Bool) raises:
         ref m = self.max
@@ -355,52 +292,4 @@ struct Engine(Movable):
         self.forget()
 
     def counters(self) raises -> Counters:
-        var here = self.gpu.enqueue_create_host_buffer[DType.int32](self.about.layers * STATE_WIDTH)
-        here.enqueue_copy_from(self.state)
-        self.gpu.synchronize()
-        var out = Counters()
-        for l in range(self.about.layers):
-            out.needed += Int(here[l * STATE_WIDTH + TOTAL_NEED])
-            out.copied += Int(here[l * STATE_WIDTH + TOTAL_MISS])
-        return out^
-
-
-struct Reading(Movable):
-    """Reads what is new in a conversation, piece by piece, so that others can do something between."""
-
-    var ids: List[Int]
-    var reused: Int  # tokens at the beginning that were still in memory
-    var at: Int  # the next one to read
-    var pieces: Int
-
-    def __init__(out self, mut e: Engine, var ids: List[Int]) raises:
-        if len(ids) == 0 or len(ids) > e.length:
-            raise Error("a conversation of ", len(ids), " tokens cannot be read")
-        self.reused = e.past.recall(ids)
-        self.at = self.reused
-        self.pieces = 0
-        self.ids = ids^
-
-    def next(mut self, mut e: Engine) raises -> Bool:
-        """Reads up to a chunk; whether that was the last one."""
-        var n = len(self.ids)
-        var stop = max(n - e.past.tail, self.reused)  # the last few apart, if the next question may go back to where they begin
-        var end = min(self.at + e.about.chunk, n)
-        if self.at < stop:
-            end = min(end, stop)
-        if self.at < e.past.shared:
-            end = min(end, e.past.shared)
-        if self.at > self.reused and (self.pieces % e.past.sparse == 0 or self.at == stop):
-            e.past.wish(self.at)
-        e.step(Span(self.ids)[self.at : end], self.at)
-        self.at = end
-        self.pieces += 1
-        if end == n:
-            e.past.wish(stop)
-        if end == e.past.shared:
-            e.past.wish(end)
-        return end == n
-
-
-def tenths(x: Float64) -> Float64:
-    return Float64(Int(x * 10 + 0.5)) / 10
+        return self.experts.counters()

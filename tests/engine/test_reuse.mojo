@@ -6,7 +6,7 @@ Usage: test_reuse PREPARED_FOLDER MODEL.gguf ANSWERS_LONG.json
 from std.sys import argv
 
 from follow import *
-from memory.disk import common
+from memory.places import common
 
 comptime CHUNK = 512
 

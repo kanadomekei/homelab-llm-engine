@@ -6,7 +6,6 @@ A call's name comes first, and its arguments, all of them together one JSON obje
 
 from base.json import *
 from text.families.family import Family
-from text.families.gpt_oss import header
 from text.pieces import *
 from text.tokenizer import Tokenizer
 
@@ -148,7 +147,7 @@ struct AnswerReader(Movable):
         elif token != self.close:
             self.inside.value().append(token)
         else:
-            var about = header(tok.decode_all(self.inside.value()))
+            var about = self.family.header(tok.decode_all(self.inside.value()))
             self.inside = None
             self.bytes.clear()
             self.kind = about[0]

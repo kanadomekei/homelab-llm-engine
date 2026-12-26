@@ -2,10 +2,10 @@
 
 from base.json import *
 from base.system import *
+from memory.layers import Memory
 from runtime.weights import block
 
 comptime VERSION = 3  # of the prepared files; the same as in models/__main__.py and cli/src/prepared.rs
-comptime NUMBER = 4  # bytes of a float32, and of an Int32
 
 
 struct Tensor(Copyable, Movable):
@@ -29,31 +29,6 @@ struct Tensor(Copyable, Movable):
 
     def row_bytes(self) raises -> Int:
         return self.row_blocks() * block(self.kind)[1]
-
-
-struct Memory(Copyable, Movable):
-    """What one layer remembers of a conversation: keys and values [2, positions, heads, numbers of a head] in bfloat16 or float8_e4m3fn,
-    or a fixed number of float32 for linear attention."""
-
-    var shape: List[Int]
-    var bytes: Int  # bytes per element for KV cache (2 for BF16, 1 for FP8)
-
-    def __init__(out self, var shape: List[Int], bytes: Int = 2):
-        self.shape = shape^
-        self.bytes = bytes
-
-    def fixed(self) -> Bool:
-        return len(self.shape) == 1
-
-    def positions(self) -> Int:
-        return self.shape[1]
-
-    def row(self) -> Int:
-        """Bytes of one position's keys, and of its values."""
-        return self.shape[2] * self.shape[3] * self.bytes
-
-    def size(self) -> Int:
-        return self.shape[0] * NUMBER if self.fixed() else 2 * self.positions() * self.row()
 
 
 struct Pairs(Copyable, Movable):
