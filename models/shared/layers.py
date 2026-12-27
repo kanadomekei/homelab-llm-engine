@@ -5,7 +5,6 @@ from pathlib import Path
 import numpy as np
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType, ops
-from max.nn._graph_ops import moe_create_indices
 
 from models.shared.agreed import AGREED, numbered
 
@@ -173,6 +172,17 @@ def mixer_up_mix(normed, down, weight, scale, rows):
 # Experts
 
 
+def by_expert(index, experts):
+    """Sorts rows by the expert that each one is for: the rows in that order, where each expert's begin [experts + 1], and where each row went.
+
+    MAX's `moe_create_indices` does the same, but from MAX 27.1 on it gives another order: that made wrong answers without an error.
+    """
+    rows = index.shape[0]
+    out = [TensorType(DType.uint32, [n], GPU) for n in (rows, experts + 1, rows)]
+    made = ops.custom("expert_cache.order", device=GPU, values=[index.cast(DType.int32)], out_types=out)
+    return [one.tensor for one in made]
+
+
 def moe_while_copying(x, weight, index, l, state, pools, hosts, biases, c, act=SILU, form=Q4_0):
     """The experts of layer `l`: computes with those already in VRAM while the missing ones arrive.
 
@@ -180,7 +190,7 @@ def moe_while_copying(x, weight, index, l, state, pools, hosts, biases, c, act=S
     VRAM, `hosts` all their experts in RAM. `act` is what goes between an expert's matrices. `form` is that of 4-bit weights.
     `biases` are the two matrices', and only read with MXFP4.
     """
-    order, starts, restore, *_ = moe_create_indices(ops.reshape(index, [-1]), c.experts)
+    order, starts, restore = by_expert(ops.reshape(index, [-1]), c.experts)
     rows = order.shape[0]
     y = ops.inplace_custom(
         "expert_cache.moe",

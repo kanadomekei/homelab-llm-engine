@@ -33,7 +33,7 @@ GPUには行列の掛け算専用の回路（tensor core）がある。この実
 | `quantization.qmatmul_gpu` | 普通の行列のQ4_0の掛け算 | 動 | **A** |
 | `grouped_matmul_weight_only` | エキスパートごとの掛け算。形式はNVFP4とMXFP8で、Q4_0は使えない。その形式で配られるモデル向け | 読 | C |
 | `flash_attention_gpu` など | 自作の注意機構との速さ比べ | 読 | C |
-| `moe_create_indices`、`moe_finalize` | トークンをエキスパートごとに並べる | 使用中 | – |
+| `moe_create_indices`、`moe_finalize` | トークンをエキスパートごとに並べる | 使用をやめた（[理由](max-next.md)） | – |
 | `RotaryEmbedding`、`RMSNorm`、`Linear` など（`max.nn`） | 新しいモデルを作るときの部品 | 読 | **A** |
 
 ## 2. GPUのメモリと重みの転送

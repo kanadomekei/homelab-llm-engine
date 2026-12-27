@@ -159,7 +159,7 @@ pixi.toml     道具の版と、命令の一覧
 |---|---|
 | `pointers.mojo` | GPUカーネル呼び出し用のポインタ変換と MAX `Workspace`（一時領域）の共通ヘルパー |
 | `experts/state.mojo`、`lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
-| `experts/moe.mojo`、`join.mojo` | エキスパートを運びながら計算する、その答えを足し合わせる |
+| `experts/order.mojo`、`moe.mojo`、`join.mojo` | 仕事をエキスパートごとに並べる、エキスパートを運びながら計算する、その答えを足し合わせる |
 | `products/weights.mojo`、`arch.mojo` | **重みの形式**（Q4_0、MXFP4、Q4_K、8bit）と、GPU固有命令の隔離先（`dp4a_s8`、`mma_s8`、`byte_permute`） |
 | `products/many_tokens.mojo` | 行列専用の回路（Tensor Core）と `TileTensor` で、たくさんのトークンをまとめて掛け算する |
 | `products/one_token.mojo` | 1トークンの掛け算 |

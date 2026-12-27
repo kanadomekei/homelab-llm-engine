@@ -39,7 +39,7 @@ LLVMは、いろいろな言語といろいろなCPUの間に共通の層を1つ
 | **コンパイル時の引数（`comptime`、`[...]`）** | 活性化（SiLU、GELU、上限付き）、頭の数、窓、バイアスの有無、Qwen4の4本枝の融合（`mixer.up_mix`）、ターゲットGPU分岐（`arch.mojo`） | 1つのコードから、モデルやGPUごとに専用の処理ができる。実行中の条件分岐がなくなる |
 | **最新レイアウト型（`TileTensor`）** | 共有メモリのタイルに `TileTensor`＋`row_major[...]` を適用 | 2次元添字で安全に書け、速度低下もゼロ |
 | **命令とポインタの隔離（`arch.mojo` / `pointers.mojo`）** | 行列専用の回路（`mma_s8`）と8bit内積（`dp4a_s8`）の2箇所だけを `arch.mojo` に隔離（`prmt` は標準 `byte_permute` を使用）。カーネル引数のポインタ変換と `Workspace` スライスを `pointers.mojo` に集約 | MAXの標準にない8bit整数命令だけを残し、アルゴリズム本体はGPU非依存・簡潔に保てる |
-| **MAXの公開されている部品** | `max.gpu.compute.mma`、`warp`、`byte_permute`、`gather_variable_rows` など | 命令の細かい並び順や可変長ロジット抽出を自分で書かなくてよい |
+| **MAXの公開されている部品** | `max.gpu.compute.mma`、`warp`、`byte_permute` など | 命令の細かい並び順を自分で書かなくてよい |
 | **保存した設計図（MEF）とC言語用の入口** | 準備で作った設計図を、Mojoのエンジンが `libmax.so` で動かす | 普段の実行にPythonもコンパイルも要らない。起動が3〜5倍速い（[記録](log/mojo-only.md)） |
 | **Rust 統合 CLI と責務分離（`cli/`・`engine/`）** | モデル検索・自動準備・エンジン自動ビルド・`systemd-run` 制限・HTTP 窓口・チャットを単一の Rust バイナリに統合（エンジンはネットワークもOpenAIのAPIも知らない）し、`engine/` を `base/`・`memory/`・`runtime/`・`text/`・`front/` に分離。左のものは右のものを使わない（`text/` は `memory/` と `runtime/` から独立） | Bash スクリプトとモデル検索の二重管理を廃止し、依存方向を一方通行に保てる |
 | **MojoのSIMDと並列処理** | エキスパートの並べ替え、Qwen4のSSD上n-gram表の並列読み込み、言葉の選択 | 10〜18GBのエキスパートを5〜13秒で読み込み、SSDのランダム読み込み待ちも大幅短縮 |
@@ -56,6 +56,7 @@ MAXのコンパイラは、つながった小さな計算を自動で1つにま�
 - `mixer.up_mix`: Qwen4の `silu(down / 4)`・`up` 行列積・`sigmoid`・4本枝の重み付き平均を1回で行い、中間配列のVRAM往復を消す。
 - `expert_cache.moe`: エキスパートを運びながら、すでにある分を計算する。
 - 掛け算の結果を、次の掛け算の入力（8bitに丸めた数）の形で直接書く。
+- `expert_cache.order`: 仕事をエキスパートごとに並べる。数える、始まりを決める、置く、を1回で行う。
 - `expert_cache.join`: 1トークンのエキスパートの答えを、並べ替え直さずに足し合わせる。
 
 ## 会話の記憶
@@ -104,4 +105,4 @@ HTTPとOpenAIのAPIの形を知っているのは、RustのCLIだけ（`cli/src/
 ## まだMAXの利点を活かせていないところ
 - **GPUの種類**: 8bit整数の掛け算命令2箇所（`kernels/products/arch.mojo`）はNVIDIA専用。Mojoは同じ書き方でAMDやAppleのGPUにも対応できるが、別GPUでは `arch.mojo` に分岐を足す必要がある。試したのはRTX 4070だけ。
 - **モデルの数**: 動くのは5つ（うち1つは試験用のファイル）。llama.cpp は100種類を超える。
-- **内部用の機能への依存**: 記録と再生、メモリの管理の設定は、MAXの版が上がると変わる可能性がある。26.8.0に固定している。
+- **MAXの版**: 26.8.0に固定している。記録と再生は公式のCヘッダーに、VRAMの上限は公式の環境変数の一覧にある。一覧にないのは、確保の単位（`VMM_PAGE_MB`）だけ。内部用の関数は使わない（27.1の開発版で2つが壊れたため、置き換えた。[記録](log/max-next.md)）。
