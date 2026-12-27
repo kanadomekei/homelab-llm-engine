@@ -10,10 +10,9 @@ from max import functional as F
 from max.driver import Accelerator, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import BufferType, DeviceRef, TensorType
+from max.graph import BufferType, DeviceRef, TensorType, ops
 from max.nn import Module
 from max.nn.sequential import ModuleList
-from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
@@ -76,12 +75,18 @@ class Stack(Module):
         return self.head(self.last(wanted(x)))
 
 
+def last_rows(x, offsets, n):
+    """The last `n` rows of x, which ends at the second of the `offsets`."""
+    back = ops.range(n[0], 0, -1, out_dim="wanted", device=GPU, dtype=DType.int64)
+    return ops.gather(x, offsets[1].cast(DType.int64) - back, axis=0)
+
+
 class Whole(Module):
     """A model with every memory it needs as an input. Returns the logits and the likeliest token(s)."""
 
-    def __init__(self, model, mesh, c):
+    def __init__(self, model, c):
         super().__init__()
-        self.model, self.mesh = model, mesh
+        self.model = model
         self.memories, self.without = len(c.memories), c.without
 
     def forward(self, rows, offsets, start, return_n_logits, *rest):
@@ -91,7 +96,7 @@ class Whole(Module):
         conversation = Conversation(memories, start, state, one, places)
 
         def wanted(x):
-            return gather_variable_rows(x, offsets, return_n_logits, self.mesh)[0]
+            return F.functional(last_rows)(x, offsets, return_n_logits)
 
         logits = self.model(rows, conversation, wanted)
         return logits, F.argmax(logits, axis=-1).reshape([-1])
@@ -145,7 +150,7 @@ class Model:
     def build(self):
         mesh = DeviceMesh((self.dev,), (1,), ("tp",))  # the GPU, as MAX's parts want it
         with F.lazy(), default_dtype(F32), default_device(mesh):
-            return Whole(self.stack(), mesh, self.c)
+            return Whole(self.stack(), self.c)
 
     def compile(self, weights):
         """Builds the model with all its weights in it, except the experts and the word table. Empties `weights`.
