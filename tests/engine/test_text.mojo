@@ -13,8 +13,6 @@ from text.readers import *
 from base.system import read_text, seconds
 from text.tokenizer import Tokenizer
 
-comptime KINDS = ["thinking", "answer", "call", "arguments"]
-
 
 struct Tally(Movable):
     var name: String
@@ -70,10 +68,10 @@ def with_limit(tok: Tokenizer, most: Int, tools: Value, thought: String, after: 
                 break
             token = todo.pop(0)
         for p in r.add(tok, token):
-            out[p.kind] += p.text
+            out[p.kind.number] += p.text
         limit.note(tok, r)
     for p in r.end(tok):
-        out[p.kind] += p.text
+        out[p.kind.number] += p.text
     return (out[0], out[1], free + before)
 
 
@@ -143,7 +141,7 @@ def main() raises:
     var chats = Tally("whole conversations")
     some = cases["chat"]
     for i in range(len(some)):
-        if some[i][3].kind == TEXT:  # else its template refuses it, which is the CLI's part (cli/src/template.rs)
+        if some[i][3].kind == Kind.TEXT:  # else its template refuses it, which is the CLI's part (cli/src/template.rs)
             var ids = tok.encode(some[i][3].text)
             chats.add(ids == numbers_of(some[i][4]), String(i, ":\n", tok.decode_all(ids), "\n  instead of\n", some[i][3].text))
     wrong += chats.end()
@@ -158,9 +156,9 @@ def main() raises:
 
         def note(pieces: List[Piece]) raises {mut made}:
             for p in pieces:
-                var kind = materialize[KINDS]()[p.kind]
+                var kind = String(p.kind)
                 var n = len(made)
-                if n and p.kind != CALL and made[n - 1][0].text == kind:
+                if n and p.kind != Says.CALL and made[n - 1][0].text == kind:
                     made.items[][n - 1] = Value.of([Value.of(String(kind)), Value.of(made[n - 1][1].text + p.text)])
                 else:
                     made.append(Value.of([Value.of(String(kind)), Value.of(p.text)]))
@@ -187,7 +185,7 @@ def main() raises:
             for p in r.add(tok, id):
                 said += String(p.kind, p.text, " ")
         var one = Tally("a call without tools is the answer")
-        one.add(said == String(ANSWER, "{} "), said)
+        one.add(said == String(Says.ANSWER, "{} "), said)
         wrong += one.end()
 
     var limits = Tally("thoughts that become too long")

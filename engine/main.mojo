@@ -45,7 +45,7 @@ def run() raises:
     var e = Engine(model^, how)
     e.warm_up()
     var where = String(e.experts.slots, " of ", e.about.experts, " experts of each layer in VRAM, ") if e.about.experts else String()
-    print(t"{where}room for {e.length} tokens, {e.past.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
+    print(t"{where}room for {e.length} tokens, {e.past.ram.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
     serve(e, tok)
     var t = seconds()
     var n = e.past.store()

@@ -15,7 +15,18 @@ pub mod limited;
 pub mod prepare;
 pub mod template;
 
+use std::sync::LazyLock;
+
+use serde_json::Value;
+
 pub type Problem = Box<dyn std::error::Error>;
 
-pub const ENGINE_SETTINGS: [&str; 5] = ["--length", "--vram", "--keep", "--disk", "--spec"]; // format/shared.json
+/// What all three languages must mean in the same way.
+pub static AGREED: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../format/shared.json")).expect("format/ is JSON"));
+
+/// The engine's settings that are for people, as they are written: "data", "prepared" and "measure" are not.
+pub static ENGINE_SETTINGS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let all = AGREED["engine_settings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    all.filter(|name| !["data", "prepared", "measure"].contains(name)).map(|name| format!("--{name}")).collect()
+});
 pub const PORT: u16 = 8090;

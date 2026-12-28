@@ -45,15 +45,23 @@ def main() raises:
     for i in range(ids_there.size // 4):
         ids.append(Int(peek[DType.uint32](ids_there.address, i)))
 
-    def differ(step: Int) {imm} -> Int:
+    var most = Float32(0)  # the largest difference
+    var first = -1  # and the step with the first one
+
+    def differ(step: Int) {imm, mut most, mut first} -> Int:
         var n = 0
         for i in range(vocab):
-            n += Int(e.runner.logits[i] != peek[DType.float32](right.address, step * vocab + i))
+            var away = abs(e.runner.logits[i] - peek[DType.float32](right.address, step * vocab + i))
+            if not away == 0:  # also if it is no number
+                n += 1
+                most = max(most, away)
+        if n and first < 0:
+            first = step
         return n
 
     var bad = 0
     for _ in range(2):
-        e.forget()
+        e.past.forget()
         e.step(Span(ids)[:READ], 0)
         bad += differ(0)
         var times = List[Float64]()
@@ -64,8 +72,9 @@ def main() raises:
             bad += differ(i - READ + 1)
         sort(times)
         print(t"{len(times)} tokens at {times[len(times) // 2]} ms")
-    var c = e.counters()
+    var c = e.experts.counters()
     print("OK  " if bad == 0 else "FAIL", bad, "of", 2 * (len(ids) - READ + 1) * vocab, "numbers differ from the recorded ones;", c.copied, "of", c.needed, "experts copied")
     _ = right^
     if bad:
+        print(t"the first of them in step {first}; the largest difference is {most}")
         exit(1)

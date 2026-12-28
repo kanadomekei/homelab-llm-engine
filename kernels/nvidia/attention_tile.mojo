@@ -18,6 +18,8 @@ from std.memory import unsafe_stack_allocation
 from std.sys.info import is_nvidia_gpu
 from std.utils import StaticTuple
 
+from ..attention.scores import Scores
+
 comptime HIDDEN = Float32(-1e30)  # the score of a position that a token must not see
 comptime MANY_ROWS = 64  # queries of a block, if there are many tokens
 comptime MANY_WARP_ROWS = 32  # and of a warp, which takes one of PARTS parts of the positions, then of the values
@@ -68,7 +70,7 @@ def _add_product[
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_threads(MANY))))
 @__name(t"attention_step_{HEAD}_{MANY}_{KV}")
 def _kernel[
-    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool, MANY: Bool, KV: DType = DType.bfloat16, AWAY: Int = 0
+    S: Scores, HEAD: Int, SHARE: Int, SCALED: Bool, MANY: Bool, KV: DType
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     pieces: MutPointer[Float32, MutUntrackedOrigin],
@@ -80,22 +82,16 @@ def _kernel[
     held_arg: Int32,
     start_at: ImmPointer[Int64, ImmUntrackedOrigin],
     window_arg: Int32,
-    sinks: ImmPointer[Float32, ImmUntrackedOrigin],
-    seen: ImmPointer[UInt16, ImmUntrackedOrigin],
-    words: Int32,
-    asks: ImmPointer[Float32, ImmUntrackedOrigin],
-    table: ImmPointer[Float32, ImmUntrackedOrigin],
-    extent: Int32,
+    given: S.device_type,
 ):
     """With MANY it writes `y`, otherwise `pieces` for `_join`.
 
-    With SINKS, each head has one more score to share its weights with, that of a position whose value is 0.
-    With AWAY, a score also depends on how far away the position is: `table` has AWAY numbers for each distance below `extent`, which are
-    multiplied by those in `asks` [tokens, heads, AWAY] and added up. `sinks` is then [tokens, heads].
-    With CHOSEN, `seen` has `words` numbers for each token, with a bit for every 4 positions: whether the token sees them. That needs `window` 0.
+    What a score depends on besides query and key, `given` says (../attention/scores.mojo).
     `held` positions fit in `kv`; position p is at p modulo `held`.
     """
     comptime assert is_nvidia_gpu(), "there is no attention for this maker's GPUs yet: see kernels/device.mojo"
+    ref scores = rebind[S](given)
+    comptime AWAY = S.AWAY
     comptime ROWS = MANY_ROWS if MANY else 16
     comptime WARP_ROWS = MANY_WARP_ROWS if MANY else 16
     comptime EIGHTS = WARP_ROWS // 8  # a thread holds one row of every eight
@@ -150,13 +146,10 @@ def _kernel[
     var acc = SIMD[DType.float32, EIGHTS * VALUES](0)
     var best = SIMD[DType.float32, EIGHTS](HIDDEN)
     var total = SIMD[DType.float32, EIGHTS](0)
-    comptime if SINKS and MANY:
+    comptime if S.SINKS and MANY:
         comptime for r in range(EIGHTS):
-            comptime if AWAY > 0:
-                var query = min(Int(row[r]), rows - 1)
-                best[r] = sinks[unsafe_offset=(first + query // SHARE) * heads + group * SHARE + query % SHARE]
-            else:
-                best[r] = sinks[unsafe_offset=group * SHARE + Int(row[r]) % SHARE]
+            var query = min(Int(row[r]), rows - 1)
+            best[r] = scores.sink(first + query // SHARE, group * SHARE + query % SHARE, heads)
         if part == 0 and lane % 4 == 0:
             total = SIMD[DType.float32, EIGHTS](1)
 
@@ -164,9 +157,7 @@ def _kernel[
     comptime if AWAY > 0:
         comptime for r in range(EIGHTS):
             var query = min(Int(row[r]), rows - 1)
-            var source = asks.unsafe_offset(((first + query // SHARE) * heads + group * SHARE + query % SHARE) * AWAY)
-            comptime for i in range(AWAY // 4):
-                asked = asked.insert[offset=r * AWAY + 4 * i](source.unsafe_offset(4 * i).unsafe_load[width=4, alignment=16]())
+            asked = asked.insert[offset=r * AWAY](scores.asks[AWAY](first + query // SHARE, group * SHARE + query % SHARE, heads))
 
     @always_inline
     def fetch(source: ImmPointer[Scalar[KV], ImmUntrackedOrigin], p0: Int, d0: Int) {imm} -> SIMD[DType.bfloat16, 8 * EACH]:
@@ -226,25 +217,19 @@ def _kernel[
             var high = HIDDEN
             var mine = at + min(Int(row[r]), rows - 1) // SHARE
             var bits = Int32(-1)
-            comptime if CHOSEN:
-                comptime assert SPAN == 64, "a number of `seen` is for 64 positions"
-                bits = seen[unsafe_offset=(first + min(Int(row[r]), rows - 1) // SHARE) * Int(words) + p0 // 64].cast[DType.int32]()
+            comptime if S.CHOSEN:
+                comptime assert SPAN == 64, "`seen` gives 64 positions at once"
+                bits = scores.seen(first + min(Int(row[r]), rows - 1) // SHARE, p0 // 64)
             comptime for i in range(WIDE):
                 var p = p0 + part * (SPAN // PARTS) + 8 * (i // 2) + lane % 4 * 2 + i % 2
                 var hidden = False
-                comptime if CHOSEN:
+                comptime if S.CHOSEN:
                     hidden = bits >> Int32(p % 64 // 4) & 1 == 0
                 if hidden or p > mine or (MANY and p <= mine - window) or (not MANY and p >= end):
                     score[r * WIDE + i] = HIDDEN
-                elif AWAY > 0:
+                else:
                     comptime if AWAY > 0:
-                        var distance = mine - p
-                        if distance < Int(extent):
-                            var more = Float32(0)
-                            comptime for j in range(AWAY // 4):
-                                var some = table.unsafe_offset(distance * AWAY + 4 * j).unsafe_load[width=4, alignment=16]()
-                                more += (asked.slice[4, offset=r * AWAY + 4 * j]() * some).reduce_add()
-                            score[r * WIDE + i] += more
+                        score[r * WIDE + i] = scores.with_more(score[r * WIDE + i], mine - p, asked.slice[AWAY, offset=r * AWAY]())
                 high = max(high, score[r * WIDE + i])
             high = _most(high)
             if lane % 4 == 0:
@@ -314,7 +299,7 @@ def _kernel[
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(JOIN_THREADS)))
 @__name(t"attention_join_{HEAD}")
 def _join_kernel[
-    HEAD: Int, SINKS: Bool
+    S: Scores, HEAD: Int
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     pieces: ImmPointer[Float32, ImmUntrackedOrigin],
@@ -323,7 +308,7 @@ def _join_kernel[
     held: Int32,
     start_at: ImmPointer[Int64, ImmUntrackedOrigin],
     window: Int32,
-    sinks: ImmPointer[Float32, ImmUntrackedOrigin],
+    given: S.device_type,
 ):
     """One new token: joins what the blocks found for their positions. Each has sums over its own, relative to its highest score."""
     comptime SPAN = _span[HEAD]()
@@ -342,8 +327,8 @@ def _join_kernel[
     var number = (positions + each - 1) // each
     var best = HIDDEN
     var total = Float32(0)
-    comptime if SINKS:
-        best = sinks[unsafe_offset=head]
+    comptime if S.SINKS:
+        best = rebind[S](given).sink(0, head, heads)
         total = 1
     var most = best
     for n in range(number):

@@ -47,15 +47,15 @@ def calls(text: String, tools: Value) raises -> List[Piece]:
         place = value[1]
         var x = String(value[0].removeprefix("\n"))
         all.put(key[0], typed(String(x.removesuffix("\n")), types.get(key[0])))
-    return [Piece(CALL, name[0]), Piece(ARGUMENTS, all.json())]
+    return [Piece(Says.CALL, name[0]), Piece(Says.ARGUMENTS, all.json())]
 
 
 def typed(text: String, schema: Value) -> Value:
     """An argument written without quotes, as the type its tool asks for. Without one, a number, list or object is what it looks like."""
     var kinds = schema.get("type")
-    if kinds.kind == TEXT and kinds.text == "string":
+    if kinds.kind == Kind.TEXT and kinds.text == "string":
         return Value.of(text)
-    if kinds.kind == LIST:
+    if kinds.kind == Kind.LIST:
         for i in range(len(kinds)):
             if kinds[i].text == "string" and (len(kinds) == 1 or text != "null"):
                 return Value.of(text)

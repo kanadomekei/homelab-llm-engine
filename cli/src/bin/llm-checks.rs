@@ -135,7 +135,7 @@ fn unknown(name: &str) -> String {
 fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathBuf>, Problem> {
     let out = root.join("data/tests");
     fs::create_dir_all(&out)?;
-    let shared: Vec<_> = ["engine", "kernels"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
+    let shared: Vec<_> = ["engine", "kernels", "shared"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
     let mut programs = HashMap::new();
     let mut todo = vec![];
     for check in checks.iter().filter(|c| c.given != Given::Template) {

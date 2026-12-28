@@ -19,11 +19,12 @@ from max.tensor import Tensor
 from models.families import qwen
 from models.families.qwen import Experts, LinearAttention, add_attention, add_common, add_linear
 from models.gguf.weights import Weights
-from models.parts import modules
-from models.parts.definition import Definition, Stack
-from models.parts.layers import BF, F32, attend, choose, mix_with_last, mixer_up_mix, turn, with_gate
-from models.parts.memories import ALL, FIXED, Memory
-from models.parts.modules import Linear8
+from models.graph import modules
+from models.graph.definition import Definition
+from models.graph.memories import ALL, FIXED, Memory
+from models.graph.modules import Linear
+from models.graph.operations import BF, F32, choose, mix_with_last, mixer_up_mix
+from models.graph.whole import Stack
 
 SHORT = 128  # numbers in a short key, as in kernels/attention/chosen.mojo
 SHORT_QUERIES = 4
@@ -57,21 +58,12 @@ class Config(qwen.Config):
 # What our parts do between their matrices
 
 
-def each_norm(x, weight, rows, eps):
+@F.functional
+def each_norm(x: TensorValue, weight: TensorValue, rows, eps):
     """x [tokens, rows * dim]: every row of a token gets an RMS norm of its own."""
     y = ops.reshape(x, [x.shape[0], rows, int(x.shape[1]) // rows])
     y = y * ops.rsqrt(ops.mean(y * y, axis=-1) + eps)
     return ops.reshape(y, x.shape) * weight
-
-
-@F.functional
-def normed(x: TensorValue, weight: TensorValue, rows, eps):
-    return each_norm(x, weight, rows, eps)
-
-
-@F.functional
-def up_mix(x: TensorValue, down: TensorValue, weight: TensorValue, scale: TensorValue, rows):
-    return mixer_up_mix(x, down, weight, scale, rows)
 
 
 @F.functional
@@ -81,27 +73,6 @@ def spread(x: TensorValue, new: TensorValue, much: TensorValue):
     by = 2 * ops.sigmoid(much / rows)
     more = ops.reshape(new, [n, 1, dim]) * ops.reshape(by, [n, rows, 1])
     return x + ops.reshape(more, [n, rows * dim])
-
-
-@F.functional
-def attention(
-    mixed: TensorValue,
-    short: TensorValue,
-    norms: TensorValue,
-    short_extra: TensorValue,
-    kv: BufferValue,
-    short_keys: BufferValue,
-    start: TensorValue,
-    l,
-    c,
-):
-    """`mixed` as in modules.py. `short`: the short queries and key, by which each token chooses what it looks at."""
-    out = c.heads * c.head_dim[l]
-    at = out + 2 * c.kv_heads[l] * c.head_dim[l]
-    q = turn(mixed[:, :at], kv, start, c.heads, c.freq, norms=norms, norm_values=False)
-    seen = choose(short, short_keys, short_extra, c.freq[: c.turned // 2], start, c.budget)
-    y = ops.reshape(attend(q, kv, start, seen=seen), [mixed.shape[0], out])
-    return with_gate(mixed, y, at)
 
 
 @F.functional
@@ -138,13 +109,13 @@ class Mixer(Module):
         super().__init__()
         self.rows, self.eps = c.rows, c.eps
         self.weight = Tensor.zeros([c.rows * c.dim], dtype=F32)
-        self.down = Linear8(c.rank, c.rows * c.dim, F32)
+        self.down = Linear(c.rank, c.rows * c.dim, F32)
         self.inject = None if last else Tensor.zeros([c.rows * c.dim, c.rows], dtype=F32)
-        self.up = Linear8(c.rows * c.dim, c.rank, F32)
+        self.up = Linear(c.rows * c.dim, c.rank, F32)
 
     def forward(self, x):
-        x = normed(x, self.weight, self.rows, self.eps)
-        one = up_mix(x, self.down(x), self.up.weight, self.up.scale, self.rows)
+        x = each_norm(x, self.weight, self.rows, self.eps)
+        one = mixer_up_mix(x, self.down(x), self.up.weight, self.rows)
         return one if self.inject is None else (one, x @ self.inject)
 
 
@@ -153,22 +124,22 @@ class Attention(modules.Attention):
 
     def __init__(self, l, c):
         super().__init__(l, c, gated=True)
-        self.short = Linear8((SHORT_QUERIES + 1) * SHORT, c.dim, BF)
+        self.short = Linear((SHORT_QUERIES + 1) * SHORT, c.dim, BF)
         self.short_extra = Tensor.zeros([2 * SHORT + 1], dtype=F32)
 
-    def forward(self, x, conversation):
-        l, c, memories = self.l, self.c, conversation.layers
-        kv, keys = memories[l], memories[c.short[l]]
-        extra = self.norms, self.short_extra
-        return self.out(attention(self.mixed(x), self.short(x), *extra, kv, keys, conversation.start, l, c))
+    def seen(self, x, conversation):
+        """By short queries and keys."""
+        c, start = self.c, conversation.start
+        keys = conversation.layers[c.short[self.l]]
+        return choose(self.short(x), keys, self.short_extra, c.freq[: c.turned // 2], start, c.budget)
 
 
 class Pairs(Module):
     def __init__(self, c):
         super().__init__()
         self.c = c
-        self.key = Linear8(c.rows * c.dim, c.beside, F32)
-        self.value = Linear8(c.dim, c.beside, F32)
+        self.key = Linear(c.rows * c.dim, c.beside, F32)
+        self.value = Linear(c.dim, c.beside, F32)
         self.norms = Tensor.zeros([3, c.rows * c.dim], dtype=F32)
         self.weight = Tensor.zeros([c.rows * c.dim, c.past // c.apart + 1], dtype=F32)
 

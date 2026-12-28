@@ -1,18 +1,15 @@
-"""Compares what is written in Mojo with what all three languages must mean (format/). Usage: test_format FORMAT_FOLDER."""
+"""Compares what is written in Mojo with what all three languages must mean (format/), where it is not made from there. Usage: test_format FORMAT_FOLDER."""
 
 from std.sys import argv, exit
 
 from base.json import *
 from base.system import read_text
-from front.arguments import KNOWN
-from front.service import KINDS, ending, failure, message
-from kernels.attention import delta
-from kernels.products import numbers, weights
-from kernels.experts.state import STATE_WIDTH
-from memory import layers
-from runtime import weights as files
+from front.service import ending, failure, message
+from kernels.products import weights
 from runtime.experts import Counters
-from runtime.prepared import VERSION, hash_of
+from text.pieces import Says
+from shared.agreed import bytes_of_16
+from shared.cache_state import MAX_EXPERTS, PENDING, STATE_WIDTH
 from text.families.known import family_of
 
 
@@ -28,22 +25,20 @@ def main() raises:
     def names(v: Value) -> List[String]:
         return [x.text for x in v.items[]]
 
-    say(agreed["prepared"].number == VERSION, "the version of prepared models")
-    say(names(agreed["engine_settings"]) == [String(x) for x in materialize[KNOWN]()], "settings")
-    say(names(agreed["memories"]) == [String(layers.ALL), String(layers.WINDOW), String(layers.FIXED)], "kinds of memories")
-    say(names(agreed["activations"]).index("silu") == numbers.SILU and names(agreed["activations"]).index("gelu") == numbers.GELU and names(agreed["activations"]).index("clamped") == numbers.CLAMPED and names(agreed["activations"]).index("situ") == numbers.SITU, "activations")
-    say(names(agreed["weights"]).index("q4_0") == weights.Q4_0 and names(agreed["weights"]).index("mxfp4") == weights.MXFP4 and names(agreed["weights"]).index("q4_k") == weights.Q4_K and names(agreed["weights"]).index("nvfp4") == weights.NVFP4 and names(agreed["weights"]).index("q8_0") == weights.Q8_0, "forms of weights")
-    var forms = parse(read_text(folder + "/weights.json"))
-    for name in forms.keys[]:
-        ref form = forms[name]
-        if "experts" not in form:  # plain numbers, which the engine does not read
-            continue
-        var kind = form["gguf"].number
-        var sizes = files.block(kind)
-        say(sizes[0] == form["weights"].number and sizes[1] == form["bytes"].number and files.expert_form(kind) == form["experts"].text, "weights in " + name)
-        say(form["experts"].text in names(agreed["weights"]), "the kernels read " + form["experts"].text)
-    say(agreed["delta"]["heads"].number == delta.HEADS and agreed["delta"]["keys"].number == delta.KEYS and agreed["delta"]["head"].number == delta.D, "sizes of linear attention")
-    say(agreed["cache_state"].number == STATE_WIDTH, "the cache's state")
+    say(STATE_WIDTH == PENDING + MAX_EXPERTS, "the cache's state")
+    for name in agreed["kernel_forms"].keys[]:
+        say(weights.known_form(name), "the kernels read " + name)
+
+    def size[name: StaticString]() {mut wrong}:
+        var right = weights._packed(16, weights.FormOf[name].BITS) == bytes_of_16(name)
+        wrong += Int(not right)
+        print("OK  " if right else "FAIL", "the size of", name)
+
+    size["q4_0"]()
+    size["mxfp4"]()
+    size["q4_k"]()
+    size["nvfp4"]()
+    size["q8_0"]()
     for style in names(agreed["styles"]):
         _ = family_of(style)
     say(True, "families")
@@ -62,7 +57,7 @@ def main() raises:
         elif kind == "failed":
             made = failure(400, "too long", "context_length_exceeded")
         elif kind != "begin":
-            say(kind in [String(x) for x in materialize[KINDS]()], "a piece: " + kind)
+            say(kind in [String(x) for x in [Says.THINKING, Says.ANSWER, Says.CALL, Says.ARGUMENTS]], "a piece: " + kind)
         say(message(String(words[1]), kind, made) == String(line.removeprefix("< "), "\n"), String(line))
         seen += 1
     say(seen > 5, "examples")

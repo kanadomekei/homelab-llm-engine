@@ -26,7 +26,7 @@ struct Chance(Movable):
 
 def in_the_same_pieces(mut e: Engine, t: Talk, places: List[Int]) raises -> Followed:
     """Reads all of it, with a cut at each of these places."""
-    e.forget()
+    e.past.forget()
     var out = Followed()
     var at = 0
     for place in places:
@@ -34,10 +34,10 @@ def in_the_same_pieces(mut e: Engine, t: Talk, places: List[Int]) raises -> Foll
             var end = min(at + e.about.chunk, place)
             e.step(Span(t.prompt)[at:end], at)
             at = end
-    out.logits.append(List[Float32](e.last_logits()))
+    out.logits.append(List[Float32](e.runner.last_logits()))
     for i in range(len(t.answer)):
         e.step([t.answer[i]], at + i)
-        out.logits.append(List[Float32](e.last_logits()))
+        out.logits.append(List[Float32](e.runner.last_logits()))
     return out^
 
 
@@ -82,7 +82,7 @@ def main() raises:
         asked.append(one.copy())
         var begin = len(ids) - answer.read
         var places: List[Int] = [begin]
-        for place in [e.past.now.shared, max(len(ids) - e.past.tail, begin), len(ids)]:
+        for place in [e.past.vram.now.shared, max(len(ids) - e.past.tail, begin), len(ids)]:
             if place > places[len(places) - 1]:
                 places.append(place)
         cuts.append(places^)
@@ -106,7 +106,7 @@ def main() raises:
             talks[which] = ids^
         if chance.below(6) == 0:  # the engine ends and starts again
             _ = e.past.store()
-            e.forget()
+            e.past.forget()
             e.past.disk = Disk(folder, identity)
             starts += 1
     e.past.disk = Disk("", identity)

@@ -1,6 +1,11 @@
-"""MAX's documented C interface (max.modular.com/api/c), called from Mojo. Pointers travel as Int, which has the same size."""
+"""MAX's documented C interface (max.modular.com/api/c), called from Mojo. Pointers travel as Int, which has the same size.
 
-from std.ffi import OwnedDLHandle
+What MAX gives us must be given back. Every such thing is an `Owned` here, which does that by itself, also when a step fails half-way. What it
+was made from has to live longer, so `Model` holds on to `Max`, and `Recording` to `Model`.
+"""
+
+from std.ffi import default_rtld, OwnedDLHandle, RTLD, external_call
+from std.memory import ArcPointer
 
 from base.system import *
 
@@ -13,116 +18,86 @@ comptime I32 = Int32(139)
 comptime I64 = Int32(141)
 comptime HOST = Int32(0)  # M_DeviceType
 comptime GPU = Int32(1)
+comptime Library = ArcPointer[OwnedDLHandle]
+
+
+struct Owned[give_back: StaticString](Movable):
+    """Something of MAX's that belongs to us until `give_back` is called with it."""
+
+    var address: Int
+    var lib: Library
+
+    def __init__(out self, lib: Library, address: Int):
+        self.address = address
+        self.lib = lib
+
+    def __deinit__(deinit self):
+        if self.address:
+            self.lib[].call[Self.give_back](self.address)
+
+
+comptime Tensor = Owned["M_freeTensor"]
+comptime TensorMap = Owned["M_freeAsyncTensorMap"]
 
 
 struct Max(Movable):
     """MAX's runtime on the first GPU."""
 
-    var lib: OwnedDLHandle
-    var status: Int
-    var gpu: Int
-    var host: Int
-    var ctx: Int
+    var lib: Library
+    var status: Owned["M_freeStatus"]
+    var gpu: Owned["M_freeDevice"]
+    var host: Owned["M_freeDevice"]
+    var ctx: Owned["M_freeRuntimeContext"]
 
     def __init__(out self) raises:
-        self.lib = OwnedDLHandle("libmax.so")
-        self.status = self.lib.call["M_newStatus", Int]()
-        self.gpu = self.lib.call["M_newDevice", Int](GPU, Int32(0), self.status)
-        self.host = self.lib.call["M_newDevice", Int](HOST, Int32(0), self.status)
-        var config = self.lib.call["M_newRuntimeConfig", Int]()
-        self.lib.call["M_runtimeConfigAddDevice"](config, self.host)
-        self.lib.call["M_runtimeConfigAddDevice"](config, self.gpu)
-        self.ctx = self.lib.call["M_newRuntimeContext", Int](config, self.status)
-        self.check("starting MAX")
+        self.lib = Library(OwnedDLHandle("libmax.so", default_rtld | RTLD.NODELETE))  # its threads outlive all that we give back
+        self.status = Owned["M_freeStatus"](self.lib, self.lib[].call["M_newStatus", Int]())
+        self.gpu = Owned["M_freeDevice"](self.lib, self.lib[].call["M_newDevice", Int](GPU, Int32(0), self.status.address))
+        check(self.lib, self.status, "the GPU")
+        self.host = Owned["M_freeDevice"](self.lib, self.lib[].call["M_newDevice", Int](HOST, Int32(0), self.status.address))
+        var config = Owned["M_freeRuntimeConfig"](self.lib, self.lib[].call["M_newRuntimeConfig", Int]())
+        self.lib[].call["M_runtimeConfigAddDevice"](config.address, self.host.address)
+        self.lib[].call["M_runtimeConfigAddDevice"](config.address, self.gpu.address)
+        self.ctx = Owned["M_freeRuntimeContext"](self.lib, self.lib[].call["M_newRuntimeContext", Int](config.address, self.status.address))
+        check(self.lib, self.status, "starting MAX")
+        _ = config^
+
+    def __deinit__(deinit self):
+        _ = self.ctx^  # before the devices that it is for
 
     def check(self, what: String) raises:
-        if self.lib.call["M_isError", Int32](self.status) != 0:
-            var text = List[UInt8]()
-            var address = self.lib.call["M_getError", Int](self.status)
-            while len(text) < 1000 and at(address)[unsafe_offset=len(text)] != 0:
-                text.append(at(address)[unsafe_offset=len(text)])
-            raise Error(what, ": ", StringSpan(unsafe_from_utf8=text))
+        """Whether the last call has worked."""
+        check(self.lib, self.status, what)
 
     def wait(self) raises:
         """Until the GPU has done all that MAX gave it. Work from Mojo's own DeviceContext is not in the same queue."""
-        self.lib.call["M_synchronizeDevice"](self.gpu, self.status)
+        self.lib[].call["M_synchronizeDevice"](self.gpu.address, self.status.address)
         self.check("the GPU")
 
-    def open(self, path: String, names: List[String], addresses: List[Int]) raises -> Int:
-        """Loads a compiled graph (.mef), copies its weights to VRAM, and gets it ready to run. The weights must stay where they are."""
-        var texts = List[List[UInt8]]()
-        var name_at = List[Int]()
-        for name in names:
-            texts.append(zero(name))
-        for text in texts:
-            name_at.append(Int(text.unsafe_ptr()))
-        var given = addresses.copy()
-        var weights = self.lib.call["M_newWeightsRegistry", Int](Int(name_at.unsafe_ptr()), Int(given.unsafe_ptr()), len(names), self.status)
-        self.check("naming the weights")
-        var config = self.lib.call["M_newCompileConfig", Int]()
-        var z = zero(path)
-        self.lib.call["M_setModelPath"](config, Int(z.unsafe_ptr()))
-        var configs = [config]
-        var compiled = self.lib.call["M_compileModelSync", Int](self.ctx, Int(configs.unsafe_ptr()), self.status)
-        self.check("opening the graph")
-        var model = self.lib.call["M_initModel", Int](self.ctx, compiled, weights, self.status)
-        self.check("loading the weights")
-        self.lib.call["M_waitForModel"](model, self.status)
-        self.check("loading the weights")
-        _ = texts^
-        _ = name_at^
-        _ = given^
+    def tensor(self, map: TensorMap, name: String) raises -> Tensor:
+        """One of a map. It has only borrowed the numbers: the map must stay as long as they are used."""
+        var z = zero(name)
+        var out = Tensor(self.lib, self.lib[].call["M_getTensorByNameFrom", Int](map.address, Int(z.unsafe_ptr()), self.status.address))
         _ = z^
-        _ = configs^
-        return model
-
-
-struct Inputs(Movable):
-    """What a step is given, by the names input0, input1... Everything lent must stay where it is until the step is over."""
-
-    var map: Int
-    var count: Int
-
-    def __init__(out self, m: Max):
-        self.map = m.lib.call["M_newAsyncTensorMap", Int](m.ctx)
-        self.count = 0
-
-    def lend(mut self, m: Max, address: Int, var shape: List[Int], dtype: Int32, on_host: Bool = False) raises:
-        """The next input."""
-        var z = zero(String("input", self.count))
-        var spec = m.lib.call["M_newTensorSpec", Int](Int(shape.unsafe_ptr()), Int64(len(shape)), dtype, Int(z.unsafe_ptr()), m.host if on_host else m.gpu)
-        m.lib.call["M_borrowTensorInto"](self.map, address, spec, m.status)
-        m.lib.call["M_freeTensorSpec"](spec)
-        _ = shape^
-        _ = z^
-        m.check(String("input ", self.count))
-        self.count += 1
-
-    def tensors(self, m: Max) raises -> List[Int]:
-        """Every input on its own, as recording a step wants them."""
-        var out = List[Int]()
-        for i in range(self.count):
-            out.append(tensor(m, self.map, String("input", i)))
+        self.check(name)
         return out^
 
-    def free(self, m: Max):
-        m.lib.call["M_freeAsyncTensorMap"](self.map)
+    def data(self, tensor: Tensor) -> Int:
+        """The address of its numbers."""
+        return self.lib[].call["M_getTensorData", Int](tensor.address)
 
 
-def tensor(m: Max, map: Int, name: String) raises -> Int:
-    var z = zero(name)
-    var t = m.lib.call["M_getTensorByNameFrom", Int](map, Int(z.unsafe_ptr()), m.status)
-    _ = z^
-    m.check(name)
-    return t
-
-
-def data(m: Max, tensor: Int) -> Int:
-    return m.lib.call["M_getTensorData", Int](tensor)
+def check(lib: Library, status: Owned["M_freeStatus"], what: String) raises:
+    if lib[].call["M_isError", Int32](status.address) != 0:
+        var text = List[UInt8]()
+        var address = lib[].call["M_getError", Int](status.address)
+        while len(text) < 1000 and at(address)[unsafe_offset=len(text)] != 0:
+            text.append(at(address)[unsafe_offset=len(text)])
+        raise Error(what, ": ", StringSpan(unsafe_from_utf8=text))
 
 
 struct Lent(Copyable, Movable):
-    """An input that stays the same from step to step."""
+    """Memory of ours that a step reads or writes. It must stay where it is until the step is over."""
 
     var address: Int
     var shape: List[Int]
@@ -134,3 +109,148 @@ struct Lent(Copyable, Movable):
         self.shape = shape^
         self.dtype = dtype
         self.on_host = on_host
+
+
+struct Inputs(Movable):
+    """What a step is given, by the names input0, input1..."""
+
+    var map: TensorMap
+    var count: Int
+
+    def __init__(out self, m: Max):
+        self.map = TensorMap(m.lib, m.lib[].call["M_newAsyncTensorMap", Int](m.ctx.address))
+        self.count = 0
+
+    def lend(mut self, m: Max, x: Lent) raises:
+        """The next input."""
+        var z = zero(String("input", self.count))
+        ref device = m.host if x.on_host else m.gpu
+        var spec = Owned["M_freeTensorSpec"](
+            m.lib, m.lib[].call["M_newTensorSpec", Int](Int(x.shape.unsafe_ptr()), Int64(len(x.shape)), x.dtype, Int(z.unsafe_ptr()), device.address)
+        )
+        m.lib[].call["M_borrowTensorInto"](self.map.address, x.address, spec.address, m.status.address)
+        _ = spec^
+        _ = z^
+        m.check(String("input ", self.count))
+        self.count += 1
+
+
+struct Made(Movable):
+    """What a step has made."""
+
+    var map: TensorMap
+    var tensors: List[Tensor]
+    var at: List[Int]  # the addresses of their numbers
+
+    def __init__(out self, m: Max, var map: TensorMap, count: Int) raises:
+        self.map = map^
+        self.tensors = List[Tensor]()
+        self.at = List[Int]()
+        for i in range(count):
+            self.tensors.append(m.tensor(self.map, String("output", i)))
+            self.at.append(m.data(self.tensors[i]))
+
+    def __deinit__(deinit self):
+        _ = self.tensors^
+
+
+struct Model(Movable):
+    """A compiled graph (.mef) with its weights in VRAM, ready to run."""
+
+    var max: ArcPointer[Max]
+    var weights: Mapped  # the file they came from: MAX has only borrowed it
+    var registry: Owned["M_freeWeightsRegistry"]
+    var compiled: Int
+    var graph: Owned["M_freeModel"]
+
+    def __init__(out self, max: ArcPointer[Max], path: String, var weights: Mapped, names: List[String], places: List[Int]) raises:
+        """The weight `names[i]` begins at the byte `places[i]` of `weights`."""
+        ref m = max[]
+        ref lib = m.lib[]
+        var texts = [zero(name) for name in names]
+        var name_at = [Int(text.unsafe_ptr()) for text in texts]
+        var given = [weights.address + place for place in places]
+        self.max = max
+        self.weights = weights^
+        self.registry = Owned["M_freeWeightsRegistry"](
+            m.lib, lib.call["M_newWeightsRegistry", Int](Int(name_at.unsafe_ptr()), Int(given.unsafe_ptr()), len(names), m.status.address)
+        )
+        _ = texts^
+        _ = name_at^
+        _ = given^
+        m.check("naming the weights")
+        var z = zero(path)
+        var config = [lib.call["M_newCompileConfig", Int]()]  # `M_compileModelSync` takes it from us
+        lib.call["M_setModelPath"](config[0], Int(z.unsafe_ptr()))
+        self.compiled = lib.call["M_compileModelSync", Int](m.ctx.address, Int(config.unsafe_ptr()), m.status.address)
+        _ = z^
+        _ = config^
+        m.check("opening the graph")
+        self.graph = Owned["M_freeModel"](
+            m.lib, lib.call["M_initModel", Int](m.ctx.address, self.compiled, self.registry.address, m.status.address)
+        )
+        m.check("loading the weights")
+        lib.call["M_waitForModel"](self.graph.address, m.status.address)
+        m.check("loading the weights")
+
+    def __deinit__(deinit self):
+        _ = self.graph^  # each before what it was made from
+        _ = self.registry^
+        _ = self.weights^
+
+    def run(self, inputs: Inputs, outputs: Int) raises -> Made:
+        """One step, from the CPU. It has so many `outputs`."""
+        ref m = self.max[]
+        var map = TensorMap(m.lib, m.lib[].call["M_executeModelSync", Int](m.ctx.address, self.graph.address, inputs.map.address, m.status.address))
+        m.check("reading")
+        return Made(m, map^, outputs)
+
+
+struct Recording(Movable):
+    """A step that the GPU can repeat without the CPU. All that goes in and comes out stays at its address."""
+
+    var model: ArcPointer[Model]
+    var key: List[UInt64]
+    var inputs: Inputs
+    var given: List[Tensor]
+    var given_at: List[Int]
+    var made: List[Tensor]
+    var at: List[Int]  # the addresses of what it makes
+
+    def __init__(out self, model: ArcPointer[Model], key: Int, var inputs: Inputs) raises:
+        """No other recording of the model may have the same `key`."""
+        ref m = model[].max[]
+        self.model = model
+        self.key = [UInt64(key)]
+        self.inputs = inputs^
+        self.given = List[Tensor]()
+        self.given_at = List[Int]()
+        for i in range(self.inputs.count):
+            self.given.append(m.tensor(self.inputs.map, String("input", i)))
+            self.given_at.append(self.given[i].address)
+        self.made = List[Tensor]()
+        self.at = List[Int]()
+        var count = [0]
+        var made = m.lib[].call["M_captureModelSync", Int](
+            m.ctx.address, model[].graph.address, Int(self.key.unsafe_ptr()), 1, Int(self.given_at.unsafe_ptr()), len(self.given), Int(count.unsafe_ptr()), m.status.address
+        )
+        m.check("recording a step")
+        for i in range(count[0]):
+            self.made.append(Tensor(m.lib, Int(peek[DType.int64](made, i))))
+            self.at.append(m.data(self.made[i]))
+        external_call["free", NoneType](made)
+
+    def __deinit__(deinit self):
+        ref m = self.model[].max[]
+        m.lib[].call["M_releaseCapturedGraphs"](m.ctx.address, self.model[].graph.address, Int(self.key.unsafe_ptr()), 1, m.status.address)
+        _ = self.made^
+        _ = self.given^
+        _ = self.inputs^
+        _ = self.key^
+
+    def replay(self) raises:
+        ref m = self.model[].max[]
+        m.lib[].call["M_replayModelSync"](
+            m.ctx.address, self.model[].graph.address, Int(self.key.unsafe_ptr()), 1, Int(self.given_at.unsafe_ptr()), len(self.given), m.status.address
+        )
+        m.check("writing")

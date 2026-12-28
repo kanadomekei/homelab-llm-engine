@@ -27,6 +27,7 @@ MAX 26.8.0・Mojo 1.3.0・RTX 4070（12GB、`sm_89` / Ada Lovelace）・RAM 32GB
   - `extensibility.tensor_arg_traits` に `Fused`・`Loadable`・`Storable`、`extensibility.managed_tensor_slice` に `InputFusion`・`OutputFusion` が存在する。
   - ただし公開ドキュメント（description）が空であり、主に MAX 内部の `@register_internal` / MOGG パス向け。外部の `@extensibility.register` で量子化行列積（`product.linear` 等）と自由に融合させる使い方は公式に安定保証されていない。
   - 一方、同じ `extensibility.workspace.Workspace` は明確に文書化されており、`workspace_size` を返せば一時領域（今の `whole` や `asked`）をグラフのダミー出力にしなくて済む。これはすぐ使える。
+- **追記（2026-12-29）**: 実際に作って試した。外部の部品でも動くが、速さかVRAMのどちらかが悪くなったので、使っていない（[記録](cleaning.md)）。
 - **判断**: MOGG の自動融合に頼るのは見送り。一時領域の整理に `Workspace` を使うのは有効。
 
 #### 1b. Mojo `comptime` による Prologue / Epilogue 融合（自前）

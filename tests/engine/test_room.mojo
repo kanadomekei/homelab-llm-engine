@@ -1,11 +1,12 @@
 """Checks that the engine has room for everything at once: with as many experts in VRAM as it likes, it must still read the longest pieces
-after every other kind of step has taken its share. It would fail there with "out of memory".
+after every other kind of step has taken its share. It would fail there with "out of memory". And that a step that fails gives back what it took.
 
 Usage: test_room PREPARED_FOLDER MODEL.gguf
 """
 
 from std.sys import argv
 
+from device.nvidia import Gpu
 from follow import *
 from runtime.runner import TRIED
 
@@ -39,5 +40,29 @@ def main() raises:
             checks.say(True, String("round ", round + 1, ": ", at, " tokens in pieces of all sizes"))
         except problem:
             checks.say(False, String("round ", round + 1, ": ", problem))
-        e.forget()
+        e.past.forget()
+    fail(e, checks)
     checks.end()
+
+
+def fail(mut e: Engine, mut checks: Checks) raises:
+    """Many steps that MAX refuses, as a row has too few numbers for the graph. Afterwards the engine goes on as before."""
+    ref r = e.runner
+    var ids = [1000, 2000, 3000]
+    e.step(ids, 0)
+    var right = e.runner.likeliest()
+    var before = Gpu().free()
+    var refused = 0
+    var width = r.width
+    for _ in range(200):
+        r.width = width - 1
+        try:
+            r.read(e.about.chunk, True)
+        except:
+            refused += 1
+    r.width = width
+    checks.say(refused == 200, "steps with inputs of a wrong size are refused")
+    checks.say(before - Gpu().free() < 16 * MIB, "and take no memory of the GPU")
+    e.past.forget()
+    e.step(ids, 0)
+    checks.say(e.runner.likeliest() == right, "the next step is right again")

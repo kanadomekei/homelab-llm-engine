@@ -5,23 +5,24 @@ How a layer is put together follows llama.cpp (MIT, src/models/inkling2.cpp and 
 - The layers in the middle, the core, are gone through three times with the same weights. Each time (a "visit" of a layer) has
   memories of its own, and all three begin with what the layers before the core gave.
 - Six layers are a block, and only within it does a layer add to what it gets. Every part of a layer asks for a mixture of the
-  blocks' beginnings so far and of what it got (`mix`). From the second time through the core on, the time before is mixed in too (`control`).
+  blocks' beginnings so far and of what it got (`mix_states`). From the second time through the core on, the time before is mixed in too (`control`).
 - Positions do not turn queries and keys. A table says how much each distance counts, and each head asks for it (kernels/attention/hold.mojo).
-- Keys, values, and what attention and experts give are mixed with those of the three tokens before (`convolve`).
+- Keys, values, and what attention and experts give are mixed with those of the three tokens before (`mix_tokens`).
 """
 
 import numpy as np
 from max import functional as F
-from max.graph import BufferValue, TensorValue, ops
+from max.graph import TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.families.lfm25 import Router
 from models.gguf.weights import Weights
-from models.parts.definition import Definition, Sizes, Stack
-from models.parts.layers import BF, F32, SITU, attend, hold, mix_states, mix_tokens, with_gate
-from models.parts.memories import ALL, FIXED, WINDOW, Memory
-from models.parts.modules import CachedExperts, Linear8, norm
+from models.graph.definition import Definition
+from models.graph.memories import ALL, FIXED, WINDOW, Memory
+from models.graph.modules import CachedExperts, Linear, TopRouter, norm
+from models.graph.operations import BF, F32, attend, hold, mix_states, mix_tokens, together, with_gate
+from models.graph.sizes import Sizes
+from models.graph.whole import Stack
 
 EPS = 1e-6  # of the norms without weights
 ASKED = "q", "k", "v"
@@ -73,64 +74,6 @@ def evened(x: TensorValue):
     return x * ops.rsqrt(ops.mean(x * x, axis=-1) + EPS)
 
 
-@F.functional
-def together(*states: TensorValue):
-    return ops.stack(list(states), axis=1)
-
-
-@F.functional
-def mix(
-    x: TensorValue,
-    states: TensorValue,
-    asked: TensorValue,
-    norm: TensorValue,
-    eps,
-    with_x,
-    out,
-    asks,
-    *control: TensorValue,
-):
-    """`asks`: how many mixtures. `control`: the bank, and what a `Control` has."""
-    return tuple(
-        mix_states(x, states, asked, norm, eps, with_x=with_x, control=control or None, out=out, asks=asks)
-    )
-
-
-@F.functional
-def convolve(
-    x: TensorValue,
-    memory: BufferValue,
-    weight: TensorValue,
-    start: TensorValue,
-    at,
-    head=0,
-    *added: TensorValue,
-):
-    return mix_tokens(x, memory, weight, start, at, head, *added)
-
-
-@F.functional
-def attention(
-    mixed: TensorValue,
-    keys: TensorValue,
-    values: TensorValue,
-    kv: BufferValue,
-    weights: TensorValue,
-    limits: TensorValue,
-    table: TensorValue,
-    start: TensorValue,
-    window,
-    c,
-):
-    """`mixed`: queries, what they ask of distances, the gate of every number that comes out, scores for looking at nothing."""
-    out = c.heads * c.head_dim
-    gate = out + c.heads * ASKS
-    sinks = mixed[:, gate + out : gate + out + c.heads].cast(F32)
-    q, asks = hold(mixed, keys, values, kv, start, c.heads, ASKS, weights, limits, window)
-    y = attend(q, kv, start, window, sinks=sinks, asks=asks, table=table)
-    return with_gate(mixed[:, : gate + out], ops.reshape(y, [mixed.shape[0], out]), gate)
-
-
 # The parts
 
 
@@ -157,24 +100,29 @@ class Attention(Module):
         self.l, self.c, self.near = l, c, c.near[l]
         out, few = c.heads * c.head_dim, c.kv_heads[l] * c.head_dim
         self.moving = 0 if self.near else c.kv_heads[l] * (c.past + 1)
-        self.mixed = Linear8(filled(2 * out + c.heads * (ASKS + 1)), c.dim, BF)
-        self.key = Linear8(filled(few + self.moving), c.dim, BF)
-        self.value = Linear8(filled(few + self.moving), c.dim, BF)
+        self.mixed = Linear(filled(2 * out + c.heads * (ASKS + 1)), c.dim, BF)
+        self.key = Linear(filled(few + self.moving), c.dim, BF)
+        self.value = Linear(filled(few + self.moving), c.dim, BF)
         self.key_mix = Tensor.zeros([few, c.past + 1], dtype=F32)
         self.value_mix = Tensor.zeros([few, c.past + 1], dtype=F32)
         self.weights = Tensor.zeros([c.heads, c.head_dim + ASKS], dtype=F32)
         self.limits = Tensor.zeros([5], dtype=F32)
         self.table = Tensor.zeros([c.window, ASKS], dtype=F32)
-        self.out = Linear8(c.dim, out, BF)
+        self.out = Linear(c.dim, out, BF)
 
     def forward(self, q, k, v, memory, places, kv, start):
         """`memory`: of the tokens before, this layer's keys and values at `places`."""
         head = 0 if self.near else self.c.head_dim
-        k = convolve(self.key(k), memory, self.key_mix, start, places[0], head)
-        v = convolve(self.value(v), memory, self.value_mix, start, places[1], head)
-        window = self.c.window if self.near else 0
-        y = attention(self.mixed(q), k, v, kv, self.weights, self.limits, self.table, start, window, self.c)
-        return self.out(y)
+        k = mix_tokens(self.key(k), memory, self.key_mix, start, places[0], head)
+        v = mix_tokens(self.value(v), memory, self.value_mix, start, places[1], head)
+        c, window = self.c, self.c.window if self.near else 0
+        # queries, what they ask of distances, the gate of every number that comes out, scores for looking at nothing
+        mixed, gates_at = self.mixed(q), c.heads * (c.head_dim + ASKS)
+        sinks_at = gates_at + c.heads * c.head_dim
+        sinks = F.cast(mixed[:, sinks_at : sinks_at + c.heads], F32)
+        q, asks = hold(mixed, k, v, kv, start, c.heads, ASKS, self.weights, self.limits, window)
+        y = attend(q, kv, start, window, sinks=sinks, asks=asks, table=self.table)
+        return self.out(with_gate(mixed, y, gates_at))
 
 
 class Layer(Module):
@@ -188,7 +136,7 @@ class Layer(Module):
         self.attention_mix = Tensor.zeros([c.dim, c.past + 1], dtype=F32)
         self.experts_asked = Tensor.zeros([1, c.dim], dtype=F32)
         self.experts_norm = Tensor.zeros([1, c.dim], dtype=F32)
-        self.experts = CachedExperts(Router(c), l, c, SITU, BF)
+        self.experts = CachedExperts(TopRouter(c), l, c, "situ", BF)
         self.experts_mix = Tensor.zeros([c.dim, c.past + 1], dtype=F32)
         core = l in c.core
         self.control, self.experts_control = (Control(c, len(ASKED)), Control(c, 1)) if core else (None, None)
@@ -202,8 +150,8 @@ class Layer(Module):
         memory = conversation.layers[len(c.visits) + visit]
 
         def ask(x, asked, norms, control, asks=1, with_x=True, out=BF):
-            more = control.of(bank) if bank is not None else ()
-            return mix(x, blocks, asked, norms, c.eps, with_x, out, asks, *more)
+            more = control.of(bank) if bank is not None else None
+            return mix_states(x, blocks, asked, norms, c.eps, with_x=with_x, control=more, out=out, asks=asks)
 
         if self.asked is None:
             q = k = v = self.norms(x)
@@ -212,18 +160,18 @@ class Layer(Module):
         else:
             q, k, v = ask(x, self.asked, self.norms, self.control, len(ASKED), not begins)
         y = self.attention(q, k, v, memory, places, conversation.layers[visit], start)
-        y = convolve(y, memory, self.attention_mix, start, places[2], 0, *([] if begins else [x]))
+        y = mix_tokens(y, memory, self.attention_mix, start, places[2], added=None if begins else x)
         # in float32: many experts are almost equally good, and a coarse number would change which are chosen
         z = ask(y, self.experts_asked, self.experts_norm, self.experts_control, out=F32)[0]
         z = self.experts(z, conversation)
-        return convolve(z, memory, self.experts_mix, start, places[3], 0, y)
+        return mix_tokens(z, memory, self.experts_mix, start, places[3], added=y)
 
 
 class Loop(Stack):
     """Goes through the layers in the order of `visits`."""
 
     def __init__(self, c, layers):
-        super().__init__(c, layers, norm(c), head=lambda _, *more: Linear8(c.padded, *more))
+        super().__init__(c, layers, norm(c), head_rows=c.padded)
         self.c = c
         self.words_norm = norm(c)
         self.asked = Tensor.zeros([1, c.dim], dtype=F32)
@@ -237,16 +185,16 @@ class Loop(Stack):
                 if visit == l:
                     before, starts_before = x, starts
                 else:  # once more
-                    bank = together(*starts[len(starts_before) + 1 :], evened(x))
+                    bank = together([*starts[len(starts_before) + 1 :], evened(x)])
                     x, starts = before, starts_before
             if l == c.core.stop:
                 bank = None
             if l % c.block == 0:
                 starts = [*starts, evened(x)]
-                blocks = together(*starts)
+                blocks = together(starts)
             x = self.layers[l](x, visit, blocks, bank, conversation)
-        states = together(*(wanted(s) for s in starts))
-        logits = self.head(mix(wanted(x), states, self.asked, self.last.weight, c.eps, True, BF, 1)[0])
+        states = together([wanted(s) for s in starts])
+        logits = self.head(mix_states(wanted(x), states, self.asked, self.last.weight, c.eps)[0])
         return F.tanh(logits[:, : c.vocab] / c.most) * c.most
 
 
@@ -276,7 +224,7 @@ class Inkling(Definition):
             name, blk = f"model.layers.{l}.", f"blk.{l}."
 
             def mixing(ours, theirs, moving=False):
-                """What `convolve` multiplies by, with its own number and the root by which all is divided in it."""
+                """What `mix_tokens` multiplies by, with its own number and the root by which all is divided in it."""
                 w = f.floats(blk + theirs).copy()
                 w[:, -1] += 1
                 out[name + ours] = w / np.float32(np.sqrt((2 if moving else 1) * (c.past + 1) + 1))

@@ -8,7 +8,7 @@
 ── 準備（モデルごとに1回） ──
 モデルの定義（Python）    MAXの部品と自作の部品を組む     models/families/
       ↓
-自作の部品の呼び出し      エキスパート、行列、注意機構      models/parts/
+自作の部品の呼び出し      エキスパート、行列、注意機構      models/graph/
       ↓ MAXが1つのグラフにする（MLIRで書かれたコンパイラ）
 GPUの処理（Mojo）         自作カスタムop群＋Workspace      kernels/
       ↓ 設計図と重みをファイルに保存                      models/__main__.py
@@ -48,10 +48,10 @@ LLVMは、いろいろな言語といろいろなCPUの間に共通の層を1つ
 
 | 機能 | 使い方 | 利点 |
 |---|---|---|
-| **MAXの部品（`max.nn`、`max.functional`）** | 正規化、上位の選択、行の取り出し、層を組む仕組み（`Module`）を使う。6つのモデルとも、同じ骨組み（`models/parts/definition.py`）に層を並べる | 1モデル50〜330行で済む。Gemma 4とgpt-ossは以前、MAXのモデル集の完成品を借りて中身を差し替えていた。使わない部品のための偽の設定が要り、MAXの版が変わると壊れやすいのでやめた。計算の結果は変わっていない |
+| **MAXの部品（`max.nn`、`max.functional`）** | 正規化、上位の選択、行の取り出し、層を組む仕組み（`Module`）を使う。6つのモデルとも、同じ骨組み（`models/graph/`）に層を並べる | 1モデル50〜330行で済む。Gemma 4とgpt-ossは以前、MAXのモデル集の完成品を借りて中身を差し替えていた。使わない部品のための偽の設定が要り、MAXの版が変わると壊れやすいのでやめた。計算の結果は変わっていない |
 | **独自の部品（custom extensions）** | 行列積・MoE・注意機構・DeltaNet・Mixer 融合をMojoで書き、グラフに入れる | MAX本体を改造しない。自作の部品とMAXの部品が1つのグラフになり、まとめてコンパイルされる |
 | **MAX `Workspace`（一時作業領域）** | `product.linear`・`dense`・`attention.*`・`delta.step`・`expert_cache.moe` の作業バッファを `extensibility.workspace.Workspace` で要求 | グラフ定義からダミー出力テンソルを排除でき、コンパイラが一時領域の寿命・再利用を自動計画する |
-| **差し替えられる部品（`trait`・`DType`）** | 重みの形式（8bit、Q4_0、MXFP4、NVFP4、Q4_K）やKVキャッシュの形式（BF16、FP8 `e4m3fn`）をコンパイル時に差し替える | 形式を足すとき、掛け算や注意機構の本体を直さなくてよい。実行時のコストはゼロ |
+| **差し替えられる部品（`trait`・`DType`）** | 重みの形式（8bit、Q4_0、MXFP4、NVFP4、Q4_K）やKVキャッシュの形式（BF16、FP8 `e4m3fn`）、注意機構の点数の付け方（`attention/scores.mojo`）をコンパイル時に差し替える | 形式を足すとき、掛け算や注意機構の本体を直さなくてよい。実行時のコストはゼロ |
 | **コンパイル時の引数（`comptime`、`[...]`）** | 活性化（SiLU、GELU、上限付き）、頭の数、窓、バイアスの有無、Qwen4の4本枝の融合（`mixer.up_mix`）、GPUごとの命令の選択（`products/bytes.mojo`） | 1つのコードから、モデルやGPUごとに専用の処理ができる。実行中の条件分岐がなくなる |
 | **最新レイアウト型（`TileTensor`）** | 共有メモリのタイルに `TileTensor`＋`row_major[...]` を適用 | 2次元添字で安全に書け、速度低下もゼロ |
 | **GPU専用の部分の隔離（`kernels/nvidia/`、`pointers.mojo`）** | 行列専用の回路を使う2つの処理と固有の命令を `kernels/nvidia/` に集め、`kernels/device.mojo` を通して使う。カーネル引数のポインタ変換と `Workspace` スライスは `pointers.mojo` に集約 | 残りのGPU処理は、どのGPUでも同じ |
@@ -85,13 +85,13 @@ MAXのコンパイラは、つながった小さな計算を自動で1つにま�
 | 最近の分だけを、輪の形の場所に覚える | Gemma 4、gpt-ossの一部の層 | 窓の分が残っている所まで |
 | 決まった大きさの記憶を上書きしていく | Qwen3.6・Qwen4のDeltaNet、LFM2.5とInklingの畳み込み | 今の場所だけ |
 
-種類の名前（`all`・`window`・`fixed`）は `models/parts/memories.py` が `model.json` に書き、エンジンがそのまま使う。
+種類の名前（`all`・`window`・`fixed`）は `models/graph/memories.py` が `model.json` に書き、エンジンがそのまま使う。
 
 3つ目は「窓の幅が0の2つ目」として扱える。だから規則は1つで済む。戻りたくなりそうな場所の直前で、2つ目と3つ目の層だけをRAMに写しておく（**戻り点**）。置く場所は、長い文章の途中、質問の終わりの少し手前、ほかの会話と分かれた所。
 
 Inklingは、2つ目と3つ目の層を両方持つ。このときは3つ目の規則に全部を合わせ、戻り点には、窓のある層の「その位置までの窓1つ分」も入れる。
 
-**どこから続けるかの判断は `engine/memory/places.mojo`、データを動かすのは `conversations.mojo`** と分けてある。判断は数字だけの計算なので、GPUがなくても何千問も検査できる（`places`）。
+**どこから続けるかの判断は `engine/memory/places.mojo`、データを動かすのは `conversations.mojo`** と分けてある。動かす側は、置き場ごとに `vram.mojo`・`ram.mojo`・`stored.mojo`（SSD）に分かれる。判断は数字だけの計算なので、GPUがなくても何千問も検査できる（`places`）。
 
 - 会話が入れ替わるときは、まるごとRAMに移す。RAMの上限を超えたら、いちばん長く使っていないものから忘れる。
 - SSDに書くのは、質問が60秒来ないときと、エンジンが終わるとき。静かなときは会話を1つずつ書き、間に質問が来たらすぐ答える。同じ会話は、多くても5分に1回しか書かない。エンジンが落ちても、最後に静かになったときまでの会話は残る。

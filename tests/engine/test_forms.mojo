@@ -17,13 +17,13 @@ def main() raises:
         var name = String(schema.json()[byte=0 : min(70, schema.json().byte_length())])
         var form: Form
         try:
-            form = Form(schema.copy() if schema.exists() else Value(MISSING))
+            form = Form(schema.copy() if schema.exists() else Value(Kind.MISSING))
         except e:
-            var ok = cases[i][1].kind == TEXT and cases[i][1].text == String(e)
+            var ok = cases[i][1].kind == Kind.TEXT and cases[i][1].text == String(e)
             wrong += Int(not ok)
             print("OK  " if ok else "FAIL", name, "refused:", e)
             continue
-        if cases[i][1].kind == TEXT:
+        if cases[i][1].kind == Kind.TEXT:
             print("FAIL", name, "should be refused:", cases[i][1].text)
             wrong += 1
             continue

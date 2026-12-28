@@ -2,13 +2,13 @@
 
 import extensibility
 import max.gpu.primitives.warp as warp
-from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from extensibility import Input, MutableInput, Output, Tensor
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import log, sqrt
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr
+from ..pointers import imm_ptr, mut_ptr, size
 
 comptime THREADS = 128
 
@@ -111,42 +111,26 @@ struct AttentionHold:
         circle: UInt32,
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(q), TileTensorable)
-        comptime assert conforms_to(type_of(asks), TileTensorable)
-        comptime assert conforms_to(type_of(mixed), TileTensorable)
-        comptime assert conforms_to(type_of(keys), TileTensorable)
-        comptime assert conforms_to(type_of(values), TileTensorable)
-        comptime assert conforms_to(type_of(kv), TileTensorable)
-        comptime assert conforms_to(type_of(weights), TileTensorable)
-        comptime assert conforms_to(type_of(limits), TileTensorable)
-        comptime assert conforms_to(type_of(start), TileTensorable)
         comptime KV = type_of(kv).dtype
         comptime assert KV == DType.bfloat16 or KV == DType.float8_e4m3fn, "kv must be bfloat16 or float8_e4m3fn"
         comptime assert HEAD % 32 == 0 and AWAY <= 32, "each of 32 threads takes as many numbers of a head, and at most one of what it asks"
-        var q_t = q.to_tile_tensor[.bfloat16]()
-        var mixed_t = mixed.to_tile_tensor[.bfloat16]()
-        var keys_t = keys.to_tile_tensor[.float32]()
-        var values_t = values.to_tile_tensor[.float32]()
-        var kv_t = kv.to_tile_tensor[KV]()
-        var weights_t = weights.to_tile_tensor[.float32]()
-        var limits_t = limits.to_tile_tensor[.float32]()
-        var tokens = Int(mixed_t.dim[0]())
-        var columns = Int(mixed_t.dim[1]())
-        var heads = Int(q_t.dim[1]())
-        var kv_heads = Int(kv_t.dim[2]())
-        var fits = columns >= heads * (HEAD + AWAY) and Int(keys_t.dim[1]()) == kv_heads * HEAD and Int(values_t.dim[1]()) == kv_heads * HEAD
-        fits = fits and Int(kv_t.dim[3]()) == HEAD and Int(weights_t.dim[0]()) == heads and Int(weights_t.dim[1]()) == HEAD + AWAY and Int(limits_t.dim[0]()) == LIMITS
+        var tokens = size[0](mixed)
+        var columns = size[1](mixed)
+        var heads = size[1](q)
+        var kv_heads = size[2](kv)
+        var fits = columns >= heads * (HEAD + AWAY) and size[1](keys) == kv_heads * HEAD and size[1](values) == kv_heads * HEAD
+        fits = fits and size[3](kv) == HEAD and size[0](weights) == heads and size[1](weights) == HEAD + AWAY and size[0](limits) == LIMITS
         if not fits:
             raise Error("attention.hold: shapes do not fit")
         ctx.enqueue_function[_hold_kernel[HEAD, AWAY, KV]](
-            as_mut(q_t.unsafe_ptr()),
+            mut_ptr[.bfloat16](q),
             mut_ptr[.float32](asks),
-            as_mut(kv_t.unsafe_ptr()),
-            as_imm(mixed_t.unsafe_ptr()),
-            as_imm(keys_t.unsafe_ptr()),
-            as_imm(values_t.unsafe_ptr()),
-            as_imm(weights_t.unsafe_ptr()),
-            as_imm(limits_t.unsafe_ptr()),
+            mut_ptr[KV](kv),
+            imm_ptr[.bfloat16](mixed),
+            imm_ptr[.float32](keys),
+            imm_ptr[.float32](values),
+            imm_ptr[.float32](weights),
+            imm_ptr[.float32](limits),
             imm_ptr[.int64](start),
-            Int32(tokens), Int32(columns), Int32(heads), Int32(kv_heads), Int32(Int(kv_t.dim[1]())), Int32(Int(circle)),
+            Int32(tokens), Int32(columns), Int32(heads), Int32(kv_heads), Int32(size[1](kv)), Int32(Int(circle)),
             grid_dim=(tokens * (heads + 2 * kv_heads) + THREADS // 32 - 1) // (THREADS // 32), block_dim=THREADS)

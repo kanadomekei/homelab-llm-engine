@@ -15,13 +15,13 @@ from text.tokenizer import Tokenizer
 
 def with_drafts(mut e: Engine, t: Talk, right: List[Int]) raises -> Followed:
     """Like `follow`, but in drafts of which the first `right[i]` tokens fit the answer, one after the other."""
-    e.forget()
+    e.past.forget()
     var out = Followed()
     var r = Reading(e, t.prompt.copy())
     while not r.next(e):
         pass
     out.read = len(t.prompt)
-    out.logits.append(List[Float32](e.last_logits()))
+    out.logits.append(List[Float32](e.runner.last_logits()))
     var i = 0
     var k = 0
     while i + TRIED <= len(t.answer):
@@ -32,7 +32,7 @@ def with_drafts(mut e: Engine, t: Talk, right: List[Int]) raises -> Followed:
             draft[j] = 1000 + (i * 7919 + j) % 50000
         e.try_out(draft, len(t.prompt) + i, True)
         for j in range(n):
-            out.logits.append(List[Float32](e.logits_after(j)))
+            out.logits.append(List[Float32](e.runner.logits_after(j)))
         if n < TRIED:
             e.take_back(draft, len(t.prompt) + i, n, go_on=True)
         i += n
@@ -82,7 +82,7 @@ def main() raises:
         var times = List[Float64]()
         var said = List[String]()
         for on in [False, True, False]:  # the first time only brings the experts it needs to VRAM
-            e.forget()
+            e.past.forget()
             e.drafts = on
             var a = Answering(e, tok, tok.encode(prompt), 300, Picker(chance, start=1))
             while not a.finished:

@@ -18,8 +18,8 @@ from std.utils import StaticTuple
 
 from ..pointers import as_imm, as_mut
 from .bytes import dp4a
-from .numbers import SILU, _rounded, _swiglu, _write_rounded
-from .weights import Group, Scales, Weights
+from .numbers import _rounded, _swiglu, _write_rounded
+from .weights import ADDED, Group, NOTHING, Scales, TIMES, Weights
 
 comptime MOE_THREADS = 128
 comptime MOE_TILE = 32  # output columns per block
@@ -29,7 +29,7 @@ comptime MOE_MAX_FFN = 2048  # most values between an expert's two matrices, whe
 
 @always_inline
 def _gemv_floats[
-    dtype: DType, //, Form: Weights, SWIGLU: Bool, ACT: Int = SILU, SHUFFLED: Int = 0
+    dtype: DType, //, Form: Weights, SWIGLU: Bool, ACT: StaticString = "silu", SHUFFLED: Int = 0
 ](
     dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
@@ -51,7 +51,7 @@ def _gemv_floats[
     The block computes that input once, into `ready` (MOE_MAX_FFN values), for its four warps.
     With SHUFFLED, row i of the result belongs to row `order[i] / SHUFFLED` of `src`. Otherwise `order` is not read.
     """
-    comptime assert Form.FLOATS and not Form.LESS and not Form.BIASED
+    comptime assert Form.FLOATS and not Form.LESS and Form.BESIDE == NOTHING
     comptime VEC = 128 // Form.BITS  # weights in 16 bytes
     var tid = Int(thread_idx.x)
     var lane = tid % 32
@@ -111,7 +111,7 @@ def _gemv_floats[
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
 @__name(t"product_round_{SWIGLU}")
 def _round_kernel[
-    dtype: DType, SWIGLU: Bool, ACT: Int, K: Int
+    dtype: DType, SWIGLU: Bool, ACT: StaticString, K: Int
 ](
     dst: MutPointer[UInt8, MutUntrackedOrigin],
     src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
@@ -159,7 +159,7 @@ def _gemv_whole[
     """`_gemv_floats` for the 4-bit forms without FLOATS, in whole numbers. `src` comes from `_round_kernel`, `stride` bytes a row.
 
     One instruction multiplies four pairs, where floats take one for each.
-    `bias` holds a number to add to each output column, if Form is BIASED, or the one that multiplies them, if it is TIMES. It is not
+    `bias` holds a number to add to each output column, if Form.BESIDE is ADDED, or the one that multiplies them, if it is TIMES. It is not
     read otherwise.
     """
     comptime assert Form.BITS == 4
@@ -212,15 +212,15 @@ def _gemv_whole[
         acc[0] += warp.shuffle_xor(acc[0], UInt32(8))  # four groups of 8 threads still have parts of the same results
         acc[0] += warp.shuffle_xor(acc[0], UInt32(16))
         if lane < MOE_COLUMNS:
-            comptime if Form.BIASED:
+            comptime if Form.BESIDE == ADDED:
                 acc[0] += bias[unsafe_offset=n0 + lane]
-            comptime if Form.TIMES:
+            comptime if Form.BESIDE == TIMES:
                 acc[0] *= bias[]
             dst[unsafe_offset=at * n + n0 + lane] = acc[0].cast[dtype]()
 
 
 def _round[
-    dtype: DType, //, SWIGLU: Bool, ACT: Int, K: Int
+    dtype: DType, //, SWIGLU: Bool, ACT: StaticString, K: Int
 ](
     dst: MutPointer[UInt8, _],
     src: ImmPointer[Scalar[dtype], _],

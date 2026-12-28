@@ -6,13 +6,14 @@ kernel launches per token in Qwen4).
 
 import extensibility
 import max.gpu.primitives.warp as warp
-from extensibility import Input, Output, Tensor, TileTensorable
+from extensibility import Input, Output, Tensor
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import exp
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, as_mut
+from ..pointers import imm_ptr, mut_ptr, size
+from .weights import _packed
 
 comptime MIXER_THREADS = 128  # 4 warps per block, 1 warp per output column
 
@@ -25,8 +26,7 @@ def _up_mix_kernel[
     y: MutPointer[Float32, MutUntrackedOrigin],
     normed: ImmPointer[Float32, ImmUntrackedOrigin],
     down: ImmPointer[Float32, ImmUntrackedOrigin],
-    weight: ImmPointer[Int8, ImmUntrackedOrigin],
-    scale: ImmPointer[Float16, ImmUntrackedOrigin],
+    up: ImmPointer[UInt8, ImmUntrackedOrigin],
     tokens: Int32,
     dim: Int32,
     rank: Int32,
@@ -40,6 +40,8 @@ def _up_mix_kernel[
         return
     var k = Int(rank)
     var groups = k // 32
+    var weight = up.unsafe_bitcast[Int8]()
+    var scale = up.unsafe_offset(ROWS * Int(dim) * k).unsafe_bitcast[Float16]()  # after all weights
     var down_row = down.unsafe_offset(t * k)
     var inv_rows = Float32(1) / Float32(ROWS)
     var acc = Float32(0)
@@ -64,41 +66,29 @@ def _up_mix_kernel[
 
 @extensibility.register("mixer.up_mix")
 struct MixerUpMix:
-    """Fused Mixer epilogue: `normed` [tokens, rows * dim], `down` [tokens, rank], 8-bit `weight` [rows * dim, rank], `scale` [rows * dim, rank / 32]."""
+    """Fused Mixer epilogue: `normed` [tokens, rows * dim], `down` [tokens, rank], `up` [rows * dim, bytes]: a packed matrix in Q8_0, for `rank` numbers."""
 
     @staticmethod
     def execute[ROWS: Int](
         y: Some[Output & Tensor],
         normed: Some[Input & Tensor],
         down: Some[Input & Tensor],
-        weight: Some[Input & Tensor],
-        scale: Some[Input & Tensor],
+        up: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(y), TileTensorable)
-        comptime assert conforms_to(type_of(normed), TileTensorable)
-        comptime assert conforms_to(type_of(down), TileTensorable)
-        comptime assert conforms_to(type_of(weight), TileTensorable)
-        comptime assert conforms_to(type_of(scale), TileTensorable)
-        var out_t = y.to_tile_tensor[.float32]()
-        var normed_t = normed.to_tile_tensor[.float32]()
-        var down_t = down.to_tile_tensor[.float32]()
-        var w_t = weight.to_tile_tensor[.int8]()
-        var s_t = scale.to_tile_tensor[.float16]()
-        var tokens = Int(normed_t.dim[0]())
-        var dim = Int(out_t.dim[1]())
-        var rank = Int(down_t.dim[1]())
-        var fits = Int(normed_t.dim[1]()) == ROWS * dim and Int(w_t.dim[0]()) == ROWS * dim and Int(w_t.dim[1]()) == rank
-        fits = fits and Int(s_t.dim[0]()) == ROWS * dim and Int(s_t.dim[1]()) == rank // 32 and rank % 256 == 0
+        var tokens = size[0](normed)
+        var dim = size[1](y)
+        var rank = size[1](down)
+        var fits = size[1](normed) == ROWS * dim and size[0](up) == ROWS * dim
+        fits = fits and size[1](up) == _packed(rank, 8) and rank % 256 == 0
         if not fits:
             raise Error("mixer.up_mix: shapes do not fit")
         var warps = MIXER_THREADS // 32
         ctx.enqueue_function[_up_mix_kernel[ROWS]](
-            as_mut(out_t.unsafe_ptr()),
-            as_imm(normed_t.unsafe_ptr()),
-            as_imm(down_t.unsafe_ptr()),
-            as_imm(w_t.unsafe_ptr()),
-            as_imm(s_t.unsafe_ptr()),
+            mut_ptr[.float32](y),
+            imm_ptr[.float32](normed),
+            imm_ptr[.float32](down),
+            imm_ptr[.uint8](up),
             Int32(tokens),
             Int32(dim),
             Int32(rank),

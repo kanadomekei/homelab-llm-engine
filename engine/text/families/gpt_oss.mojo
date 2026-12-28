@@ -32,15 +32,15 @@ def no_calls(text: String, tools: Value) raises -> List[Piece]:
     return []  # a message is one
 
 
-def header(text: String) -> Tuple[Int, String]:
+def header(text: String) -> Tuple[Says, String]:
     """See `Family`."""
     var to = after(text, "to=", ".-")
     if to.startswith("functions.") and to != "functions.":
         var short = without(to, 10)
         to = short^
     if to:
-        return (ARGUMENTS, to)
-    return (THINKING if after(text, "<|channel|>") == "analysis" else ANSWER, "")
+        return (Says.ARGUMENTS, to)
+    return (Says.THINKING if after(text, "<|channel|>") == "analysis" else Says.ANSWER, "")
 
 
 def after(text: String, mark: String, also: String = "") -> String:

@@ -72,7 +72,7 @@ struct Answering(Movable):
         if n == 0:
             if not self.reading.next(e):
                 return []
-            var out = self.write(tok, self.pick(e, tok, e.last_logits(), e.likeliest()), e.length)
+            var out = self.write(tok, self.pick(e, tok, e.runner.last_logits(), e.runner.likeliest()), e.length)
             self.first = seconds()
             return out^
         var logits = self.picker.chance or Bool(self.form) or len(self.openings) > 0
@@ -82,7 +82,7 @@ struct Answering(Movable):
             if len(draft):
                 return self.try_out(e, tok, draft, at, logits)
         e.step([self.written[n - 1]], at, logits)
-        var token = self.pick(e, tok, e.last_logits(), e.likeliest())
+        var token = self.pick(e, tok, e.runner.last_logits(), e.runner.likeliest())
         self.drafts.compare(token)
         return self.write(tok, token, e.length)
 
@@ -93,7 +93,7 @@ struct Answering(Movable):
         e.try_out(draft, at, logits)
         var right = 0
         while right < len(draft):
-            var token = self.pick(e, tok, e.logits_after(right), e.predicted(right))
+            var token = self.pick(e, tok, e.runner.logits_after(right), e.runner.predicted(right))
             out.extend(self.write(tok, token, e.length))
             right += 1
             if self.finished or (right < len(draft) and token != draft[right]):

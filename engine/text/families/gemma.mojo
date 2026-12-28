@@ -36,7 +36,7 @@ def calls(text: String, tools: Value) raises -> List[Piece]:
     var rest = text_of(text.as_bytes()[brace.value() :]) if brace else String()
     if not name:
         return []
-    return [Piece(CALL, name^), Piece(ARGUMENTS, gemma_arguments(rest))]
+    return [Piece(Says.CALL, name^), Piece(Says.ARGUMENTS, gemma_arguments(rest))]
 
 
 def gemma_arguments(text: String) -> String:
@@ -44,7 +44,7 @@ def gemma_arguments(text: String) -> String:
     try:
         var r = GemmaArguments(text)
         var v = r.value(0)
-        if r.at != len(r.s) or v.kind != OBJECT:
+        if r.at != len(r.s) or v.kind != Kind.OBJECT:
             raise Error("more than one object")
         return v.json()
     except:
@@ -82,7 +82,7 @@ struct GemmaArguments(Movable):
             raise Error("too deep")
         var c = self.now()
         if c == 123 or c == 91:
-            var v = Value(OBJECT if c == 123 else LIST)
+            var v = Value(Kind.OBJECT if c == 123 else Kind.LIST)
             self.at += 1
             while self.now() != c + 2:
                 if c == 123:

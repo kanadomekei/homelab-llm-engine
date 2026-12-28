@@ -40,7 +40,7 @@ struct Question(Copyable, Movable):
         var begin = asked.get("begin")
         if form.exists():
             var schema = form.get("schema")
-            self.form = schema.copy() if schema.exists() else Value(MISSING)
+            self.form = schema.copy() if schema.exists() else Value(Kind.MISSING)
             if schema.exists():
                 try:
                     _ = Form(schema)

@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -28,11 +29,9 @@ os.environ.setdefault(
 )  # as the engine counts GPUs (engine/device/), before MAX looks for them
 
 from models import definition_of
-from models.agreed import AGREED, FORMS
+from models.agreed import AGREED
 from models.gguf.file import GGUF
-from models.parts.definition import CHUNK
-from models.parts.layers import used
-from models.parts.modules import expert_shapes
+from models.saving.about import about, bytes_on_disk, file_sizes, memories
 from models.saving.graph import save_graph
 from models.saving.sources import model_sources, number_of, text_sources, tools
 from models.saving.tokens import save_chat, save_tokens
@@ -93,65 +92,33 @@ def main(path, out, *settings):
         put_in_place(new, out, TEXT_FILES)
         print(f"ready: {out}", flush=True)
         return
-    e = definition_of(path)()
-    e.fp8_kv = bool(settings)
-    e.open(path)
-    f, c = e.file, e.c
+    made = definition_of(path)(path, fp8_kv=bool(settings))
     print("reading the weights", flush=True)
-    weights, pieces = e.weights(), Pieces(new / "weights.bin")
+    weights, pieces = made.weights(), Pieces(new / "weights.bin")
     for name, a in weights.items():
         pieces.add(name, a)
     pieces.file.close()
-    about = {"weights": {name: at for name, (at, _) in pieces.at.items()}}
-    about["weight_bytes"] = sum(a.nbytes for a in weights.values())
+    places, weight_bytes = (
+        {name: at for name, (at, _) in pieces.at.items()},
+        sum(a.nbytes for a in weights.values()),
+    )
+    weights.clear()
     print("compiling", flush=True)
-    save_graph(e, weights, new / "graph.mef")
+    names, operations = save_graph(made, new / "graph.mef")
+    assert names == places.keys(), sorted(names ^ places.keys())[:20]
 
-    def tensor(name):
-        shape, kind, *_ = f.at[name]
-        part, at = f.place(name)
-        return {"file": part, "at": at, "rows": int(np.prod(shape[:-1])), "columns": shape[-1], "kind": kind}
-
-    sizes = [Path(p.path).stat().st_size for p in f.parts]
-    pairs = e.pairs(tensor)  # its table stays on the disk
-    on_disk = 0
-    if pairs:
-        table, form = pairs["table"], FORMS[f.kind("per_layer_token_embd.weight")]
-        on_disk = table["rows"] * table["columns"] // form["weights"] * form["bytes"]
-    about |= {
-        "version": VERSION,
-        "gpu": e.dev.architecture_name,  # the graph is compiled for it
-        "file_sizes": sizes,
-        "chunk": CHUNK,
-        "layers": c.layers,
-        "dim": c.dim,
-        "vocab": c.vocab,
-        "experts": c.experts,
-        "window": c.window,
-        # [keys and values, positions, heads, numbers of a head], or how many numbers
-        "memories": [memory.about(c, CHUNK) for memory in c.memories],
-        "words": tensor("token_embd.weight"),
-        "words_scale": float(e.words_scale),
-        "pairs": pairs,
-        "inputs": [*e.inputs()],  # what a step of the graph is given, in this order
-        "expert_forms": [c.forms[l] for l in range(c.without, c.layers)],
-        "expert_shapes": [[list(s) for s in expert_shapes(c, l)] for l in range(c.without, c.layers)],
-        "expert_files": [
-            [[tensor(n) for n in names] for names in e.expert_files(l)] for l in range(c.layers)
-        ],
-    }
+    f, sources, sizes = made.file, model_sources(operations), file_sizes(made.file)
+    identity = number_of(json.dumps((sources, tools(), sizes, memories(made.c))).encode())
+    model = about(made, places, weight_bytes, identity)
+    (new / "model.json").write_text(json.dumps(asdict(model), ensure_ascii=False))
+    save_text(f.meta, new)
     ready = {
         "version": VERSION,
-        "ram": round((sum(sizes) - on_disk) / 1e9),  # GB that can come to lie there
-        "fp8_kv": e.fp8_kv,
-        "sources": {"model": model_sources(used), "text": text_sources()},
+        "ram": round((sum(sizes) - bytes_on_disk(model.pairs, f)) / 1e9),  # GB that can come to lie there
+        "fp8_kv": made.c.fp8_kv,
+        "sources": {"model": sources, "text": text_sources()},
         "tools": tools(),
     }
-    # a change in these makes this another model: conversations on the SSD belong to one of them
-    same = ready["sources"]["model"], ready["tools"], sizes, about["memories"]
-    about["identity"] = number_of(json.dumps(same).encode())
-    (new / "model.json").write_text(json.dumps(about, ensure_ascii=False))
-    save_text(f.meta, new)
     (new / "ready.json").write_text(json.dumps(ready))
     put_in_place(new, out, (*MODEL_FILES, *TEXT_FILES))
     print(f"ready: {out}", flush=True)

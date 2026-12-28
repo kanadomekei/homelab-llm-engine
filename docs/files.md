@@ -24,11 +24,13 @@
 | `device/nvidia.mojo` | **GPUに聞くことはここだけ。** 種類、空いているVRAM |
 | `runtime/runner.mojo` | GPUで計算を走らせる。MAX、設計図、入出力の場所、サイズ別（1・2・4・8トークン）の記録と再生 |
 | `runtime/reading.mojo` | 会話の新しい部分を、少しずつ読む |
-| `runtime/experts.mojo`、`words.mojo` | エキスパートの置き場（RAMとVRAM）、言葉の表とQwen4のn-gram表 |
+| `runtime/experts.mojo` | エキスパートの置き場（RAMとVRAM） |
+| `runtime/words.mojo`、`pairs.mojo` | 言葉の表、Qwen4だけが使うn-gram表（SSDから読む） |
 | `runtime/max_c.mojo`、`prepared.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える |
 | `memory/places.mojo` | **どこから続けられるかを決める。** 数字だけの計算なので、GPUなしで検査できる |
-| `memory/conversations.mojo` | **会話の記憶**。決まったとおりに、VRAM・RAM・SSDの間でデータを動かす |
-| `memory/layers.mojo`、`disk.mojo` | 層の種類ごとの出し入れ、SSDのファイル |
+| `memory/conversations.mojo` | **会話の記憶の入り口**。新しい質問が来たら、いちばん得な所から続けられるようにする |
+| `memory/vram.mojo`、`ram.mojo`、`stored.mojo` | 今の会話（VRAM）、ほかの会話とRAMの上限、SSDへの書き出しと読み戻し |
+| `memory/layers.mojo`、`disk.mojo` | 層の種類ごとの出し入れ、SSDのファイルの形と、どれを置き換えるか |
 | `text/tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語分割・Unicode正規化 |
 | `text/limit.mojo` | 長すぎる考えを終わらせ、答えを書かせる |
 | `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
@@ -39,16 +41,22 @@
 | `front/answering.mojo`、`drafts.mojo` | 1つの答えを書き進める、続きの予想 |
 | `base/json.mojo`、`system.mojo` | JSON、ファイルとメモリ |
 
+| `shared/` | エンジンとGPUの処理の両方が使うもの（Mojo） |
+|---|---|
+| `agreed.mojo` | `format/shared.json` と `weights.json` から `pixi run agree` で作る。**手で直さない** |
+| `cache_state.mojo` | エキスパートの置き場の「今どこに何があるか」の並び |
+
 | `kernels/` | 内容 |
 |---|---|
 | `pointers.mojo` | GPUカーネル呼び出し用のポインタ変換と MAX `Workspace`（一時領域）の共通ヘルパー |
 | `device.mojo`、`nvidia/` | **1つのメーカーのGPU専用の部分と、その入り口。** 行列専用の回路（Tensor Core）を使う掛け算（`product_tile.mojo`）と注意機構（`attention_tile.mojo`）、固有の命令（`instructions.mojo`）。ほかのファイルはどのGPUでも同じ |
-| `experts/state.mojo`、`lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
-| `experts/order.mojo`、`moe.mojo`、`join.mojo` | 仕事をエキスパートごとに並べる、エキスパートを運びながら計算する、その答えを足し合わせる |
+| `experts/lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
+| `experts/order.mojo`、`moe.mojo`、`moe_steps.mojo`、`join.mojo` | 仕事をエキスパートごとに並べる、エキスパートを運びながら計算する（全体の流れと、その1段ずつ）、その答えを足し合わせる |
 | `products/weights.mojo`、`bytes.mojo` | **重みの形式**（Q4_0、MXFP4、NVFP4、Q4_K、8bit）、4バイトをまとめて扱う計算（専用の命令がないGPUでは普通の計算で行う） |
 | `products/one_token.mojo` | 1トークンの掛け算 |
 | `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
 | `attention/step.mojo`、`turn.mojo`、`chosen.mojo` | 注意機構の入り口・準備（BF16 / FP8 KVキャッシュ対応）、Qwen4の選択的注意機構 |
+| `attention/scores.mojo` | 注意機構の種類ごとに違う所だけ（全部を見る、Qwen4の選んだ所だけ、Inklingの距離付きなど） |
 | `attention/hold.mojo` | Inklingの注意機構の準備。位置で回す代わりに、長さをそろえ、「どの距離を重く見るか」を出す |
 | `mixing/states.mojo`、`tokens.mojo` | Inklingの2つの混ぜ合わせ。前のブロックや前の周の結果から、直前の3トークンから |
 | `attention/delta.mojo`、`products/mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
@@ -59,10 +67,12 @@
 | `families/qwen.py` | Qwen3.6とQwen4に共通のもの |
 | `__main__.py` | 準備の全体。設計図と重みを、エンジンが読む形で保存する |
 | `gguf/file.py`、`forms.py`、`weights.py` | GGUFを読む、重みの形式（普通の数に戻す、GPUの計算が読む並びにする）、部品が受け取る形にする |
-| `parts/definition.py`、`modules.py`、`layers.py` | どのモデルにも共通の骨組み（大きさ、層を順に通る道、グラフの入力の名前）、層の部品、GPUの計算の呼び出し |
-| `parts/memories.py` | 層が会話の何を覚えるか（全部・最近の分・決まった大きさ）。エンジンも同じ3つの名前を使う |
-| `saving/graph.py`、`tokens.py`、`sources.py` | 設計図を書き出す、文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
-| `agreed.py` | `format/` の約束を読む |
+| `graph/sizes.py`、`definition.py`、`whole.py` | どのモデルにも共通の骨組み。大きさ、グラフの入力の名前、層を順に通る道 |
+| `graph/modules.py`、`operations.py` | 層の部品、GPUの計算の呼び出し |
+| `graph/memories.py` | 層が会話の何を覚えるか（全部・最近の分・決まった大きさ）。エンジンも同じ3つの名前を使う |
+| `saving/graph.py`、`about.py` | 設計図を書き出す、エンジンが読む `model.json` を書く |
+| `saving/tokens.py`、`sources.py` | 文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
+| `agreed.py` | `format/` の約束を読み、Mojo用のファイル（`shared/agreed.mojo`）にする |
 
 | `format/` | 内容 |
 |---|---|

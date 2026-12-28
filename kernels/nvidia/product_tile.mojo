@@ -16,7 +16,7 @@ from std.memory import unsafe_stack_allocation
 
 from .instructions import mma_s8
 from ..products.numbers import _rounded, _swiglu, _write_rounded
-from ..products.weights import Group, Scales, Weights
+from ..products.weights import ADDED, Group, Scales, TIMES, Weights
 
 comptime TILE_ROWS = 64  # rows (tokens) and columns of a block's piece of the result
 comptime TILE = 64
@@ -37,7 +37,7 @@ def _multiply(a: SIMD[DType.uint32, 4], b: SIMD[DType.uint32, 2]) -> SIMD[DType.
 
 @always_inline
 def _product_tile[
-    dtype: DType, //, Form: Weights, SHUFFLED: Int = 0, GATED: Bool = False, ACT: Int = 0
+    dtype: DType, //, Form: Weights, SHUFFLED: Int = 0, GATED: Bool = False, ACT: StaticString = "silu"
 ](
     dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     src: ImmPointer[UInt8, ImmUntrackedOrigin],
@@ -55,7 +55,7 @@ def _product_tile[
     """Computes TILE output columns of `weights` ([n, k], in the given Form) times the `rows` tokens from `start`.
 
     `src` comes from `_round_kernel` in ../products/one_token.mojo, `stride` bytes a row. `k` is a multiple of 64, with Q4_K of 256.
-    `bias` holds a number to add to each output column, if Form is BIASED, or the one that multiplies them, if it is TIMES. It is not
+    `bias` holds a number to add to each output column, if Form.BESIDE is ADDED, or the one that multiplies them, if it is TIMES. It is not
     read otherwise.
     With SHUFFLED, row i of the result belongs to row `order[i] / SHUFFLED` of `src`. Otherwise `order` is not read.
     With GATED, the columns are half from the first and half from the second half of the `n`, and what is written is not the result
@@ -221,10 +221,10 @@ def _product_tile[
                     comptime for j in range(WARP_COLUMNS // 8):
                         var c = warp_columns + 8 * j + lane % 4 * 2
                         var two = acc.slice[2, offset=m * WARP_COLUMNS // 2 + 4 * j + 2 * half]()
-                        comptime if Form.BIASED:
+                        comptime if Form.BESIDE == ADDED:
                             two[0] += bias[unsafe_offset=column_of(c)]
                             two[1] += bias[unsafe_offset=column_of(c + 1)]
-                        comptime if Form.TIMES:
+                        comptime if Form.BESIDE == TIMES:
                             two *= bias[]
                         comptime if GATED:
                             xs.unsafe_bitcast[Float32]().unsafe_offset(r * TILE + c).unsafe_store[width=2, alignment=8](0, two)

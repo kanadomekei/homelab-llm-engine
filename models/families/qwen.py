@@ -5,12 +5,12 @@ It follows MAX's library, which has the smaller Qwen3.5 models without experts (
 
 import numpy as np
 from max import functional as F
-from max.graph import BufferValue, TensorValue
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.parts.definition import Sizes
-from models.parts.layers import (
+from models.graph.memories import ALL, FIXED, Memory
+from models.graph.modules import CachedExperts, Linear
+from models.graph.operations import (
     BF,
     DELTA_HEAD,
     DELTA_HEADS,
@@ -19,12 +19,10 @@ from models.parts.layers import (
     DELTA_MEMORY,
     DELTA_MIXED,
     F32,
-    SILU,
     delta,
     rope_frequencies,
 )
-from models.parts.memories import ALL, FIXED, Memory
-from models.parts.modules import CachedExperts, Linear8
+from models.graph.sizes import Sizes
 
 
 class Config(Sizes):
@@ -68,16 +66,6 @@ class Config(Sizes):
         return np.concatenate(queries + keys + values + gates)
 
 
-# What our parts do between their matrices
-
-
-@F.functional
-def linear_attention(
-    mixed: TensorValue, mix: TensorValue, extra: TensorValue, memory: BufferValue, start: TensorValue, sigmoid
-):
-    return delta(mixed, memory, mix, extra, start, sigmoid)
-
-
 # The parts
 
 
@@ -87,15 +75,14 @@ class LinearAttention(Module):
     def __init__(self, l, c, sigmoid=False):
         super().__init__()
         self.l, self.sigmoid = l, sigmoid
-        self.mixed = Linear8(DELTA_IN, c.dim, BF)
+        self.mixed = Linear(DELTA_IN, c.dim, BF)
         self.mix = Tensor.zeros([4, DELTA_MIXED], dtype=F32)
         self.extra = Tensor.zeros([2 * DELTA_HEADS + DELTA_HEAD + 1], dtype=F32)
-        self.out = Linear8(c.dim, DELTA_HEADS * DELTA_HEAD, F32)
+        self.out = Linear(c.dim, DELTA_HEADS * DELTA_HEAD, F32)
 
     def forward(self, x, conversation):
-        memory = conversation.layers[self.l]
-        start = conversation.start
-        return self.out(linear_attention(self.mixed(x), self.mix, self.extra, memory, start, self.sigmoid))
+        memory, start = conversation.layers[self.l], conversation.start
+        return self.out(delta(self.mixed(x), memory, self.mix, self.extra, start, self.sigmoid))
 
 
 class Router(Module):
@@ -116,11 +103,11 @@ class Experts(Module):
 
     def __init__(self, l, c):
         super().__init__()
-        self.cached = CachedExperts(Router(c), l, c, SILU)
+        self.cached = CachedExperts(Router(c), l, c, "silu")
         self.width = c.shared
         self.shared_gate = Tensor.zeros([c.dim, 1], dtype=F32)
-        self.shared_gate_up = Linear8(2 * c.shared, c.dim, F32)
-        self.shared_down = Linear8(c.dim, c.shared, F32)
+        self.shared_gate_up = Linear(2 * c.shared, c.dim, F32)
+        self.shared_down = Linear(c.dim, c.shared, F32)
 
     def forward(self, x, conversation):
         gate, up = F.split(self.shared_gate_up(x), [self.width, self.width], axis=-1)

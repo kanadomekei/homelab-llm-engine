@@ -24,9 +24,9 @@ from models import definition_of
 from models.agreed import AGREED
 from models.gguf.file import GGUF
 from models.gguf.forms import UNPACK, pack_expert
-from models.parts.definition import CHUNK, Whole
-from models.parts.layers import F32
-from models.parts.modules import expert_shapes
+from models.graph.operations import F32, KERNELS
+from models.graph.sizes import expert_shapes
+from models.graph.whole import CHUNK, Whole
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,19 +59,14 @@ class Watching(Whole):
 
 
 def compile_watching(e):
-    """The model as an engine model whose outputs are the logits, the token and all layers' outputs."""
-    build = e.build
-
-    def with_eyes():
-        whole, seen = build(), []
-        for layer in whole.model.layers:
-            watched(layer, seen)
-        whole.__class__ = Watching
-        whole.seen = lambda: seen
-        return whole
-
-    e.build = with_eyes
-    e.compile(e.weights())
+    """The model with its weights in VRAM. Its outputs are the logits, the token and all layers' outputs."""
+    whole, seen = e.whole(), []
+    for layer in whole.model.layers:
+        watched(layer, seen)
+    whole.__class__ = Watching
+    whole.seen = lambda: seen
+    compiled = e.session.compile(e.traced(whole).graph, custom_extensions=KERNELS)
+    return e.session.init(compiled, weights_registry=e.weights())
 
 
 def words(f, ids, scale):
@@ -82,7 +77,7 @@ def words(f, ids, scale):
 
 def standing_inputs(e, length):
     """Memories, the cache's state and the experts, as the engine makes them."""
-    c, put = e.c, lambda a: Buffer.from_numpy(a).to(e.dev)
+    c, put = e.c, lambda a: Buffer.from_numpy(a).to(e.device)
     out = []
     for m in c.memories:
         dtype, shape = m.described(c, length, CHUNK)
@@ -91,11 +86,13 @@ def standing_inputs(e, length):
             out[-1] = out[-1].view(dtype)
     if c.without < c.layers:
         out += [put(np.zeros((c.layers, STATE), np.int32)), put(np.ones((1, 1), np.float32))]
-    first = Buffer(DType.uint8, [1 << 20], device=e.dev, usage=Usage.STAGING)  # keeps MAX's pinned pool small
+    first = Buffer(
+        DType.uint8, [1 << 20], device=e.device, usage=Usage.STAGING
+    )  # keeps MAX's pinned pool small
     for l in range(c.without, c.layers):
-        out += [Buffer(DType.uint8, [e.few, *s], device=e.dev) for s in expert_shapes(c, l)]
+        out += [Buffer(DType.uint8, [e.few, *s], device=e.device) for s in expert_shapes(c, l)]
         for names, shape in zip(e.expert_files(l), expert_shapes(c, l)):
-            b = Buffer(DType.uint8, [c.experts, *shape], device=e.dev, usage=Usage.STAGING)
+            b = Buffer(DType.uint8, [c.experts, *shape], device=e.device, usage=Usage.STAGING)
             there, raws = b.to_numpy(), [e.file.raw(n)[0] for n in names]
             for i in range(c.experts):
                 rows = np.concatenate([r.reshape(c.experts, -1, r.shape[-1])[i] for r in raws])
@@ -114,20 +111,19 @@ def plain_model(name):
 
 def compute(path, layers, out):
     """Every layer's output from the GPU, in a file."""
-    e = definition_of(path)()
-    e.open(path, layers)
+    e = definition_of(path)(path, layers)
     p = plain_of(path, e.file, e.c)
     e.few = min(SLOTS, e.c.experts)
-    compile_watching(e)
+    model = compile_watching(e)
     ids = np.random.default_rng(0).integers(1000, e.c.vocab // 2, sum(PIECES))
     first, rest = standing_inputs(e, 512)
-    x = p.inputs(ids) if hasattr(p, "inputs") else words(e.file, ids, type(e).words_scale)
+    x = p.inputs(ids) if hasattr(p, "inputs") else words(e.file, ids, e.c.words_scale)
     parts, start = [], 0
     for n in PIECES:
         new = [x[start : start + n], np.array([0, n], np.uint32), np.array([start], np.int64)]
-        gpu_in = [Buffer.from_numpy(np.ascontiguousarray(a)).to(e.dev) for a in new]
+        gpu_in = [Buffer.from_numpy(np.ascontiguousarray(a)).to(e.device) for a in new]
         gpu_in.append(Buffer.from_numpy(np.array([1], np.int64)))
-        made = e.model.execute(*gpu_in, *rest)
+        made = model.execute(*gpu_in, *rest)
         parts.append([np.array(o.to(CPU()).to_numpy()) for o in made[2:]])
         start += n
     np.savez(out, x=x, ours=np.stack([np.concatenate(p) for p in zip(*parts)]))

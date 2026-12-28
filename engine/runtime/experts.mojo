@@ -5,11 +5,12 @@ from max.algorithm import sync_parallelize
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 
 from base.system import File, Room
-from kernels.experts.state import OWNER, STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
+from shared.agreed import bytes_of_16, form_of
+from shared.cache_state import OWNER, STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
 from memory.layers import Here, There
 from runtime.max_c import I32, Lent, U8
 from runtime.prepared import Prepared
-from runtime.weights import block, expert_form, pack
+from runtime.weights import pack
 
 comptime READERS = 4  # threads that read experts from the file
 comptime READ = 0  # what can go wrong there
@@ -117,10 +118,10 @@ def check_form(about: Prepared, l: Int) raises:
     for part in range(2):
         var bits = 0
         for t in about.expert_files[l][part]:
-            var form = expert_form(t.kind)
+            var form = form_of(t.kind).read_as
             if form != about.expert_forms[l]:
                 raise Error("the graph reads the experts of layer ", about.first_with_experts + l, " in ", about.expert_forms[l], ", but the file's become ", form, ": prepare the model again")
-            bits += t.rows // about.experts * t.columns * (17 if form == "q8_0" else 9)  # with the scales, 16 weights take so many bytes
+            bits += t.rows // about.experts * t.columns * bytes_of_16(form)
         if bits != 16 * about.expert_bytes(l, part):
             raise Error("the experts of layer ", about.first_with_experts + l, " have another size than the graph was compiled for: prepare the model again")
 
@@ -156,7 +157,7 @@ def read_experts(about: Prepared, first_layer: Int, places: List[Int]) raises:
                 var first = 0
                 for t in parts:
                     var blocks = t.rows // about.experts * t.row_blocks()
-                    var n = blocks * block(t.kind)[1]
+                    var n = blocks * form_of(t.kind).bytes
                     var raw = files[t.file].read_near(room.address, n, t.place + e * n)
                     if not raw:
                         told[] = UNREADABLE

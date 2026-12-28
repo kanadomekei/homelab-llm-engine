@@ -35,7 +35,7 @@ def text_sources():
 
 
 def kernel_files(names):
-    """The files in kernels/ that these operations are made of: those that register them, and what these take from others."""
+    """The files in kernels/ and shared/ that these operations are made of: those that register them, and what these take from others."""
     kernels = ROOT / "kernels"
     files = {
         name: p for p in kernels.rglob("*.mojo") for name in re.findall(r'register\("(.*?)"\)', p.read_text())
@@ -49,6 +49,8 @@ def kernel_files(names):
         for dots, place in re.findall(r"^\s*from (\.+)([\w.]+) import", p.read_text(), re.M):
             other = p.parents[len(dots) - 1].joinpath(*place.split("."))
             todo.append(other.with_suffix(".mojo"))
+        for place in re.findall(r"^from shared\.(\w+) import", p.read_text(), re.M):
+            todo.append(ROOT / f"shared/{place}.mojo")
     return found
 
 

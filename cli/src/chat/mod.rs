@@ -46,7 +46,7 @@ fn arguments(args: &[String]) -> Result<Arguments, Problem> {
             ("--think", "on" | "off") => out.think = Some(value == "on"),
             ("--think", _) => return Err("--think needs on or off".into()),
             ("--think-limit", _) => out.thought = Some(value.parse().map_err(|_| "--think-limit needs a number of tokens")?),
-            _ if ENGINE_SETTINGS.contains(&name.as_str()) => out.engine.extend([name.clone(), value.clone()]),
+            _ if ENGINE_SETTINGS.contains(name) => out.engine.extend([name.clone(), value.clone()]),
             _ => {
                 return Err(
                     format!("{name} is not known: there are --port, --temperature, --think, --think-limit, {}", ENGINE_SETTINGS.join(", ")).into()

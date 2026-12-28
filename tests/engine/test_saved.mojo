@@ -26,11 +26,11 @@ def main() raises:
     var checks = Checks()
     var some = List[Int](Span(talk.answer)[:32])
     _ = follow(e, Talk(List[Int](Span(talk.prompt)[:600]), []), again=True)  # a warm-up
-    e.forget()
+    e.past.forget()
 
     def start_again() raises {mut e, imm folder, imm identity}:
         """As a new engine would begin."""
-        e.forget()
+        e.past.forget()
         e.past.disk = Disk(folder, identity)
 
     def check(name: String, ids: List[Int], to_read: Int) raises {mut e, mut checks, imm some}:
@@ -116,7 +116,7 @@ def main() raises:
         cut_off()
     _ = follow(e, talk_2, again=False, keep=False)
     # the few tokens the two begin with are still in VRAM, except where layers have already forgotten them
-    ref layers = e.past.layers
+    ref layers = e.past.vram.layers
     var forgotten = len(layers.near) > 0 and layers.window + OVERLAP < len(talk_2.prompt)
     var known = 0 if forgotten else common(next_one, talk_2.prompt)
     check("a file that has become unreadable: all is read", next_one, len(next_one) - known)

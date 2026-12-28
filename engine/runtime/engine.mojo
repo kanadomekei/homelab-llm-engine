@@ -8,7 +8,7 @@ from memory.conversations import Conversations
 from memory.disk import Disk
 from memory.layers import Here, Layers
 from runtime.budget import fit, spare_ram
-from runtime.experts import Counters, Experts
+from runtime.experts import Experts
 from runtime.max_c import BF16, F32, FP8, Lent
 from runtime.prepared import Prepared
 from runtime.runner import Runner, TRIED
@@ -89,45 +89,30 @@ struct Engine(Movable):
     # One step
 
     def step(mut self, ids: Span[Int, _], start: Int, logits: Bool = True, each: Bool = False) raises:
-        """Reads these tokens, the first of which is at position `start`. Then `token` and `logits` say what comes next,
-        with `each` after every one of them."""
+        """Reads these tokens, the first of which is at position `start`. Then `runner` says what comes next, with `each`
+        after every one of them."""
         if len(ids) == 0 or len(ids) > self.about.chunk or start + len(ids) > self.length:
             raise Error("so many tokens cannot be read at position ", start)
         for id in ids:
             if not 0 <= id < self.about.vocab:
                 raise Error("there is no token ", id)
-        var follows = start <= len(self.past.now.held)  # else there is a gap, and what comes after it cannot be reused
+        var follows = start <= len(self.past.vram.now.held)  # else there is a gap, and what comes after it cannot be reused
         self.past.overwrite(start, start + len(ids))
-        self.words.look_up(ids, self.past.now.held, start, self.runner.row_address())
+        self.words.look_up(ids, self.past.vram.now.held, start, self.runner.row_address())
         self.runner.step(len(ids), start, logits, each)
         if follows:
-            self.past.now.held.extend(ids)
-
-    def predicted(self, i: Int) -> Int:
-        """The likeliest token after the i-th that was tried."""
-        return self.runner.predicted(i)
-
-    def likeliest(self) -> Int:
-        """The likeliest token after all that was read."""
-        return self.runner.likeliest()
-
-    def logits_after(self, i: Int) -> Span[Float32, MutUntrackedOrigin]:
-        """How likely every token is after the i-th that was tried."""
-        return self.runner.logits_after(i)
-
-    def last_logits(self) -> Span[Float32, MutUntrackedOrigin]:
-        return self.runner.last_logits()
+            self.past.vram.now.held.extend(ids)
 
     # Trying tokens that may turn out wrong
 
     def try_out(mut self, ids: Span[Int, _], start: Int, logits: Bool) raises:
-        """Reads `TRIED` tokens of which only the first is certain. `predicted` and `logits_after` say what comes after each."""
-        self.past.mark()
+        """Reads `TRIED` tokens of which only the first is certain. `runner` says what comes after each."""
+        self.past.vram.mark()
         self.step(ids, start, logits, each=True)
 
     def take_back(mut self, ids: Span[Int, _], start: Int, right: Int, go_on: Bool) raises:
         """After `try_out`: of these tokens only the first `right` were right. `go_on`: more will be read after them."""
-        var again = self.past.take_back(right)
+        var again = self.past.vram.take_back(right)
         if not go_on:
             return
         var at = 0
@@ -138,13 +123,7 @@ struct Engine(Movable):
 
     def draft_cost(self) -> Float64:
         """How many single tokens could be read in the time that `try_out` takes, with what `take_back` does then."""
-        return 2.0 if self.past.layers.fixed else 1.5
-
-    # Many
-
-    def forget(mut self) raises:
-        """Begins anew, as if nothing had been read."""
-        self.past.forget()
+        return 2.0 if self.past.vram.layers.fixed else 1.5
 
     def warm_up(mut self) raises:
         """Reads something of every size once: the largest first, so that MAX has its room before it records a single token."""
@@ -153,7 +132,4 @@ struct Engine(Movable):
         self.step(Span(nothing)[:1], 0)
         if self.drafts:
             self.step(Span(nothing)[:TRIED], 0)
-        self.forget()
-
-    def counters(self) raises -> Counters:
-        return self.experts.counters()
+        self.past.forget()

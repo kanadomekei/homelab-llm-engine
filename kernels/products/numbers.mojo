@@ -3,12 +3,13 @@
 from std.math import exp, round
 from std.memory import bitcast
 
-# An expert multiplies its two halves after one of these.
-comptime SILU = 0
-comptime GELU = 1  # the tanh form
-comptime CLAMPED = 2  # gpt-oss: a sharper silu, both halves held within 7, and 1 added to the second
+comptime ACTIVATIONS = "silu, gelu, clamped, situ"
+"""What an expert's first half goes through before it multiplies the second, by the names that models/families/ uses.
 
-comptime SITU = 3  # Inkling: both halves held within a size by tanh, 4 and 25, and the first times its sigmoid
+- `silu`, and `gelu` in the tanh form.
+- `clamped`: gpt-oss' sharper silu, both halves held within 7, and 1 added to the second.
+- `situ`: Inkling's. Both halves are held within a size by tanh, 4 and 25, and the first is multiplied by its sigmoid.
+"""
 
 
 @always_inline
@@ -18,13 +19,14 @@ def _held(x: SIMD[DType.float32, 8], most: Float32) -> SIMD[DType.float32, 8]:
 
 
 @always_inline
-def _swiglu[ACT: Int](x: SIMD[DType.float32, 8], up: SIMD[DType.float32, 8]) -> SIMD[DType.float32, 8]:
-    comptime if ACT == CLAMPED:
+def _swiglu[ACT: StaticString](x: SIMD[DType.float32, 8], up: SIMD[DType.float32, 8]) -> SIMD[DType.float32, 8]:
+    comptime assert ACT == "silu" or ACT == "gelu" or ACT == "clamped" or ACT == "situ", "there is no such activation"
+    comptime if ACT == "clamped":
         var a = min(x, 7)
         return a / (1 + exp(-1.702 * a)) * (min(max(up, -7), 7) + 1)
-    comptime if ACT == SITU:
+    comptime if ACT == "situ":
         return _held(x, 4) / (1 + exp(-x)) * _held(up, 25)
-    comptime if ACT == GELU:  # tanh(a) = 1 - 2 / (exp(2a) + 1)
+    comptime if ACT == "gelu":  # tanh(a) = 1 - 2 / (exp(2a) + 1)
         return x * (1 - 1 / (exp(1.5957691216057308 * (x + 0.044715 * x * x * x)) + 1)) * up
     return x / (1 + exp(-x)) * up
 

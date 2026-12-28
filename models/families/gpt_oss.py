@@ -6,15 +6,16 @@ published, the other large matrices in 8 bits.
 
 import numpy as np
 from max import functional as F
-from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
 from models.gguf.weights import Weights
-from models.parts.definition import Definition, Sizes, Stack
-from models.parts.layers import BF, CLAMPED, F32, attend, rope_frequencies, turn
-from models.parts.memories import ALL, WINDOW, Memory
-from models.parts.modules import CachedExperts, Linear8, norm
+from models.graph.definition import Definition
+from models.graph.memories import ALL, WINDOW, Memory
+from models.graph.modules import CachedExperts, Linear, norm
+from models.graph.operations import BF, F32, attend, rope_frequencies, turn
+from models.graph.sizes import Sizes
+from models.graph.whole import Stack
 
 # A layer's small weights: our name -> the file's
 SMALL = {
@@ -58,18 +59,6 @@ class Config(Sizes):
         self.freq, self.stretch = yarn_frequencies(m, self.head_dim[0])
 
 
-# What our parts do between their matrices
-
-
-@F.functional
-def attention(
-    qkv: TensorValue, bias: TensorValue, sinks: TensorValue, kv: BufferValue, start: TensorValue, l, c
-):
-    window = c.window if c.near[l] else 0
-    q = turn(qkv, kv, start, c.heads, c.freq, window, c.stretch, bias=bias)
-    return ops.reshape(attend(q, kv, start, window, sinks=sinks), [qkv.shape[0], c.heads * c.head_dim[l]])
-
-
 # The parts
 
 
@@ -79,15 +68,17 @@ class Attention(Module):
     def __init__(self, l, c):
         super().__init__()
         self.l, self.c = l, c
+        self.window = c.window if c.near[l] else 0
         q, kv = c.heads * c.head_dim[l], c.kv_heads[l] * c.head_dim[l]
-        self.qkv = Linear8(q + 2 * kv, c.dim, BF)
+        self.qkv = Linear(q + 2 * kv, c.dim, BF)
         self.bias = Tensor.zeros([q + 2 * kv], dtype=F32)
         self.sinks = Tensor.zeros([c.heads], dtype=F32)
-        self.out = Linear8(c.dim, q, F32, bias=True)
+        self.out = Linear(c.dim, q, F32, bias=True)
 
     def forward(self, x, conversation):
-        kv, start = conversation.layers[self.l], conversation.start
-        return self.out(attention(self.qkv(x), self.bias, self.sinks, kv, start, self.l, self.c))
+        c, kv, start = self.c, conversation.layers[self.l], conversation.start
+        q = turn(self.qkv(x), kv, start, c.heads, c.freq, self.window, c.stretch, bias=self.bias)
+        return self.out(attend(q, kv, start, self.window, sinks=self.sinks))
 
 
 class Router(Module):
@@ -109,7 +100,7 @@ class Layer(Module):
         super().__init__()
         self.attention_norm, self.experts_norm = norm(c), norm(c)
         self.attention = Attention(l, c)
-        self.experts = CachedExperts(Router(c), l, c, CLAMPED)
+        self.experts = CachedExperts(Router(c), l, c, "clamped")
 
     def forward(self, x, conversation):
         x = x + self.attention(self.attention_norm(x), conversation)

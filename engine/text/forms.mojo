@@ -9,7 +9,7 @@ from std.collections import Dict
 from base.json import *
 from text.grammar import ALL, ANY, Grammar, NAMED, ONE
 from text.picking import Picker, likeliest
-from text.pieces import ARGUMENTS
+from text.pieces import Says
 from text.readers import AnswerReader
 from text.schema import Schema
 from text.tokenizer import Tokenizer
@@ -146,7 +146,7 @@ struct Form(Movable):
             return reader.close  # it has lost its way in there
         if self.called or not reader.answering():
             if not self.called and not self.begun and not reader.has_called():  # no end without an answer
-                var after_call = reader.kind == ARGUMENTS or not reader.family.headers
+                var after_call = reader.kind == Says.ARGUMENTS or not reader.family.headers
                 for end in tok.ends:
                     if not after_call or end in tok.answer_ends:
                         logits[end] = Float32.min

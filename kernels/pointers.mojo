@@ -1,6 +1,6 @@
 """Pointer and workspace helpers for launching Mojo GPU kernels."""
 
-from extensibility import TileTensorable
+from extensibility import Tensor, TileTensorable
 from extensibility.workspace import Workspace, workspace_to_tile_tensor
 
 
@@ -11,14 +11,22 @@ def align_256(n: Int) -> Int:
 
 
 @always_inline
-def mut_ptr[T: DType](t: Some[TileTensorable]) -> MutPointer[Scalar[T], MutUntrackedOrigin]:
-    """Returns an untracked mutable pointer to a tile-tensorable op argument."""
+def size[i: Int](t: Some[Tensor]) -> Int:
+    """How long the i-th dimension of an operation's input or output is."""
+    return Int(t.shape()[i].value())
+
+
+@always_inline
+def mut_ptr[T: DType](t: Some[Tensor]) -> MutPointer[Scalar[T], MutUntrackedOrigin]:
+    """Where an operation's output, or an input that it changes, lies."""
+    comptime assert conforms_to(type_of(t), TileTensorable)
     return t.to_tile_tensor[T]().unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutUntrackedOrigin]()
 
 
 @always_inline
-def imm_ptr[T: DType](t: Some[TileTensorable]) -> ImmPointer[Scalar[T], ImmUntrackedOrigin]:
-    """Returns an untracked immutable pointer to a tile-tensorable op argument."""
+def imm_ptr[T: DType](t: Some[Tensor]) -> ImmPointer[Scalar[T], ImmUntrackedOrigin]:
+    """Where an operation's input lies."""
+    comptime assert conforms_to(type_of(t), TileTensorable)
     return t.to_tile_tensor[T]().unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
 
 

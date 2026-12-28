@@ -8,8 +8,9 @@ from max.nn import Module
 from models.families import qwen
 from models.families.qwen import Experts, LinearAttention, add_attention, add_common, add_linear
 from models.gguf.weights import Weights
-from models.parts.definition import Definition, Stack
-from models.parts.modules import Attention, norm
+from models.graph.definition import Definition
+from models.graph.modules import Attention, norm
+from models.graph.whole import Stack
 
 
 class Config(qwen.Config):

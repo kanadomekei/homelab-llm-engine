@@ -50,7 +50,6 @@ from text.tokenizer import Tokenizer
 comptime CAN_READ = 1  # POLLIN
 comptime QUIET = 60.0  # seconds without a question, after which conversations are saved
 comptime SELDOM = 300.0  # and between two such times: a long one has hundreds of MB
-comptime KINDS = ["thinking", "answer", "call", "arguments"]  # of pieces, by their numbers
 
 
 struct Pipe(Movable):
@@ -201,14 +200,14 @@ struct Service(Movable):
         def send(pieces: List[Piece]) {imm}:
             var out = String()
             for p in pieces:
-                out += message(job.number, materialize[KINDS]()[p.kind], Value.of(p.text))
+                out += message(job.number, String(p.kind), Value.of(p.text))
             if out:
                 self.pipe.send(out)
 
         while not a.finished and not self.enough and not self.left and not self.pipe.over:
             send(a.next(e, tok))
             if len(a.written) == 1:
-                before = e.counters()
+                before = e.experts.counters()
             self.look(tok, 0)
         if a.stuck:  # only this question's fault: the engine goes on with the others
             print("a question failed:", a.stuck, flush=True)
@@ -218,7 +217,7 @@ struct Service(Movable):
         var each = a.token_ms()
         if not self.left:
             send(a.rest(tok))
-            var after = e.counters()
+            var after = e.experts.counters()
             var used = Counters(after.needed - before.needed, after.copied - before.copied)
             self.pipe.send(job.number, "end", ending(a.complete, a.tokens(), a.reading.reused, len(a.written), read, each, used))
         var new = a.tokens() - a.reading.reused
@@ -268,6 +267,6 @@ def serve(mut e: Engine, tok: Tokenizer) raises:
             # a new engine is better than one that may stay broken. The CLI starts it
             print("the engine ends, as a question failed:", problem, flush=True)
             s.pipe.fail(job.number, 500, "the engine failed; its output says why")
-            e.past.leave()  # unknown what is in VRAM; the conversations in RAM are whole
+            e.past.vram.leave()  # unknown what is in VRAM; the conversations in RAM are whole
             return
         s.now = ""
