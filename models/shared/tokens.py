@@ -42,6 +42,8 @@ class Gemma:
 class InBytes:
     """Tokens are written in letters that stand for bytes."""
 
+    WHOLES = False  # a word that is a token becomes this token, even if joining its parts does not lead to it
+
     # the letters that stand for the bytes 0 to 255: themselves if they can be seen, else the next free one from 256 on
     SEEN = [*range(33, 127), *range(161, 173), *range(174, 256)]
     BYTES = {chr(b): b for b in SEEN} | {
@@ -85,11 +87,21 @@ class Lfm(InBytes):
         return {}
 
 
+class Inkling(InBytes):
+    style = "inkling"
+    END_MARKS = ()
+    WHOLES = True
+
+    def settings(self, effort):
+        return {"reasoning_effort": effort} if effort else {}
+
+
 FAMILIES = {
     ("gpt2", "gpt-4o"): GptOss,
     ("gpt2", "qwen35"): Qwen,
     ("gpt2", "qwen4"): Qwen4,
     ("gpt2", "lfm2"): Lfm,
+    ("gpt2", "inkling2"): Inkling,
     ("gemma4", None): Gemma,
 }
 
@@ -174,6 +186,23 @@ def composing():
     return {"parts": parts, "wholes": whole, "classes": classes}
 
 
+def unreachable(words, marks, merges):
+    """The words that do not come out when their letters are joined in the order that the model has learned."""
+    ranks = {}
+    for i, merge in enumerate(merges):
+        ranks.setdefault(tuple(merge.split(" ", 1)), i)
+    out = []
+    for i, word in enumerate(words):
+        parts = [] if i in marks else list(word)
+        while len(parts) > 1:
+            rank, at = min((ranks.get(pair, len(ranks)), k) for k, pair in enumerate(zip(parts, parts[1:])))
+            if rank == len(ranks):
+                out.append(i)
+                break
+            parts[at : at + 2] = [parts[at] + parts[at + 1]]
+    return out
+
+
 # All of it
 
 
@@ -194,6 +223,8 @@ def save_tokens(meta, pieces):
         letters = {b: letter for letter, b in kind.BYTES.items()}
         pieces.add("bytes", u32([numbers[letters[b]] for b in range(256)]))
         pieces.add("letters", u32([]))
+        if kind.WHOLES:
+            pieces.add("whole_words", u32(unreachable(words, special, meta["tokenizer.ggml.merges"])))
         pieces.add("kinds", u32(kinds_of_letters()))
     else:
         pieces.add("bytes", u32([numbers[f"<0x{b:02X}>"] for b in range(256)]))

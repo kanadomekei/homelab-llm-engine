@@ -23,7 +23,7 @@ def _pieces_bytes[HEAD: Int](q: Some[Tensor], kv: Some[Tensor]) -> Int:
 
 
 def _attend[
-    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool = False
+    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool = False, AWAY: Int = 0
 ](
     y: Some[Output & Tensor],
     q: Some[Input & Tensor],
@@ -35,6 +35,9 @@ def _attend[
     seen: ImmPointer[UInt16, ImmUntrackedOrigin],
     words: Int,
     ctx: DeviceContext,
+    asks: Optional[ImmPointer[Float32, ImmUntrackedOrigin]] = None,
+    table: Optional[ImmPointer[Float32, ImmUntrackedOrigin]] = None,
+    extent: Int = 0,
 ) raises:
     comptime assert conforms_to(type_of(y), TileTensorable)
     comptime assert conforms_to(type_of(q), TileTensorable)
@@ -58,12 +61,13 @@ def _attend[
     var at = imm_ptr[.int64](start)
 
     def send[MANY: Bool]() raises {imm}:
-        ctx.enqueue_function[_kernel[HEAD, SHARE, SCALED, SINKS, CHOSEN, MANY, KV]](
+        ctx.enqueue_function[_kernel[HEAD, SHARE, SCALED, SINKS, CHOSEN, MANY, KV, AWAY]](
             y_t, pieces_p,
             as_imm(q_t.unsafe_ptr()),
             as_imm(kv_t.unsafe_ptr()),
             Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), sinks, seen, Int32(words),
-            grid_dim=(tokens * SHARE + MANY_ROWS - 1) // MANY_ROWS * kv_heads if MANY else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(MANY))
+            asks.or_else(sinks), table.or_else(sinks), Int32(extent),
+            grid_dim=(tokens + MANY_ROWS // SHARE - 1) // (MANY_ROWS // SHARE) * kv_heads if MANY else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(MANY))
 
     if tokens > 1:
         send[True]()
@@ -171,3 +175,51 @@ struct AttentionStepOverChosen:
             raise Error("attention: `seen` must have a row for each token")
         _attend[HEAD, SHARE, SCALED, False, True](
             y, q, kv, start, ws, 0, unused, as_imm(s.unsafe_ptr()), Int(s.dim[1]()), ctx)
+
+
+@extensibility.register("attention.step_by_distance")
+struct AttentionStepByDistance:
+    """`attention.step` where a score also depends on how far away a position is, and how much on what the token asks.
+
+    `asks` [tokens, heads, AWAY] times `table` [distances, AWAY] is added to the scores; nothing is where the table ends.
+    `sinks` [tokens, heads] are scores for looking at nothing.
+    """
+
+    @staticmethod
+    def workspace_size[HEAD: Int, SHARE: Int, SCALED: Bool, AWAY: Int](
+        q: Some[Tensor],
+        kv: Some[Tensor],
+        start: Some[Tensor],
+        sinks: Some[Tensor],
+        asks: Some[Tensor],
+        table: Some[Tensor],
+    ) -> Int:
+        return _pieces_bytes[HEAD](q, kv)
+
+    @staticmethod
+    def execute[HEAD: Int, SHARE: Int, SCALED: Bool, AWAY: Int](
+        y: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        kv: Some[MutableInput & Tensor],
+        start: Some[Input & Tensor],
+        sinks: Some[Input & Tensor],
+        asks: Some[Input & Tensor],
+        table: Some[Input & Tensor],
+        window: UInt32,
+        ws: Some[Workspace],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        comptime assert conforms_to(type_of(sinks), TileTensorable)
+        comptime assert conforms_to(type_of(asks), TileTensorable)
+        comptime assert conforms_to(type_of(table), TileTensorable)
+        comptime assert AWAY > 0 and AWAY % 4 == 0, "the numbers of a distance are read four at a time"
+        var q_t = q.to_tile_tensor[.bfloat16]()
+        var s = sinks.to_tile_tensor[.float32]()
+        var a = asks.to_tile_tensor[.float32]()
+        var t = table.to_tile_tensor[.float32]()
+        var tokens = Int(q_t.dim[0]())
+        var heads = Int(q_t.dim[1]())
+        if Int(s.dim[0]()) != tokens or Int(s.dim[1]()) != heads or Int(a.dim[0]()) != tokens or Int(a.dim[1]()) != heads or Int(a.dim[2]()) != AWAY or Int(t.dim[1]()) != AWAY:
+            raise Error("attention: each head of each token needs a sink and what it asks of distances")
+        _attend[HEAD, SHARE, SCALED, True, AWAY=AWAY](y, q, kv, start, ws, window, as_imm(s.unsafe_ptr()), imm_ptr[.bfloat16](q).unsafe_bitcast[UInt16](), 0, ctx, as_imm(a.unsafe_ptr()), as_imm(t.unsafe_ptr()), Int(t.dim[0]()))

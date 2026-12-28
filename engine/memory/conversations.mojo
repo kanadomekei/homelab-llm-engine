@@ -30,7 +30,7 @@ struct Conversations(Movable):
     def __init__(out self, var layers: Layers, limit: Int, var disk: Disk):
         self.limit = limit
         self.tail = TAIL if layers.fixed and limit else 0
-        var one_point = layers.bytes(layers.near, 0, layers.window)
+        var one_point = layers.one_point()
         self.sparse = 1 + 32 * one_point // max(limit, 1)
         self.now = Now(partly=len(layers.near) > 0, fixed=layers.fixed, window=layers.window, circle=layers.circle)
         self.marked = 0

@@ -16,8 +16,7 @@ comptime SLOTS = 4
 def main() raises:
     var about = Model(String(argv()[1]), String(argv()[2]))
     var chunk = about.chunk
-    var layers = len(about.expert_files)
-    var experts = SLOTS * layers * (about.expert_bytes(0) + about.expert_bytes(1))
+    var experts = SLOTS * about.slot_bytes()
     var length = 4096
     about.set_length(length)
     var known = about.memory_bytes() + about.weight_bytes + experts

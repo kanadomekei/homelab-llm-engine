@@ -22,6 +22,7 @@ struct AnswerReader(Movable):
     var close: Int  # a thought or a header ends
     var call: Int  # a call begins
     var called: Int  # and ends
+    var between: Bool  # two messages, or in the name that stands before the mark of what a message is: nothing of it is shown
     var stops: List[Int]  # a message with a header ends
     var can_call: Bool  # whether there are tools
     var object: Object  # the arguments that are being written
@@ -38,6 +39,7 @@ struct AnswerReader(Movable):
         self.lines = ""
         self.call = -1
         self.called = -1
+        self.between = False
         self.stops = List[Int]()
         self.can_call = True
         self.object = Object()
@@ -59,10 +61,16 @@ struct AnswerReader(Movable):
                 for k in range(i, len(prompt)):
                     _ = self.add(tok, prompt[k])
                 break
+        if self.family.message and len(prompt):
+            self.between = prompt[len(prompt) - 1] == self.close
+
+    def has_called(self) -> Bool:
+        """Whether a message that was a call is over, and no other has begun: the answer may end here."""
+        return self.between and self.kind == CALL
 
     def answering(self) -> Bool:
         """Whether the next token belongs to the answer's text."""
-        return not self.inside and self.kind == ANSWER
+        return not self.inside and not self.between and self.kind == ANSWER
 
     def thinking(self) -> Bool:
         """Whether the next token belongs to a thought, if it does not end it."""
@@ -75,7 +83,15 @@ struct AnswerReader(Movable):
             if token != self.called:
                 self.inside.value().append(token)
                 return []
+            self.between = Bool(self.family.message)
             return self.made(tok)
+        if self.family.message and tok.is_mark(token):
+            var text_begins = self.between
+            self.between = token == self.close or tok.decode_all([token]) == self.family.message
+            if text_begins and not self.between:
+                self.kind = ANSWER
+        elif self.between:
+            return []
         if token == self.open or token == self.close or token == self.call:
             var left = self.end(tok)
             self.kind = THINKING if token == self.open else ANSWER
@@ -163,4 +179,6 @@ struct AnswerReader(Movable):
         """A call, now that it is complete."""
         var text = tok.decode_all(self.inside.value())
         self.inside = None
+        if self.family.message:
+            self.kind = CALL
         return self.family.calls(text, self.types)

@@ -103,7 +103,7 @@ def different_experts(e: Engine) raises -> Tuple[Int, Int]:
     var row = (e.about.layers - with_experts) * STATE_WIDTH  # the first layers may have none
     for l in range(with_experts):
         for part in range(2):
-            var n = e.about.expert_bytes(part)
+            var n = e.about.expert_bytes(l, part)
             var pool = e.runner.gpu.enqueue_create_host_buffer[DType.uint8](e.experts.slots * n)
             pool.enqueue_copy_from(e.experts.here[2 * l + part])
             e.runner.gpu.synchronize()

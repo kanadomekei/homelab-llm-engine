@@ -53,8 +53,7 @@ struct Engine(Movable):
                 fixed += m.size()
         var slots = how.slots
         if not slots:
-            var each = len(about.expert_files) * (about.expert_bytes(0) + about.expert_bytes(1))
-            slots = fit(fixed, each, about.experts, how.vram)
+            slots = fit(fixed, about.slot_bytes(), about.experts, how.vram)
         var runner = Runner(about)
         var gpu = runner.gpu
 

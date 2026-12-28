@@ -12,10 +12,12 @@ TYPES = {
     2: ("q4_0", 32, 18),
     8: ("q8_0", 32, 34),
     12: ("q4_k", 256, 144),
+    13: ("q5_k", 256, 176),
     14: ("q6_k", 256, 210),
     20: ("iq4_nl", 32, 18),
     30: ("bf16", 1, 2),
     39: ("mxfp4", 32, 17),
+    40: ("nvfp4", 64, 36),
 }  # name, values and bytes per block
 
 
@@ -148,13 +150,64 @@ def pack_mx(raw, into=None):
     return into
 
 
-def unpack_k(raw):
-    """Q4_K blocks of 256 weights: two float16 units, eight 6-bit scales and eight 6-bit numbers to take away, then the weights from 0 to 15."""
-    b = raw.reshape(*raw.shape[:-1], -1, 144)
+def small_scales(b):
+    """What the scale bytes of NVFP4 stand for: 4 bits of exponent, 3 of fraction. Halved, as the codes' values are twice as large."""
+    power, part = (b >> 3).astype(np.int32), (b & 7).astype(np.float32)
+    return np.where(power > 0, np.ldexp(1 + part / 8, power - 8), np.ldexp(part, -10)).astype(np.float32)
+
+
+def unpack_nv(raw):
+    """NVFP4 blocks of 64 weights: a scale byte for every 16, then for each 16 their codes, the first 8 in the low halves."""
+    b = raw.reshape(*raw.shape[:-1], -1, 36)
+    codes = b[..., 4:].reshape(*b.shape[:-1], 4, 8)
+    w = MXFP4[np.concatenate([codes & 15, codes >> 4], -1)] * small_scales(b[..., :4])[..., None]
+    return w.reshape(*raw.shape[:-1], -1)
+
+
+def unpack_q5(raw):
+    """Q5_K: Q4_K's blocks, with the weights' fifth bits in 32 bytes before the others."""
+    b = raw.reshape(*raw.shape[:-1], -1, 176)
+    four = np.concatenate([b[..., :16], b[..., 48:]], -1)
+    scale, less = k_scales(four)
+    q = b[..., 48:].reshape(*b.shape[:-1], 4, 1, 32)
+    fifth = (
+        b[..., 16:48].reshape(*b.shape[:-1], 1, 1, 32) >> np.arange(8, dtype=np.uint8).reshape(4, 2, 1) & 1
+    )
+    q = np.concatenate([q & 15, q >> 4], -2) | fifth << 4
+    q = q.reshape(*scale.shape, 32)
+    return (q * scale[..., None] - less[..., None]).reshape(*raw.shape[:-1], -1)
+
+
+def k_scales(b):
+    """The eight scales of every Q4_K block, and the eight numbers to take away."""
     units = np.ascontiguousarray(b[..., :4]).view(np.float16).astype(np.float32)
     first, both = b[..., 4:12].reshape(*b.shape[:-1], 2, 4), b[..., 12:16]
     rest = (first >> 2 & 48) | np.stack([both & 15, both >> 4], -2)
-    scale, less = np.moveaxis(np.concatenate([first & 63, rest], -1) * units[..., None], -2, 0)
+    return np.moveaxis(np.concatenate([first & 63, rest], -1) * units[..., None], -2, 0)
+
+
+def pack_nv(raw, into=None):
+    """`pack` for one NVFP4 matrix: all codes in order with two in each byte, as `pack_mx`, then the scale bytes, one for every 16."""
+    into = np.empty_like(raw) if into is None else into
+    b, flat = raw.reshape(-1, 36), into.reshape(-1)
+    codes = b[:, 4:].reshape(-1, 8)  # those of 16 weights: the first 8 in the low halves
+    out = flat[: 32 * len(b)].reshape(-1, 8)
+    for half, c in (out[:, :4], codes & 15), (out[:, 4:], codes >> 4):
+        half[:] = c[:, ::2] | c[:, 1::2] << 4
+    flat[32 * len(b) :] = b[:, :4].reshape(-1)
+    return into
+
+
+def pack_8(raw, kind):
+    """`pack` for one matrix in 8 bits, or in another form that is brought to 8 bits: all weights, then all scales."""
+    parts = split_8(raw) if kind == "q8_0" else rounded_8(UNPACK[kind](raw))
+    return np.concatenate([np.ascontiguousarray(p).reshape(-1).view(np.uint8) for p in parts])
+
+
+def unpack_k(raw):
+    """Q4_K blocks of 256 weights: two float16 units, eight 6-bit scales and eight 6-bit numbers to take away, then the weights from 0 to 15."""
+    b = raw.reshape(*raw.shape[:-1], -1, 144)
+    scale, less = k_scales(b)
     q = b[..., 16:].reshape(*b.shape[:-1], 4, 1, 32)
     q = np.concatenate([q & 15, q >> 4], -2).reshape(*scale.shape, 32)
     return (q * scale[..., None] - less[..., None]).reshape(*raw.shape[:-1], -1)
@@ -209,7 +262,9 @@ UNPACK = {
     "q4_0": lambda raw: unpack(*split(raw)),
     "q8_0": unpack_8,
     "q4_k": unpack_k,
+    "q5_k": unpack_q5,
     "q6_k": unpack_q6,
+    "nvfp4": unpack_nv,
 }  # to float32
 
 
@@ -222,6 +277,14 @@ def stacked(f, *names):
     return {"weight": weight, "scale": scale}
 
 
+def rounded_8(x):
+    """Numbers as 8-bit weights, and a scale for every 32."""
+    x = x.reshape(len(x), -1, 32)
+    scale = (np.abs(x).max(-1, keepdims=True) / 127).astype(np.float16)
+    whole = np.divide(x, scale, out=np.zeros_like(x), where=scale > 0)
+    return np.clip(np.rint(whole), -127, 127).astype(np.int8).reshape(len(x), -1), scale[..., 0]
+
+
 def to_8(f, name, rows=8192):
     """A matrix in any form as what a Linear8 needs. From fewer bits, rounding again changes next to nothing."""
     raw, kind = f.raw(name)
@@ -229,12 +292,9 @@ def to_8(f, name, rows=8192):
         return stacked(f, name)
     weights, scales = [], []
     for i in range(0, len(raw), rows):
-        x = UNPACK[kind](np.array(raw[i : i + rows]))
-        x = x.reshape(len(x), -1, 32)
-        scale = (np.abs(x).max(-1, keepdims=True) / 127).astype(np.float16)
-        whole = np.divide(x, scale, out=np.zeros_like(x), where=scale > 0)
-        weights.append(np.clip(np.rint(whole), -127, 127).astype(np.int8).reshape(len(x), -1))
-        scales.append(scale[..., 0])
+        w, s = rounded_8(UNPACK[kind](np.array(raw[i : i + rows])))
+        weights.append(w)
+        scales.append(s)
     return {"weight": np.concatenate(weights), "scale": np.concatenate(scales)}
 
 
@@ -249,11 +309,16 @@ class Weights(dict):
         """The small ones of a layer: {what follows on `name`: what follows on `blk` in the file}."""
         self.update({name + ours: self.file.floats(blk + theirs) for ours, theirs in files.items()})
 
-    def matrix(self, name, *files, order=None):
-        """8-bit matrices, one above the other. `order`: of the rows."""
+    def matrix(self, name, *files, order=None, fill=1, times=None):
+        """8-bit matrices, one above the other. `order`: of the rows. `fill`: their number becomes a multiple of it, with rows of zeros.
+        `times`: what each of the matrices is multiplied by.
+        """
         parts = [to_8(self.file, n) for n in files]
+        for part, by in zip(parts, times or ()):
+            part["scale"] = (part["scale"] * by).astype(np.float16)
         for k in "weight", "scale":
             a = np.concatenate([p[k] for p in parts])
+            a = np.pad(a, ((0, -len(a) % fill), (0, 0)))
             self[f"{name}.{k}"] = a if order is None else a[order]
 
     def as_it_is(self, name, *files):

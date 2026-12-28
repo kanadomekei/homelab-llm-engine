@@ -42,6 +42,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [inkling.md](inkling.md) | 6つ目のモデル Inkling 2 Mini（2026-12-28） |
 | [max-next.md](max-next.md) | MAXの次の版（27.1の開発版）で試し、壊れた内部用の関数2つを置き換えた（2026-12-27） |
 | [review.md](review.md) | コード全体を見直し、不具合4件を直し、置き場所と約束を整理した（2026-12-27） |
 | [tools.md](tools.md) | 外の部品と道具を5つ試し、会話の組み立てをminijinjaに替え、点数を付ける道具（lm-eval）を入れた（2026-12-27） |

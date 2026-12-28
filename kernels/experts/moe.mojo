@@ -1,7 +1,7 @@
 """`expert_cache.moe`: one layer's experts, computed while the missing ones are copied into VRAM. What the engine uses.
 
 All expert weights live in pinned host memory. The GPU holds a pool with fewer slots per layer.
-One layer's experts are two matrices, each with its own pool. Their weights have 4 bits, in one of the forms of
+One layer's experts are two matrices, each with its own pool. Their weights are in one of the forms of
 products/weights.mojo. Weights and scales are copied together.
 
 The CPU never waits for the GPU. If a call needs more distinct experts than there are slots, it works in passes: first the
@@ -21,7 +21,7 @@ from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, side_by_side, ws_mut
 from ..products.many_tokens import TILE, _product_tile
 from ..products.numbers import SILU, _rounded
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
-from ..products.weights import FormOf, Weights, _packed
+from ..products.weights import FormOf, Weights, _packed, _unpacked
 from .lookup import COPY_BLOCK, COPY_GRID, _resolve
 from .state import *
 
@@ -61,7 +61,7 @@ def _moe_kernel[
     comptime if STAGE < 2:
         if block < MOE_COPY_BLOCKS:
             var pool = pool_a if STAGE == 0 else pool_b
-            var pieces = _packed((2 if STAGE == 0 else 1) * ffn * dim) // 16
+            var pieces = _packed((2 if STAGE == 0 else 1) * ffn * dim, Form.BITS) // 16
             var total = misses * pieces
             var piece = block * MOE_THREADS + Int(thread_idx.x)
             while piece < total:
@@ -102,9 +102,9 @@ def _moe_kernel[
     var ready = unsafe_stack_allocation[MOE_MAX_FFN if FLOATS else 1, Float32, address_space=.shared]().unsafe_origin_cast[MutUntrackedOrigin]()
     if up:
         comptime if STAGE < 2:
-            var matrix = pool_a.as_imm().unsafe_offset(slot * _packed(2 * ffn * dim))
-            var scales = matrix.unsafe_offset(ffn * dim).unsafe_bitcast[Float16]()
-            var bias = bias_a.unsafe_offset(expert * 2 * ffn if Form.BIASED else 0)
+            var matrix = pool_a.as_imm().unsafe_offset(slot * _packed(2 * ffn * dim, Form.BITS))
+            var scales = matrix.unsafe_offset(2 * ffn * dim * Form.BITS // 8).unsafe_bitcast[Float16]()
+            var bias = bias_a.unsafe_offset(expert * 2 * ffn if Form.BIASED else expert if Form.TIMES else 0)
             comptime if MANY:
                 _product_tile[Form, K, True, ACT](whole_h, whole_x, _rounded(dim), matrix, scales, start, rows, tile, 2 * ffn, dim, bias, order)
             elif FLOATS:
@@ -113,9 +113,9 @@ def _moe_kernel[
                 _gemv_whole[Form, K](h, whole_x, _rounded(dim), matrix, start, rows, tile, 2 * ffn, dim, bias, order)
     else:
         comptime if STAGE > 0:
-            var matrix = pool_b.as_imm().unsafe_offset(slot * _packed(dim * ffn))
-            var scales = matrix.unsafe_offset(dim * ffn // 2).unsafe_bitcast[Float16]()
-            var bias = bias_b.unsafe_offset(expert * dim if Form.BIASED else 0)
+            var matrix = pool_b.as_imm().unsafe_offset(slot * _packed(dim * ffn, Form.BITS))
+            var scales = matrix.unsafe_offset(dim * ffn * Form.BITS // 8).unsafe_bitcast[Float16]()
+            var bias = bias_b.unsafe_offset(expert * dim if Form.BIASED else expert if Form.TIMES else 0)
             comptime if MANY:
                 _product_tile[Form](y, whole_h.as_imm(), _rounded(ffn), matrix, scales, start, rows, tile, dim, ffn, bias, order)
             elif FLOATS:
@@ -129,7 +129,7 @@ def _check_pool(pool: Some[Tensor], host: Some[Tensor], num_slots: Int, num_expe
     comptime assert conforms_to(type_of(pool), TileTensorable)
     comptime assert conforms_to(type_of(host), TileTensorable)
     comptime assert type_of(pool).rank == 3 and type_of(host).rank == 3, "pool and host must be [slots or experts, out, bytes]"
-    comptime assert type_of(pool).dtype == .uint8 and type_of(host).dtype == .uint8, "the experts must be packed 4-bit weights"
+    comptime assert type_of(pool).dtype == .uint8 and type_of(host).dtype == .uint8, "the experts must be packed weights"
     var p = pool.to_tile_tensor[.uint8]()
     var h = host.to_tile_tensor[.uint8]()
     if Int(p.dim[0]()) != num_slots or Int(h.dim[0]()) != num_experts or Int(h.dim[1]()) != Int(p.dim[1]()) or Int(h.dim[2]()) != Int(p.dim[2]()):
@@ -150,9 +150,10 @@ struct ExpertCacheMoe:
     Takes as many passes as it needs when the experts do not all fit.
     `h`, `whole_x` and `whole_h` are working space: the first matrix's output, and both matrices' inputs in 8 bits, 5 / 4 bytes a number.
     `h` has FEW rows and is not used for more. The new experts' weights arrive in `pool_a` and `pool_b`.
-    `bias_a` and `bias_b` are [experts, output rows], for the forms that have biases. They are not read otherwise.
+    `bias_a` and `bias_b` are [experts, output rows], for the forms that have biases, or [experts, 1], for those with TIMES. They are
+    not read otherwise.
     ACT is the activation, as in products/numbers.mojo, and FORM the form of the weights, as in products/weights.mojo.
-    The last dimension of the pools and hosts is in bytes, scales included: k * 9 / 16.
+    The last dimension of the pools and hosts is in bytes, scales included: k * 9 / 16, or k * 17 / 16 with 8 bits.
     """
 
     @staticmethod
@@ -170,8 +171,9 @@ struct ExpertCacheMoe:
     ) -> Int:
         var tokens = Int(x.shape()[0].value())
         var rows = Int(order.shape()[0].value())
-        var dim = Int(pool_a.shape()[2].value()) // 9 * 16
-        var ffn = Int(pool_b.shape()[2].value()) // 9 * 16
+        comptime Form: Weights = FormOf[FORM]
+        var dim = _unpacked(Int(pool_a.shape()[2].value()), Form.BITS)
+        var ffn = _unpacked(Int(pool_b.shape()[2].value()), Form.BITS)
         return _pieces[type_of(x).dtype](tokens, rows, dim, ffn)[2]
 
     @staticmethod
@@ -207,8 +209,8 @@ struct ExpertCacheMoe:
         var pa = pool_a.to_tile_tensor[.uint8]()
         var pb = pool_b.to_tile_tensor[.uint8]()
         var num_slots = Int(pa.dim[0]())
-        var dim = Int(pa.dim[2]()) // 9 * 16
-        var ffn = Int(pb.dim[2]()) // 9 * 16
+        var dim = _unpacked(Int(pa.dim[2]()), Form.BITS)
+        var ffn = _unpacked(Int(pb.dim[2]()), Form.BITS)
         var num_experts = Int(host_a.to_tile_tensor[.uint8]().dim[0]())
         _check_pool(pool_a, host_a, num_slots, num_experts)
         _check_pool(pool_b, host_b, num_slots, num_experts)
@@ -223,6 +225,9 @@ struct ExpertCacheMoe:
         comptime if Form.BIASED:
             if Int(ba.dim[0]()) != num_experts or Int(ba.dim[1]()) != 2 * ffn or Int(bb.dim[0]()) != num_experts or Int(bb.dim[1]()) != dim:
                 raise Error("expert_cache: the biases must be [experts, 2 * ffn] and [experts, dim]")
+        comptime if Form.TIMES:
+            if Int(ba.dim[0]()) != num_experts or Int(ba.dim[1]()) != 1 or Int(bb.dim[0]()) != num_experts or Int(bb.dim[1]()) != 1:
+                raise Error("expert_cache: there must be one number for each expert")
         var state_t = state.to_tile_tensor[.int32]()
         if Int(state_t.dim[1]()) != STATE_WIDTH or Int(layer) >= Int(state_t.dim[0]()):
             raise Error("expert_cache: bad state shape or layer")

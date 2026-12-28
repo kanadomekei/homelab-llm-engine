@@ -17,6 +17,7 @@ struct Family(Copyable, Movable):
     var thought_begins: String  # words that are not part of the thought
     var may_think_first: Bool  # it can begin with a thought where the prompt has not begun one
     var empty_lines: Bool  # those around the marks are not part of a text
+    var message: String  # the mark that begins every part of an answer; what the part is, the next mark says. Or ""
     var headers: Bool  # its answers are messages with headers
     var header: def(String) thin -> Tuple[Int, String]  # what a message with this header is, and the tool it calls, or ""
 
@@ -32,6 +33,7 @@ struct Family(Copyable, Movable):
         var thought_begins: String = "",
         may_think_first: Bool = False,
         empty_lines: Bool = False,
+        var message: String = "",
         headers: Bool = False,
         header: def(String) thin -> Tuple[Int, String] = no_header,
     ):
@@ -44,6 +46,7 @@ struct Family(Copyable, Movable):
         self.thought_begins = thought_begins^
         self.may_think_first = may_think_first
         self.empty_lines = empty_lines
+        self.message = message^
         self.headers = headers
         self.header = header
 

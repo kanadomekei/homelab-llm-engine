@@ -9,10 +9,12 @@ gets: "off" is how far we are from the plain result, compared with the size of w
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")  # the plain calculations use several threads of their own
 import numpy as np
 from max import functional as F
 from max.driver import CPU, Buffer, Usage
@@ -20,7 +22,7 @@ from max.dtype import DType
 
 from models import model_class
 from models.shared.agreed import AGREED
-from models.shared.gguf import TYPES, UNPACK
+from models.shared.gguf import GGUF, TYPES, UNPACK
 from models.shared.layers import F32
 from models.shared.model import CHUNK, Whole
 from models.shared.modules import expert_shapes
@@ -29,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 STATE = AGREED["cache_state"]
-PIECES = 200, 40, 1, 1, 1  # tokens read at once
+PIECES = 200, 40, 4, 1, 1  # tokens read at once
 LIMIT = 0.05
 SLOTS = 16
 
@@ -89,13 +91,13 @@ def standing_inputs(e, length):
     out += [put(np.zeros((c.layers, STATE), np.int32)), put(np.ones((1, 1), np.float32))]
     first = Buffer(DType.uint8, [1 << 20], device=e.dev, usage=Usage.STAGING)  # keeps MAX's pinned pool small
     for l in range(c.without, c.layers):
-        out += [Buffer(DType.uint8, [e.few, *s], device=e.dev) for s in expert_shapes(c)]
-        for names, shape in zip(e.expert_files(l), expert_shapes(c)):
+        out += [Buffer(DType.uint8, [e.few, *s], device=e.dev) for s in expert_shapes(c, l)]
+        for names, shape in zip(e.expert_files(l), expert_shapes(c, l)):
             b = Buffer(DType.uint8, [c.experts, *shape], device=e.dev, usage=Usage.STAGING)
             there, raws = b.to_numpy(), [e.file.raw(n)[0] for n in names]
             for i in range(c.experts):
                 rows = np.concatenate([r.reshape(c.experts, -1, r.shape[-1])[i] for r in raws])
-                there[i] = e.pack(np.ascontiguousarray(rows)).reshape(shape)
+                there[i] = e.pack_expert(np.ascontiguousarray(rows), e.file.kind(names[0])).reshape(shape)
             out.append(b)
     return first, out
 
@@ -108,18 +110,11 @@ def plain_model(name):
     return module
 
 
-def main(name, layers=8):
-    path = subprocess.run(
-        [ROOT / "data/cargo/release/llm-cli", "model-find", name],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    path = path.stdout.strip()
+def compute(path, layers, out):
+    """Every layer's output from the GPU, in a file."""
     e = model_class(path)()
-    plain = plain_model(type(e).__module__.split(".")[-1])
-    e.open(path, int(layers))
-    p = plain.Plain(e.file, e.c)
+    e.open(path, layers)
+    p = plain_of(path, e.file, e.c)
     assert all(e.file.at[n][1] in TYPES for n in e.file.at if not n.startswith("blk."))
     e.few = min(SLOTS, e.c.experts)
     compile_watching(e)
@@ -131,10 +126,22 @@ def main(name, layers=8):
         new = [x[start : start + n], np.array([0, n], np.uint32), np.array([start], np.int64)]
         gpu_in = [Buffer.from_numpy(np.ascontiguousarray(a)).to(e.dev) for a in new]
         gpu_in.append(Buffer.from_numpy(np.array([1], np.int64)))
-        out = e.model.execute(*gpu_in, *rest)
-        parts.append([np.array(o.to(CPU()).to_numpy()) for o in out[2:]])
+        made = e.model.execute(*gpu_in, *rest)
+        parts.append([np.array(o.to(CPU()).to_numpy()) for o in made[2:]])
         start += n
-    ours = [np.concatenate(p) for p in zip(*parts)]
+    np.savez(out, x=x, ours=np.stack([np.concatenate(p) for p in zip(*parts)]))
+
+
+def plain_of(path, file, c):
+    return plain_model(model_class(path).__module__.split(".")[-1]).Plain(file, c)
+
+
+def compare(path, layers, made):
+    file = GGUF(path)
+    with np.load(made) as saved:
+        x, ours = saved["x"], saved["ours"]
+    Path(made).unlink()
+    p = plain_of(path, file, model_class(path).Config(file, layers))
     x, wrong = p.first(x) if hasattr(p, "first") else x, 0
     ends = np.cumsum(PIECES)
     print("layer   off, by tokens read at once:", *PIECES)
@@ -152,4 +159,21 @@ def main(name, layers=8):
     sys.exit(bool(wrong))
 
 
-main(*sys.argv[1:])
+def main(name, layers=8):
+    path = subprocess.run(
+        [ROOT / "data/cargo/release/llm-cli", "model-find", name],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    path, made = path.stdout.strip(), ROOT / "data/tests/layers.npz"
+    made.parent.mkdir(parents=True, exist_ok=True)
+    compute(path, int(layers), made)
+    # The experts fill most of the RAM, and MAX does not give it back. So the comparison takes this program's place.
+    os.execv(sys.executable, [sys.executable, __file__, "compare", path, str(layers), str(made)])
+
+
+if sys.argv[1:2] == ["compare"]:
+    compare(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+else:
+    main(*sys.argv[1:])

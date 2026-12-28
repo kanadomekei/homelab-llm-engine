@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use minijinja::syntax::SyntaxConfig;
-use minijinja::value::{Object, ObjectRepr, ValueKind};
+use minijinja::value::{Kwargs, Object, ObjectRepr, ValueKind};
 use minijinja::{Environment, Error, ErrorKind, Value as Item};
 use serde_json::{Map, Value, json};
 
@@ -42,7 +42,16 @@ impl Template {
         let mut environment = Environment::new();
         environment.set_syntax(SyntaxConfig::builder().trim_blocks(true).lstrip_blocks(true).build()?);
         environment.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
-        environment.add_filter("tojson", |item: Item| python_json(&item));
+        environment.add_filter("tojson", |item: Item, how: Kwargs| -> Result<String, Error> {
+            let separators: Option<Vec<String>> = how.get("separators")?;
+            let sorted: Option<bool> = how.get("sort_keys")?;
+            how.assert_all_used()?;
+            let (comma, colon) = match separators.as_deref() {
+                Some([comma, colon]) => (comma.as_str(), colon.as_str()),
+                _ => (", ", ": "),
+            };
+            Ok(json_in(&item, &Json { comma, colon, sorted: sorted.unwrap_or(false) }))
+        });
         environment.add_test("iterable", |item: Item| !item.is_none() && item.try_iter().is_ok()); // here None would be
         environment.add_function("raise_exception", |why: String| Err::<String, _>(Error::new(ErrorKind::InvalidOperation, why)));
         environment.add_function("strftime_now", |form: String| now(&form));
@@ -251,24 +260,36 @@ fn object_of(all: &Map<String, Value>) -> Item {
 
 /// As json.dumps(item, ensure_ascii=False).
 fn python_json(item: &Item) -> String {
+    json_in(item, &Json { comma: ", ", colon: ": ", sorted: false })
+}
+
+/// How json.dumps is asked to write.
+struct Json<'a> {
+    comma: &'a str,
+    colon: &'a str,
+    sorted: bool,
+}
+
+fn json_in(item: &Item, how: &Json) -> String {
     let quoted = |text: &str| Value::from(text).to_string();
     match item.kind() {
         ValueKind::None | ValueKind::Undefined => "null".into(),
         ValueKind::Bool => item.is_true().to_string(),
         ValueKind::String => quoted(item.as_str().unwrap_or("")),
-        ValueKind::Map => format!("{{{}}}", entries(item, |key, v| format!("{}: {}", quoted(&key.to_string()), python_json(v)))),
-        ValueKind::Seq | ValueKind::Iterable => format!("[{}]", all_of(item, python_json)),
+        ValueKind::Map => {
+            let mut keys: Vec<Item> = item.try_iter().into_iter().flatten().collect();
+            if how.sorted {
+                keys.sort_by_key(ToString::to_string);
+            }
+            let value = |key: &Item| json_in(&item.get_item(key).unwrap_or_default(), how);
+            let all: Vec<_> = keys.iter().map(|key| format!("{}{}{}", quoted(&key.to_string()), how.colon, value(key))).collect();
+            format!("{{{}}}", all.join(how.comma))
+        }
+        ValueKind::Seq | ValueKind::Iterable => {
+            format!("[{}]", item.try_iter().into_iter().flatten().map(|one| json_in(&one, how)).collect::<Vec<_>>().join(how.comma))
+        }
         _ => item.to_string(),
     }
-}
-
-fn all_of(item: &Item, write: impl Fn(&Item) -> String) -> String {
-    item.try_iter().into_iter().flatten().map(|one| write(&one)).collect::<Vec<_>>().join(", ")
-}
-
-fn entries(item: &Item, write: impl Fn(&Item, &Item) -> String) -> String {
-    let entry = |key: Item| write(&key, &item.get_item(&key).unwrap_or_default());
-    item.try_iter().into_iter().flatten().map(entry).collect::<Vec<_>>().join(", ")
 }
 
 /// Today, as strftime writes it.
@@ -336,6 +357,10 @@ mod tests {
         let written = |text: &str| template(text, "").text(&one, &Value::Null, "").unwrap();
         assert_eq!(written("{{ messages[0].content }}"), r#"{'z': 1.50, 'a': [None, True, "it's", 1e+3, 2.5, -7, '日\n'], '': {}}"#);
         assert_eq!(written("{{ messages[0].content | tojson }}"), r#"{"z": 1.50, "a": [null, true, "it's", 1e+3, 2.5, -7, "日\n"], "": {}}"#);
+        assert_eq!(
+            written("{{ messages[0].content | tojson(sort_keys=true, separators=(',', ':')) }}"),
+            r#"{"":{},"a":[null,true,"it's",1e+3,2.5,-7,"日\n"],"z":1.50}"#
+        );
         assert_eq!(written("{{ none }}{{ nothing }}{{ messages[0].content.a[0] is iterable }}{{ true | string }}"), "NoneFalseTrue");
         assert_eq!(written("{% if true %}\n  {{ bos_token }}\n{% endif %}\nx\n"), "  <s>\nx");
         assert_eq!(written("{{ strftime_now('%Y-%m-%d') | length }}"), "10");

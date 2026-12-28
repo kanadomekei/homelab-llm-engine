@@ -55,7 +55,8 @@ def _product_tile[
     """Computes TILE output columns of `weights` ([n, k], in the given Form) times the `rows` tokens from `start`.
 
     `src` comes from `_round_kernel` in one_token.mojo, `stride` bytes a row. `k` is a multiple of 64, with Q4_K of 256.
-    `bias` holds a number to add to each output column, if Form is BIASED. It is not read otherwise.
+    `bias` holds a number to add to each output column, if Form is BIASED, or the one that multiplies them, if it is TIMES. It is not
+    read otherwise.
     With SHUFFLED, row i of the result belongs to row `order[i] / SHUFFLED` of `src`. Otherwise `order` is not read.
     With GATED, the columns are half from the first and half from the second half of the `n`, and what is written is not the result
     but the input of the next product: ACT joins the halves (`_swiglu`), and the numbers are rounded as `_round_kernel` does.
@@ -135,7 +136,7 @@ def _product_tile[
                             w[8 * e + 4 * h + i] = b[i]
                     var two = Form.scale(scales, groups, column, g)
                     by_w[e] = two[0]
-                    comptime if LESS:
+                    comptime if LESS or Form.HALVES:
                         by_w[W_EACH + e] = two[1]
             return x, w, by_x, by_w
 
@@ -155,11 +156,16 @@ def _product_tile[
                 var codes = Group(0)
                 comptime for i in range(8):
                     codes[i] = next[1][8 * e + i]
-                var w = Form.signed(codes)
+                var w: Group
+                var by = next[3][e]
+                comptime if Form.HALVES:
+                    w, by = Form.evened(codes, SIMD[DType.float32, 2](by, next[3][W_EACH + e]))
+                else:
+                    w = Form.signed(codes)
                 comptime for h in range(2):
                     var at = ((2 * (piece % DEPTH) + h) * TILE + piece // DEPTH) * HALF_GROUP
                     ws.unsafe_offset(at).unsafe_bitcast[UInt32]().unsafe_store[width=4, alignment=16](0, SIMD[DType.uint32, 4](w[4 * h], w[4 * h + 1], w[4 * h + 2], w[4 * h + 3]))
-                w_scale[piece % DEPTH, piece // DEPTH] = next[3][e]
+                w_scale[piece % DEPTH, piece // DEPTH] = by
                 comptime if LESS:
                     w_less[piece % DEPTH, piece // DEPTH] = next[3][W_EACH + e]
             barrier()
@@ -218,6 +224,8 @@ def _product_tile[
                         comptime if Form.BIASED:
                             two[0] += bias[unsafe_offset=column_of(c)]
                             two[1] += bias[unsafe_offset=column_of(c + 1)]
+                        comptime if Form.TIMES:
+                            two *= bias[]
                         comptime if GATED:
                             xs.unsafe_bitcast[Float32]().unsafe_offset(r * TILE + c).unsafe_store[width=2, alignment=8](0, two)
                         else:

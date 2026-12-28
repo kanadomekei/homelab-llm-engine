@@ -145,7 +145,7 @@ struct Form(Movable):
         if reader.family.headers and reader.inside and len(reader.inside.value()) >= LONGEST_HEADER:
             return reader.close  # it has lost its way in there
         if self.called or not reader.answering():
-            if not self.called and not self.begun:  # no end without an answer
+            if not self.called and not self.begun and not reader.has_called():  # no end without an answer
                 var after_call = reader.kind == ARGUMENTS or not reader.family.headers
                 for end in tok.ends:
                     if not after_call or end in tok.answer_ends:

@@ -1,7 +1,7 @@
 """Attention on the GPU's matrix units (Tensor Cores).
 
 SHARE heads have the same keys and values, so a block computes them together and reads every key once for all.
-- Many new tokens: a block takes MANY_ROWS queries, that is MANY_ROWS / SHARE tokens.
+- Many new tokens: a block takes MANY_ROWS queries, that is MANY_ROWS / SHARE tokens. If that leaves a rest, some rows do nothing.
 - One new token: a block takes a part of the positions, so that all of the GPU has work. `_join_kernel` then puts the parts together.
 
 A block goes through the positions SPAN at a time: scores = queries x keys, then weights x values,
@@ -67,7 +67,7 @@ def _add_product[
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_threads(MANY))))
 @__name(t"attention_step_{HEAD}_{MANY}_{KV}")
 def _kernel[
-    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool, MANY: Bool, KV: DType = DType.bfloat16
+    HEAD: Int, SHARE: Int, SCALED: Bool, SINKS: Bool, CHOSEN: Bool, MANY: Bool, KV: DType = DType.bfloat16, AWAY: Int = 0
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     pieces: MutPointer[Float32, MutUntrackedOrigin],
@@ -82,17 +82,22 @@ def _kernel[
     sinks: ImmPointer[Float32, ImmUntrackedOrigin],
     seen: ImmPointer[UInt16, ImmUntrackedOrigin],
     words: Int32,
+    asks: ImmPointer[Float32, ImmUntrackedOrigin],
+    table: ImmPointer[Float32, ImmUntrackedOrigin],
+    extent: Int32,
 ):
     """With MANY it writes `y`, otherwise `pieces` for `_join`.
 
     With SINKS, each head has one more score to share its weights with, that of a position whose value is 0.
+    With AWAY, a score also depends on how far away the position is: `table` has AWAY numbers for each distance below `extent`, which are
+    multiplied by those in `asks` [tokens, heads, AWAY] and added up. `sinks` is then [tokens, heads].
     With CHOSEN, `seen` has `words` numbers for each token, with a bit for every 4 positions: whether the token sees them. That needs `window` 0.
     `held` positions fit in `kv`; position p is at p modulo `held`.
     """
     comptime ROWS = MANY_ROWS if MANY else 16
     comptime WARP_ROWS = MANY_WARP_ROWS if MANY else 16
     comptime EIGHTS = WARP_ROWS // 8  # a thread holds one row of every eight
-    comptime assert ROWS % SHARE == 0, "too many heads share their keys"
+    comptime assert ROWS >= SHARE, "too many heads share their keys"
     comptime THREADS = _threads(MANY)
     comptime SPAN = _span[HEAD]()
     comptime EACH = SPAN * PIECES // THREADS  # pieces of the keys, or of the values, that a thread moves
@@ -145,9 +150,21 @@ def _kernel[
     var total = SIMD[DType.float32, EIGHTS](0)
     comptime if SINKS and MANY:
         comptime for r in range(EIGHTS):
-            best[r] = sinks[unsafe_offset=group * SHARE + Int(row[r]) % SHARE]
+            comptime if AWAY > 0:
+                var query = min(Int(row[r]), rows - 1)
+                best[r] = sinks[unsafe_offset=(first + query // SHARE) * heads + group * SHARE + query % SHARE]
+            else:
+                best[r] = sinks[unsafe_offset=group * SHARE + Int(row[r]) % SHARE]
         if part == 0 and lane % 4 == 0:
             total = SIMD[DType.float32, EIGHTS](1)
+
+    var asked = SIMD[DType.float32, EIGHTS * AWAY if AWAY else 1](0)  # what each of its rows asks of a distance
+    comptime if AWAY > 0:
+        comptime for r in range(EIGHTS):
+            var query = min(Int(row[r]), rows - 1)
+            var source = asks.unsafe_offset(((first + query // SHARE) * heads + group * SHARE + query % SHARE) * AWAY)
+            comptime for i in range(AWAY // 4):
+                asked = asked.insert[offset=r * AWAY + 4 * i](source.unsafe_offset(4 * i).unsafe_load[width=4, alignment=16]())
 
     @always_inline
     def fetch(source: ImmPointer[Scalar[KV], ImmUntrackedOrigin], p0: Int, d0: Int) {imm} -> SIMD[DType.bfloat16, 8 * EACH]:
@@ -217,6 +234,15 @@ def _kernel[
                     hidden = bits >> Int32(p % 64 // 4) & 1 == 0
                 if hidden or p > mine or (MANY and p <= mine - window) or (not MANY and p >= end):
                     score[r * WIDE + i] = HIDDEN
+                elif AWAY > 0:
+                    comptime if AWAY > 0:
+                        var distance = mine - p
+                        if distance < Int(extent):
+                            var more = Float32(0)
+                            comptime for j in range(AWAY // 4):
+                                var some = table.unsafe_offset(distance * AWAY + 4 * j).unsafe_load[width=4, alignment=16]()
+                                more += (asked.slice[4, offset=r * AWAY + 4 * j]() * some).reduce_add()
+                            score[r * WIDE + i] += more
                 high = max(high, score[r * WIDE + i])
             high = _most(high)
             if lane % 4 == 0:
