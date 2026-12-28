@@ -250,43 +250,54 @@ def check_mixing():
     states, bank = np.stack([rms(a, 1e-6) for a in others[:5]], 1), np.stack(others[5:], 1)
     asked, asked_bank, norm = (
         chance.normal(size=(3, dim)),
-        chance.normal(size=(1, dim)),
-        chance.normal(size=dim),
+        chance.normal(size=(3, dim)),
+        chance.normal(size=(3, dim)),
     )
-    down = chance.normal(size=(rank, 2 * dim)) / 30
-    gain, forget = chance.normal(size=(2, dim, rank)) / 10
+    down = chance.normal(size=(3, rank, 2 * dim)) / 30
+    gain, forget = chance.normal(size=(2, 3, dim, rank)) / 10
 
     def mixture(states, asked):
         score = np.exp(states @ asked / np.sqrt(dim))
         return np.einsum("ts,tsd->td", score / score.sum(1, keepdims=True), states)
 
-    arrays = [x, states, asked, norm, bank, asked_bank, down, gain, forget]
-    for name, with_x, controlled in (
-        ("states and x", True, False),
-        ("states without x", False, False),
-        ("states, x and a bank", True, True),
-        ("states and a bank", False, True),
+    for name, with_x, controlled, asks, same in (
+        ("states and x", True, False, 1, True),
+        ("states without x", False, False, 1, True),
+        ("states, x and a bank", True, True, 1, True),
+        ("states and a bank", False, True, 1, True),
+        ("states and x, three times", True, False, 3, False),
+        ("states, x and a bank, three times", True, True, 3, False),
+        ("states and a bank, three times the same", False, True, 3, True),
     ):
 
-        def build(x, states, asked, norm, bank, asked_bank, *control):
-            control = (bank, asked_bank, *control) if controlled else None
-            return [mix_states(x, states, asked, norm, eps, row=2, with_x=with_x, control=control).cast(F32)]
+        def build(x, states, asked, norm, bank, *control):
+            control = (bank, *control) if controlled else None
+            made = mix_states(x, states, asked, norm, eps, with_x=with_x, control=control, asks=asks)
+            return [y.cast(F32) for y in made]
 
+        rows = [0] * asks if same else range(asks)
+        first = 1 if same else asks
+        above = [np.concatenate(a[:asks]) for a in (down, gain, forget)]
+        arrays = [x, states, asked[:first], norm[:first], bank, asked_bank[:asks], *above]
         along = {0, 1, 4}  # those with a row for every token
         given = [
             TensorType(F32, ["tokens", *a.shape[1:]] if i in along else a.shape, GPU)
             for i, a in enumerate(arrays)
         ]
         model = compiled(given, build)
-        right = mixture(np.concatenate([states, rms(x, 1e-6)[:, None]], 1) if with_x else states, asked[2])
-        if controlled:
-            message = mixture(bank, asked_bank[0])
-            both = np.concatenate([rms(right, 1e-6), rms(message, 1e-6)], -1) @ down.T
-            right += np.tanh(both @ gain.T) * message - np.tanh(both @ forget.T) * right
-        right = rms(right, eps) * norm
+        all_right = []
+        for i, row in enumerate(rows):
+            all = np.concatenate([states, rms(x, 1e-6)[:, None]], 1) if with_x else states
+            right = mixture(all, asked[row])
+            if controlled:
+                message = mixture(bank, asked_bank[i])
+                both = np.concatenate([rms(right, 1e-6), rms(message, 1e-6)], -1) @ down[i].T
+                right += np.tanh(both @ gain[i].T) * message - np.tanh(both @ forget[i].T) * right
+            all_right.append(rms(right, eps) * norm[row])
         for part, _ in pieces(sizes):
             made = model.execute(*(put(a[part] if i in along else a) for i, a in enumerate(arrays)))
-            check(f"{name}, {len(x[part])} at once", away(back(made[0]), right[part]), 0.003)
+            off = max(away(back(y), right[part]) for y, right in zip(made, all_right, strict=True))
+            check(f"{name}, {len(x[part])} at once", off, 0.003)
 
     past, head, at = 3, 128, 40
     for name, kind, moving in (
@@ -471,25 +482,30 @@ def random_matrix(form, n, k):
 
 
 class Slots:
-    """What the cache should do: keep every expert in use, and give up those that have not been used for longest."""
+    """What the cache should do: keep every expert in use, and give up those that are worth least. An expert's worth is how many tokens have
+    used it, but every token takes 2% off what the ones before it count."""
 
-    def __init__(self, slots):
-        self.owner, self.stamp = np.full(slots, -1), np.zeros(slots, int)
-        self.clock = self.needed = self.missed = 0
+    FADE = 0.98
 
-    def use(self, experts, passes):
+    def __init__(self, slots, experts):
+        self.owner, self.worth = np.full(slots, -1), np.ones(experts)
+        self.tokens = self.needed = self.missed = 0
+
+    def use(self, index, passes):
         """`passes`: as the CPU does not know how many experts are in use, it sends as many as there could need."""
-        waiting = sorted(experts)
+        tokens, experts = len(index), len(self.worth)
+        uses = np.bincount(index.ravel(), minlength=experts)
+        self.worth = self.worth * self.FADE**tokens + uses / tokens * sum(self.FADE**i for i in range(tokens))
+        self.tokens += tokens
+        waiting = np.flatnonzero(uses).tolist()
         self.needed += len(waiting)
         for _ in range(passes):
-            self.clock += 1
             here = [e for e in waiting if e in self.owner]
-            mine = np.isin(self.owner, here)
-            free = sorted(np.flatnonzero(~mine), key=lambda s: (self.stamp[s], s))
+            worth = np.where(self.owner < 0, -1, self.worth[self.owner])
+            free = sorted(np.flatnonzero(~np.isin(self.owner, here)), key=lambda s: (worth[s], s))
             new = [e for e in waiting if e not in here][: len(free)]
             for slot, e in zip(free, new):
-                self.owner[slot], mine[slot] = e, True
-            self.stamp[mine] = self.clock
+                self.owner[slot] = e
             self.missed += len(new)
             waiting = [e for e in waiting if e not in here and e not in new]
         assert not waiting
@@ -538,7 +554,7 @@ def experts(name, form, act, most, all_here=False):
             moe_while_copying(x.cast(BF), weight, index, layer, state, *two, c, act=act, form=form).cast(F32)
         ]
 
-    model, should = compiled(given, build), Slots(slots)
+    model, should = compiled(given, build), Slots(slots, c.experts)
     standing = [state, *pools, *hosts, *(put(b) for b in biases)]
     # few experts, more than there are slots, and one token after the other with experts here, missing, and given up
     for tokens, among in (3, 9), (150, 32), (40, 10), *[(1, 32)] * 6, (2, 32), (70, 32):
@@ -551,17 +567,19 @@ def experts(name, form, act, most, all_here=False):
             h = x[row] @ plain[0][e].T + (biases[0][e] if with_bias else 0)
             z = activated(act, *np.split(h, 2, -1)) @ plain[1][e].T + (biases[1][e] if with_bias else 0)
             right[row] += z * weight[row, column][:, None]
-        should.use(set(index.ravel().tolist()), -(-min(c.experts, index.size) // slots))
+        should.use(index, -(-min(c.experts, index.size) // slots))
         check(f"{name}, {tokens} tokens with {len(np.unique(index))} experts", away(y, right), most)
     rows = back(state)
     if all_here:
         check(f"{name}: none was copied", float(rows[:, 2 * 256 + 3].sum()), 1)
         return
-    n = 256  # kernels/experts/state.mojo: owners, stamps, the clock, misses of the last call, needed, missed
+    n = 256  # kernels/experts/state.mojo: owners, worths, tokens, misses of the last call, needed, missed
     ours = rows[layer]
-    same = (ours[:slots] - 1 == should.owner).all() and (ours[n : n + slots] == should.stamp).all()
-    same &= (ours[2 * n], ours[2 * n + 2], ours[2 * n + 3]) == (should.clock, should.needed, should.missed)
+    same = (ours[:slots] - 1 == should.owner).all()
+    same &= (ours[2 * n], ours[2 * n + 2], ours[2 * n + 3]) == (should.tokens, should.needed, should.missed)
     check(f"{name}: the slots hold the experts they should", 0 if same else 1, 1)
+    worth = ours[n : n + c.experts].view(np.float32) + np.log2(should.FADE) * should.tokens
+    check(f"{name}: and what they are worth", np.abs(worth - np.log2(should.worth)).max(), 1e-3)
     held = all(
         (back(p)[s] == h.to_numpy()[e]).all()
         for p, h in zip(pools, hosts)

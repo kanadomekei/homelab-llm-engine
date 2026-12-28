@@ -19,20 +19,18 @@ from .weights import Signed4, _packed
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(TILE_THREADS)))
 @__name("product_dense_up")
 def _up_kernel[
-    dtype: DType, ACT: Int
+    dtype: DType, ACT: Int, N: Int, K: Int
 ](
     whole_h: MutPointer[UInt8, MutUntrackedOrigin],
     whole_x: ImmPointer[UInt8, ImmUntrackedOrigin],
     weights: ImmPointer[UInt8, ImmUntrackedOrigin],
     rows: Int32,
-    n: Int32,
-    k: Int32,
 ):
     """Many tokens' first product and gate, straight to the 8-bit input of the second."""
-    var by = weights.unsafe_offset(Int(n) * Int(k) // 2).unsafe_bitcast[Float16]()
-    var tiles = Int(n) // TILE
+    var by = weights.unsafe_offset(N * K // 2).unsafe_bitcast[Float16]()
+    var tiles = N // TILE
     var start = Int(block_idx.x) // tiles * TILE_ROWS
-    _product_tile[Signed4, GATED=True, ACT=ACT](whole_h.unsafe_bitcast[Scalar[dtype]](), whole_x, _rounded(Int(k)), weights, by, start, min(Int(rows) - start, TILE_ROWS), Int(block_idx.x) % tiles, Int(n), Int(k), by.unsafe_bitcast[Float32](), by.unsafe_bitcast[UInt32]())
+    _product_tile[Signed4, GATED=True, ACT=ACT](whole_h.unsafe_bitcast[Scalar[dtype]](), whole_x, _rounded(K), weights, by, start, min(Int(rows) - start, TILE_ROWS), Int(block_idx.x) % tiles, N, K, by.unsafe_bitcast[Float32](), by.unsafe_bitcast[UInt32]())
 
 
 @__name("product_dense_gate")
@@ -52,24 +50,21 @@ def _pieces[dtype: DType](rows: Int, dim: Int, ffn: Int) -> Tuple[Int, Int, Int]
 
 @extensibility.register("product.dense")
 struct ProductDense:
-    """`x` [tokens, dim]; `up` is the gate's matrix above the other one, [2 * ffn, dim], and `down` [dim, ffn], both packed (models/gguf/forms.py).
+    """`x` [tokens, dim]; `up` is the gate's matrix above the other one, [2 * FFN, DIM], and `down` [DIM, FFN], both packed (models/gguf/forms.py).
 
-    `h` [1, 2 * ffn], `whole_x` and `whole_h` (5 / 4 bytes a number, for each token) are working space.
+    `h` [1, 2 * FFN], `whole_x` and `whole_h` (5 / 4 bytes a number, for each token) are working space.
     """
 
     @staticmethod
-    def workspace_size[ACT: Int](
+    def workspace_size[ACT: Int, DIM: Int, FFN: Int](
         x: Some[Tensor],
         up: Some[Tensor],
         down: Some[Tensor],
     ) -> Int:
-        var rows = Int(x.shape()[0].value())
-        var dim = Int(x.shape()[1].value())
-        var ffn = Int(up.shape()[0].value()) // 2
-        return _pieces[type_of(x).dtype](rows, dim, ffn)[2]
+        return _pieces[type_of(x).dtype](Int(x.shape()[0].value()), DIM, FFN)[2]
 
     @staticmethod
-    def execute[ACT: Int](
+    def execute[ACT: Int, DIM: Int, FFN: Int](
         y: Some[Output & Tensor],
         x: Some[Input & Tensor],
         up: Some[Input & Tensor],
@@ -86,12 +81,11 @@ struct ProductDense:
         var up_t = up.to_tile_tensor[.uint8]()
         var down_t = down.to_tile_tensor[.uint8]()
         var rows = Int(x_t.dim[0]())
-        var dim = Int(x_t.dim[1]())
-        var ffn = Int(up_t.dim[0]()) // 2
-        var fits = dim % TILE == 0 and ffn % TILE == 0 and Int(up_t.dim[1]()) == _packed(dim) and Int(down_t.dim[0]()) == dim and Int(down_t.dim[1]()) == _packed(ffn)
+        comptime assert DIM % TILE == 0 and FFN % TILE == 0, "product.dense: these sizes do not work"
+        var fits = Int(x_t.dim[1]()) == DIM and Int(up_t.dim[0]()) == 2 * FFN and Int(up_t.dim[1]()) == _packed(DIM) and Int(down_t.dim[0]()) == DIM and Int(down_t.dim[1]()) == _packed(FFN)
         if not fits:
             raise Error("product.dense: shapes do not fit")
-        var off_wx, off_wh, total = _pieces[D](rows, dim, ffn)
+        var off_wx, off_wh, total = _pieces[D](rows, DIM, FFN)
         var y_p = mut_ptr[D](y)
         var h_p = ws_mut[D](ws, total, 0)
         var whole_x_p = ws_mut[.uint8](ws, total, off_wx)
@@ -99,19 +93,19 @@ struct ProductDense:
         var x_p = as_imm(x_t.unsafe_ptr())
         var up_p = as_imm(up_t.unsafe_ptr())
         var down_p = as_imm(down_t.unsafe_ptr())
-        var up_scales = up_p.unsafe_offset(ffn * dim).unsafe_bitcast[Float16]()
-        var down_scales = down_p.unsafe_offset(dim * ffn // 2).unsafe_bitcast[Float16]()
+        var up_scales = up_p.unsafe_offset(FFN * DIM).unsafe_bitcast[Float16]()
+        var down_scales = down_p.unsafe_offset(DIM * FFN // 2).unsafe_bitcast[Float16]()
 
         if rows == 1:
-            ctx.enqueue_function[_linear_kernel[D, Signed4, False]](
-                h_p, x_p, whole_x_p.as_imm(), up_p, up_scales, Int32(1), Int32(2 * ffn), Int32(dim), grid_dim=2 * ffn // MOE_TILE, block_dim=MOE_THREADS)
-            ctx.enqueue_function[_gate_kernel[D, ACT]](h_p, Int32(ffn), grid_dim=(ffn // 8 + MOE_THREADS - 1) // MOE_THREADS, block_dim=MOE_THREADS)
-            ctx.enqueue_function[_linear_kernel[D, Signed4, False]](
-                y_p, h_p.as_imm(), whole_h_p.as_imm(), down_p, down_scales, Int32(1), Int32(dim), Int32(ffn), grid_dim=dim // MOE_TILE, block_dim=MOE_THREADS)
+            ctx.enqueue_function[_linear_kernel[D, Signed4, False, 2 * FFN, DIM]](
+                h_p, x_p, whole_x_p.as_imm(), up_p, up_scales, Int32(1), grid_dim=2 * FFN // MOE_TILE, block_dim=MOE_THREADS)
+            ctx.enqueue_function[_gate_kernel[D, ACT]](h_p, Int32(FFN), grid_dim=(FFN // 8 + MOE_THREADS - 1) // MOE_THREADS, block_dim=MOE_THREADS)
+            ctx.enqueue_function[_linear_kernel[D, Signed4, False, DIM, FFN]](
+                y_p, h_p.as_imm(), whole_h_p.as_imm(), down_p, down_scales, Int32(1), grid_dim=DIM // MOE_TILE, block_dim=MOE_THREADS)
             return
-        _round[False, SILU](whole_x_p, x_p, up_p.unsafe_bitcast[Int32](), rows, dim, _rounded(dim), False, ctx)
+        _round[False, SILU, DIM](whole_x_p, x_p, up_p.unsafe_bitcast[Int32](), rows, False, ctx)
         var blocks = (rows + TILE_ROWS - 1) // TILE_ROWS
-        ctx.enqueue_function[_up_kernel[D, ACT]](
-            whole_h_p, whole_x_p.as_imm(), up_p, Int32(rows), Int32(2 * ffn), Int32(dim), grid_dim=blocks * (2 * ffn // TILE), block_dim=TILE_THREADS)
-        ctx.enqueue_function[_linear_kernel[D, Signed4, True]](
-            y_p, x_p, whole_h_p.as_imm(), down_p, down_scales, Int32(rows), Int32(dim), Int32(ffn), grid_dim=blocks * (dim // TILE), block_dim=TILE_THREADS)
+        ctx.enqueue_function[_up_kernel[D, ACT, 2 * FFN, DIM]](
+            whole_h_p, whole_x_p.as_imm(), up_p, Int32(rows), grid_dim=blocks * (2 * FFN // TILE), block_dim=TILE_THREADS)
+        ctx.enqueue_function[_linear_kernel[D, Signed4, True, DIM, FFN]](
+            y_p, x_p, whole_h_p.as_imm(), down_p, down_scales, Int32(rows), grid_dim=blocks * (DIM // TILE), block_dim=TILE_THREADS)

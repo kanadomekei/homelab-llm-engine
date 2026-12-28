@@ -308,9 +308,3 @@ def _look_up(codes: UInt32, low: UInt32 = 0x03020100, high: UInt32 = 0x0C080604)
 def _packed(weights: Int, bits: Int = 4) -> Int:
     """Bytes of 4-bit or 8-bit weights with their scales."""
     return weights // 16 * (2 * bits + 1)
-
-
-@always_inline
-def _unpacked(bytes: Int, bits: Int) -> Int:
-    """How many weights take so many bytes."""
-    return bytes // (2 * bits + 1) * 16
