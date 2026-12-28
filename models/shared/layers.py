@@ -13,8 +13,8 @@ KERNELS = [ROOT / "kernels"]  # the custom GPU operations a graph must list
 BF, F16, F32 = DType.bfloat16, DType.float16, DType.float32
 I8, U8, U16 = DType.int8, DType.uint8, DType.uint16
 GPU = DeviceRef.GPU()
-SILU, GELU, CLAMPED = numbered("activations")  # an expert's
-Q4_0, MXFP4, Q4_K = numbered("weights")  # the forms of 4-bit weights
+SILU, GELU, CLAMPED, SITU = numbered("activations")  # an expert's
+Q4_0, MXFP4, Q4_K, NVFP4, Q8_0 = numbered("weights")  # the forms of the experts' weights
 
 
 def number(value, dtype=DType.uint32):
@@ -50,6 +50,50 @@ def dense_4(x, gate_up, down, act):
     )[0].tensor
 
 
+# Mixtures, for Inkling
+
+
+def nothing():
+    """For an input that an operation does not look at this time."""
+    return ops.constant(np.zeros((1, 1), np.float32), F32, device=GPU)
+
+
+def mix_states(x, states, asked, norm, eps, *, row=0, with_x=True, control=None, out=BF):
+    """For every token a mixture of its `states` [tokens, states, dim] and, `with_x`, of x: each by how much it is like row `row` of `asked`.
+    Then a norm with the weights `norm`.
+
+    `control`: (bank, asked_bank [1, dim], down, gain, forget), what to mix in of another pass's states. See kernels/mixing/states.mojo.
+    """
+    none = nothing()
+    bank, asked_bank, down, gain, forget = control or [none] * 5
+    rank = int(down.shape[0]) if control else 1
+    settings = [number(row), number(int(with_x)), number(eps, F32)]
+    return ops.custom(
+        "mixing.states",
+        device=GPU,
+        values=[x, states, asked, norm, bank, asked_bank, down, gain, forget, *settings],
+        parameters={"Y": out, "DIM": int(x.shape[1]), "RANK": rank, "CONTROLLED": bool(control)},
+        out_types=[TensorType(out, x.shape, GPU)],
+    )[0].tensor
+
+
+def mix_tokens(x, memory, weight, start, at, head=0, added=None):
+    """x mixed with that of the tokens before, which `memory` has from place `at` on. `weight` [numbers, tokens]: the token's own last.
+    With `head`, x has more for every `head` numbers: what to add to `weight` for this token, its own first.
+    `added` is added to the result.
+    """
+    dim, past = int(weight.shape[0]), int(weight.shape[1]) - 1
+    first = ops.reshape(start.to(GPU), [1])
+    more = nothing() if added is None else added
+    return ops.inplace_custom(
+        "mixing.tokens",
+        device=GPU,
+        values=[x, memory, weight, first, more, number(at), number(head or 1)],
+        parameters={"X": x.dtype, "PAST": past, "MOVING": bool(head), "ADDED": added is not None},
+        out_types=[TensorType(F32, [x.shape[0], dim], GPU)],
+    )[0].tensor
+
+
 # Attention
 
 
@@ -80,6 +124,25 @@ def turn(qkv, kv, start, heads, freq, window=0, size=1, bias=None, norms=None, n
     )[0].tensor
 
 
+def hold(mixed, keys, values, kv, start, heads, away, weights, limits, window=0):
+    """What `turn` does, for queries that are held within a length and not turned. Returns them and what they ask of distances, [tokens,
+    heads, away]. `mixed`: the queries, what they ask, and perhaps more. `weights` and `limits`: see kernels/attention/hold.mojo.
+    """
+    n, d = mixed.shape[0], int(kv.shape[3])
+    made = ops.inplace_custom(
+        "attention.hold",
+        device=GPU,
+        values=[
+            *(mixed, keys, values, kv, weights, limits),
+            ops.reshape(start.to(GPU), [1]),
+            number(int(window > 0)),
+        ],
+        parameters={"HEAD": d, "AWAY": away},
+        out_types=[TensorType(BF, [n, heads, d], GPU), TensorType(F32, [n, heads, away], GPU)],
+    )
+    return [one.tensor for one in made]
+
+
 def choose(x, memory, extra, freq, start, budget):
     """Which blocks of earlier positions each new token looks at, for `attend`. See kernels/attention/chosen.mojo."""
     n, positions = x.shape[0], memory.shape[1]
@@ -92,15 +155,19 @@ def choose(x, memory, extra, freq, start, budget):
     )[0].tensor
 
 
-def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None):
+def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None, asks=None, table=None):
     """Attention over the positions in use only (the last `window` of them, if given), read straight from the memory.
 
     With a window, the memory may be shorter than the conversation (see `store`).
     `sinks` [heads]: each head's score for looking at nothing. `seen`: from `choose`, if a token does not see everything.
+    `asks` from `hold`, and `table` [distances, away]: their product is added to the scores. `sinks` is then [tokens, heads].
     """
     (_, heads, d), kv_heads = q.shape, int(kv.shape[2])
-    name, more = "attention.step", [number(window)]
-    if sinks is not None:
+    name, more, sizes = "attention.step", [number(window)], {}
+    if asks is not None:
+        name, more = "attention.step_by_distance", [sinks, asks, table, *more]
+        sizes = {"AWAY": int(table.shape[1])}
+    elif sinks is not None:
         name, more = "attention.step_with_sinks", [sinks, *more]
     if seen is not None:
         name, more = "attention.step_over_chosen", [seen]
@@ -108,7 +175,7 @@ def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None):
         name,
         device=GPU,
         values=[q, kv, ops.reshape(start.to(GPU), [1]), *more],
-        parameters={"HEAD": int(d), "SHARE": int(heads) // kv_heads, "SCALED": scaled},
+        parameters={"HEAD": int(d), "SHARE": int(heads) // kv_heads, "SCALED": scaled} | sizes,
         out_types=[TensorType(BF, q.shape, GPU)],
     )[0].tensor
 
@@ -188,7 +255,7 @@ def moe_while_copying(x, weight, index, l, state, pools, hosts, biases, c, act=S
 
     `index` and `weight` [tokens, k] say which experts each token uses, and how much. `pools` are the two matrices' slots in
     VRAM, `hosts` all their experts in RAM. `act` is what goes between an expert's matrices. `form` is that of 4-bit weights.
-    `biases` are the two matrices', and only read with MXFP4.
+    `biases` are the two matrices', and only read with MXFP4. With NVFP4 they are the number that multiplies each expert's products.
     """
     order, starts, restore = by_expert(ops.reshape(index, [-1]), c.experts)
     rows = order.shape[0]

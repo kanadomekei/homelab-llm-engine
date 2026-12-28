@@ -1,6 +1,6 @@
 """Whether our GPU operations give the right numbers in a MAX graph: each against a plain calculation with NumPy.
 
-Usage: pixi run test-operations [NAME...]        attention choose delta experts dense
+Usage: pixi run test-operations [NAME...]        attention distance mixing choose delta experts dense
 
 The products alone are checked by tests/engine/test_kernels.mojo. The plain calculations are written from what the operations promise,
 not from how they work, and in float64. They see a conversation as the engine reads it: in pieces, the last ones of a single token.
@@ -33,15 +33,21 @@ from models.shared.layers import (
     GPU,
     KERNELS,
     MXFP4,
+    NVFP4,
     Q4_0,
     Q4_K,
+    Q8_0,
     SILU,
+    SITU,
     U8,
     U16,
     attend,
     choose,
     delta,
     dense_4,
+    hold,
+    mix_states,
+    mix_tokens,
     moe_while_copying,
     rope_frequencies,
     turn,
@@ -183,6 +189,143 @@ def check_attention():
     attention("a memory in 8 bits, in a circle", 256, 8, 4, kv=FP8, most=0.08, **circle)
 
 
+def attention_by_distance(name, *, window, sizes, reach=48, most=0.02):
+    """`attention.hold` and `attention.step_by_distance`, as in a layer of Inkling."""
+    d, heads, kv_heads, away_, total = 128, 6, 2, 16, sum(sizes)
+    held = window + max(sizes) if window else total + 7
+    raw = chance.normal(size=(total, heads * (d + away_)))
+    keys, values = chance.normal(size=(2, total, kv_heads * d))
+    sinks, table = chance.normal(size=(total, heads)), chance.normal(size=(reach, away_))
+    weights = 1 + chance.normal(size=(heads, d + away_)) / 4
+    limits = np.array([11, 3, 1e-6, 100, 0 if window else 0.1])
+    given = [
+        TensorType(F32, ["tokens", raw.shape[1]], GPU),
+        *[TensorType(F32, ["tokens", kv_heads * d], GPU)] * 2,
+        BufferType(BF, [2, held, kv_heads, d], GPU),
+        TensorType(I64, [1], GPU),
+        TensorType(F32, ["tokens", heads], GPU),
+        *(TensorType(F32, a.shape, GPU) for a in (table, weights, limits)),
+    ]
+
+    def build(raw, keys, values, kv, start, sinks, table, weights, limits):
+        q, asks = hold(raw.cast(BF), keys, values, kv, start, heads, away_, weights, limits, window)
+        return [attend(q, kv, start, window, sinks=sinks, asks=asks, table=table).cast(F32)]
+
+    model, memory = compiled(given, build), empty(BF, [2, held, kv_heads, d])
+    rest, ours = [put(a) for a in (table, weights, limits)], []
+    for part, start in pieces(sizes):
+        new = [put(a[part]) for a in (raw, keys, values)]
+        ours.append(back(model.execute(*new, memory, start, put(sinks[part]), *rest)[0]))
+
+    held_in = lambda x, most: x * most / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), most)
+    grown = (1 + limits[4] * np.log(np.maximum(np.arange(1, total + 1) / limits[3], 1)))[:, None, None]
+    q = held_in(raw[:, : heads * d].reshape(total, heads, d) * weights[:, :d], limits[0]) * grown
+    asks = held_in(raw[:, heads * d :].reshape(total, heads, away_) * weights[:, d:], limits[1]) * grown
+    k = np.repeat(held_in(keys.reshape(total, kv_heads, d), limits[0]), heads // kv_heads, 1)
+    v = np.repeat(rms(values.reshape(total, kv_heads, d), limits[2]), heads // kv_heads, 1)
+    distance = np.arange(total)[:, None] - np.arange(total)
+    score = np.einsum("thd,phd->htp", q, k) / np.sqrt(d)
+    by = np.concatenate([table, np.zeros((1, away_))])[
+        np.where((distance >= 0) & (distance < reach), distance, reach)
+    ]
+    score += np.einsum("tha,tpa->htp", asks, by)
+    score = np.where((distance < 0) | (distance >= (window or total)), -np.inf, score)
+    score = np.concatenate([score, sinks.T[..., None]], -1)
+    share_of = np.exp(score - score.max(-1, keepdims=True))
+    share_of /= share_of.sum(-1, keepdims=True)
+    right = np.einsum("htp,phd->thd", share_of[..., :total], v)
+    for (part, _), y in zip(pieces(sizes), ours):
+        check(f"{name}, {len(y)} at once", away(y, right[part]), most)
+
+
+def check_distance():
+    attention_by_distance("by distance, in a window", window=64, sizes=(150, 30, 1, 70, 1, 1))
+    attention_by_distance("by distance, over everything", window=0, sizes=(200, 40, 1, 1, 1))
+
+
+def check_mixing():
+    """`mixing.states` and `mixing.tokens`, for Inkling."""
+    dim, rank, eps, sizes = 512, 64, 1e-3, (21, 8, 4, 2, 1, 1)
+    x, *others = chance.normal(size=(8, sum(sizes), dim)) * chance.uniform(0.1, 5, (8, sum(sizes), 1))
+    states, bank = np.stack([rms(a, 1e-6) for a in others[:5]], 1), np.stack(others[5:], 1)
+    asked, asked_bank, norm = (
+        chance.normal(size=(3, dim)),
+        chance.normal(size=(1, dim)),
+        chance.normal(size=dim),
+    )
+    down = chance.normal(size=(rank, 2 * dim)) / 30
+    gain, forget = chance.normal(size=(2, dim, rank)) / 10
+
+    def mixture(states, asked):
+        score = np.exp(states @ asked / np.sqrt(dim))
+        return np.einsum("ts,tsd->td", score / score.sum(1, keepdims=True), states)
+
+    arrays = [x, states, asked, norm, bank, asked_bank, down, gain, forget]
+    for name, with_x, controlled in (
+        ("states and x", True, False),
+        ("states without x", False, False),
+        ("states, x and a bank", True, True),
+        ("states and a bank", False, True),
+    ):
+
+        def build(x, states, asked, norm, bank, asked_bank, *control):
+            control = (bank, asked_bank, *control) if controlled else None
+            return [mix_states(x, states, asked, norm, eps, row=2, with_x=with_x, control=control).cast(F32)]
+
+        along = {0, 1, 4}  # those with a row for every token
+        given = [
+            TensorType(F32, ["tokens", *a.shape[1:]] if i in along else a.shape, GPU)
+            for i, a in enumerate(arrays)
+        ]
+        model = compiled(given, build)
+        right = mixture(np.concatenate([states, rms(x, 1e-6)[:, None]], 1) if with_x else states, asked[2])
+        if controlled:
+            message = mixture(bank, asked_bank[0])
+            both = np.concatenate([rms(right, 1e-6), rms(message, 1e-6)], -1) @ down.T
+            right += np.tanh(both @ gain.T) * message - np.tanh(both @ forget.T) * right
+        right = rms(right, eps) * norm
+        for part, _ in pieces(sizes):
+            made = model.execute(*(put(a[part] if i in along else a) for i, a in enumerate(arrays)))
+            check(f"{name}, {len(x[part])} at once", away(back(made[0]), right[part]), 0.003)
+
+    past, head, at = 3, 128, 40
+    for name, kind, moving in (
+        ("tokens, and something added", F32, False),
+        ("tokens, with their own weights", BF, True),
+    ):
+        more = dim // head * (past + 1) if moving else 0
+        x, weight = chance.normal(size=(sum(sizes), dim + more)), chance.normal(size=(dim, past + 1))
+        given = [
+            TensorType(F32, ["tokens", dim + more], GPU),
+            BufferType(F32, [past * (at + dim + 5)], GPU),
+            TensorType(F32, weight.shape, GPU),
+            TensorType(I64, [1], GPU),
+            TensorType(F32, ["tokens", dim], GPU),
+        ]
+
+        def build(x, memory, weight, start, more):
+            size, more = (head, None) if moving else (0, more)
+            return [mix_tokens(x.cast(kind), memory, weight, start, at, size, more)]
+
+        model, more = compiled(given, build), chance.normal(size=(sum(sizes), dim))
+        memory = put(np.full(past * (at + dim + 5), 9.0))  # of another conversation: it must not count
+        before = np.concatenate([np.zeros((past, dim)), x[:, :dim]])
+        right = np.zeros((len(x), dim))
+        for i in range(past + 1):
+            by = weight[:, i]
+            if moving:
+                by = by + np.repeat(x[:, dim:].reshape(len(x), -1, past + 1)[:, :, past - i], head, 1)
+            right += before[i : i + len(x)] * by
+        right += 0 if moving else more
+        for part, start in pieces(sizes):
+            y = back(model.execute(put(x[part]), memory, put(weight), start, put(more[part]))[0])
+            check(f"{name}, {len(y)} at once", away(y, right[part]), 0.005 if moving else 1e-6)
+        kept = back(memory).reshape(past, -1)
+        check(
+            f"{name}: nothing else is touched", abs(np.delete(kept, np.s_[at : at + dim], 1) - 9).max(), 1e-9
+        )
+
+
 def check_choose():
     """The best blocks. Which of two almost equal ones it takes may depend on rounding, so what counts is what the chosen ones are worth."""
     d, asks, turning, budget, sizes = 128, 4, 64, 20, (300, 61, 1, 1, 1)
@@ -287,6 +430,8 @@ def activated(act, gate, up):
         return gate / (1 + np.exp(-gate)) * up
     if act == GELU:
         return 0.5 * gate * (1 + np.tanh(np.sqrt(2 / np.pi) * (gate + 0.044715 * gate**3))) * up
+    if act == SITU:
+        return 4 * np.tanh(gate / 4) / (1 + np.exp(-gate)) * 25 * np.tanh(up / 25)
     gate = np.minimum(gate, 7)
     return gate / (1 + np.exp(-1.702 * gate)) * (np.clip(up, -7, 7) + 1)
 
@@ -294,12 +439,20 @@ def activated(act, gate, up):
 def random_matrix(form, n, k):
     """Random weights of n rows as (their bytes with the scales, the same as numbers), from what kernels/products/weights.mojo says."""
     codes = chance.integers(0, 256, (n, k // 32, 16), np.uint8)
-    if form == MXFP4:
+    if form == Q8_0:
+        number = chance.integers(-127, 128, (n, k), np.int8)
+        scales = (chance.uniform(0.5, 1, (n, k // 32)) / 700).astype(np.float16)
+        return number.tobytes() + scales.tobytes(), number * np.repeat(scales.astype(np.float64), 32, 1)
+    if form in (MXFP4, NVFP4):
         order = np.stack([codes & 15, codes >> 4], -1).reshape(n, k)
         sizes = np.array([0, 1, 2, 3, 4, 6, 8, 12])
         number = np.where(order < 8, 1, -1) * sizes[order & 7]
     else:
         number = np.concatenate([codes & 15, codes >> 4], -1).reshape(n, k).astype(np.int64)
+    if form == NVFP4:  # a byte of scale for every 16: 4 bits of exponent, 3 of fraction
+        scales = chance.integers(3 * 8, 5 * 8, (n, k // 16), np.uint8)
+        by = np.ldexp(1 + (scales & 7) / 8, (scales >> 3).astype(int) - 8)
+        return codes.tobytes() + scales.tobytes(), number * np.repeat(by, 16, 1)
     if form != Q4_K:
         scales = (chance.uniform(0.5, 1, (n, k // 32)) / 40).astype(np.float16)
         number = (number - 8 if form == Q4_0 else number) * np.repeat(scales.astype(np.float64), 32, 1)
@@ -345,18 +498,21 @@ class Slots:
 def experts(name, form, act, most):
     layers, layer, slots, dim, ffn = 2, 1, 12, 512, 256
     c = SimpleNamespace(experts=32, k=4, dim=dim, ffn=ffn)
-    shapes = (2 * ffn, dim), (dim, ffn)
+    shapes, per = ((2 * ffn, dim), (dim, ffn)), 17 if form == Q8_0 else 9
     hosts, plain = [], []
     for n, k in shapes:
         made = [random_matrix(form, n, k) for _ in range(c.experts)]
-        host = Buffer(U8, [c.experts, n, k * 9 // 16], device=gpu, usage=Usage.STAGING)
+        host = Buffer(U8, [c.experts, n, k * per // 16], device=gpu, usage=Usage.STAGING)
         for i, (raw, _) in enumerate(made):
             host.to_numpy()[i] = np.frombuffer(raw, np.uint8).reshape(n, -1)
         hosts.append(host)
         plain.append(np.stack([number for _, number in made]))
     with_bias = form == MXFP4
     biases = [chance.normal(size=(c.experts, n)) / 4 if with_bias else np.zeros((1, 1)) for n, _ in shapes]
-    pools = [empty(U8, [slots, n, k * 9 // 16]) for n, k in shapes]
+    if form == NVFP4:  # a number for each expert
+        biases = [chance.uniform(0.5, 2, (c.experts, 1)) for _ in shapes]
+        plain = [p * b[..., None] for p, b in zip(plain, biases)]
+    pools = [empty(U8, [slots, n, k * per // 16]) for n, k in shapes]
     state = put(np.zeros((layers, AGREED["cache_state"]), np.int32))
     given = [
         TensorType(F32, ["tokens", dim], GPU),
@@ -408,6 +564,8 @@ def check_experts():
     experts("Q4_0 with GELU, as Gemma", Q4_0, GELU, 0.02)
     experts("MXFP4, as gpt-oss", MXFP4, CLAMPED, 0.02)
     experts("Q4_K with SiLU, as Qwen", Q4_K, SILU, 0.02)
+    experts("NVFP4 with SiTU, as Inkling", NVFP4, SITU, 0.02)
+    experts("8 bits with SiTU, as Inkling's last layers", Q8_0, SITU, 0.02)
 
 
 def check_dense():
@@ -427,6 +585,8 @@ def check_dense():
 
 CHECKS = {
     "attention": check_attention,
+    "distance": check_distance,
+    "mixing": check_mixing,
     "choose": check_choose,
     "delta": check_delta,
     "experts": check_experts,

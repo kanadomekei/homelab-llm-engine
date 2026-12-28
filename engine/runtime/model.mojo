@@ -5,7 +5,7 @@ from base.system import *
 from memory.layers import ALL, Memory
 from runtime.weights import block
 
-comptime VERSION = 6  # of the prepared files: format/shared.json
+comptime VERSION = 7  # of the prepared files: format/shared.json
 
 
 struct Tensor(Copyable, Movable):
@@ -97,7 +97,7 @@ struct Model(Movable):
     var words: Tensor
     var words_scale: Float32
     var pairs: Optional[Pairs]
-    var expert_shapes: List[List[Int]]  # an expert's two matrices, in bytes
+    var expert_shapes: List[List[List[Int]]]  # for each layer that has experts: an expert's two matrices, in bytes
     var expert_files: List[List[List[Tensor]]]  # for each layer that has experts, and matrix: what lies one above the other
     var weight_names: List[String]
     var weight_places: List[Int]  # in weights.bin
@@ -131,7 +131,7 @@ struct Model(Movable):
         self.memories = List[Memory]()
         for m in v["memories"].items[]:
             self.memories.append(Memory(m["kind"].text, m["type"].text, numbers_of(m["shape"])))
-        self.expert_shapes = List[List[Int]]()
+        self.expert_shapes = List[List[List[Int]]]()
         self.expert_files = List[List[List[Tensor]]]()
         for l in range(self.layers):
             var both = List[List[Tensor]]()
@@ -143,8 +143,8 @@ struct Model(Movable):
                 both.append(files^)
             if len(both[0]):
                 self.expert_files.append(both^)
-        for part in range(2):
-            self.expert_shapes.append(numbers_of(v["expert_shapes"][part]))
+        for both in v["expert_shapes"].items[]:
+            self.expert_shapes.append([numbers_of(both[0]), numbers_of(both[1])])
         self.working = v["working"].number
         self.words = Tensor(v["words"])
         self.words_scale = Float32(v["words_scale"].as_float())
@@ -164,9 +164,16 @@ struct Model(Movable):
     def row_width(self) -> Int:
         return self.dim + self.beside
 
-    def expert_bytes(self, part: Int) -> Int:
-        """Bytes of one of an expert's two matrices."""
-        return self.expert_shapes[part][0] * self.expert_shapes[part][1]
+    def expert_bytes(self, l: Int, part: Int) -> Int:
+        """Bytes of one of the two matrices of an expert, in the l-th layer that has experts."""
+        return self.expert_shapes[l][part][0] * self.expert_shapes[l][part][1]
+
+    def slot_bytes(self) -> Int:
+        """Bytes of one expert in every layer."""
+        var out = 0
+        for l in range(len(self.expert_shapes)):
+            out += self.expert_bytes(l, 0) + self.expert_bytes(l, 1)
+        return out
 
     def set_length(mut self, length: Int):
         """How many tokens a conversation can have."""

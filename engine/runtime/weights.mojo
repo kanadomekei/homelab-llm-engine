@@ -1,6 +1,6 @@
 """4- and 8-bit weights, from the forms they have in GGUF files to the ones that our GPU operations read, or to plain numbers."""
 
-from std.math import ldexp
+from std.math import ldexp, round
 from std.memory import bitcast
 
 from base.system import *
@@ -8,9 +8,11 @@ from base.system import *
 comptime Q4_0 = 2  # GGUF's numbers of the forms
 comptime Q8_0 = 8
 comptime Q4_K = 12
+comptime Q5_K = 13
 comptime Q6_K = 14
 comptime IQ4_NL = 20
 comptime MXFP4 = 39
+comptime NVFP4 = 40
 comptime Line = SIMD[DType.uint8, 16]
 comptime NL = SIMD[DType.float32, 16](-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
 
@@ -23,10 +25,14 @@ def block(kind: Int) raises -> Tuple[Int, Int]:
         return (32, 34)
     if kind == Q4_K:
         return (256, 144)
+    if kind == Q5_K:
+        return (256, 176)
     if kind == Q6_K:
         return (256, 210)
     if kind == MXFP4:
         return (32, 17)
+    if kind == NVFP4:
+        return (64, 36)
     raise Error("weights of GGUF type ", kind, " are not known here")
 
 
@@ -61,6 +67,39 @@ def pack(kind: Int, source: Int, blocks: Int, to: Int, first: Int, all: Int) -> 
                 put(out + 32 * part, (x & 15) | y << 4)
                 put(out + 32 * part + 16, x >> 4 | (y & 240))
             put(to + 128 * all + 16 * (first + i), line(b))
+        return True
+    if kind == NVFP4:  # a scale byte for each 16 weights, then their codes, the first 8 in the low halves; here two neighbours share a byte
+        for i in range(blocks):
+            var b = source + 36 * i
+            var out = to + 32 * (first + i)
+            for half in range(2):
+                var x = line(b + 4 + 16 * half)
+                var low = (x & 15).deinterleave()
+                var high = (x >> 4).deinterleave()
+                var pairs = (low[0] | low[1] << 4, high[0] | high[1] << 4)  # four bytes for each eight weights
+                for eight in range(2):
+                    put(out + 16 * half + 8 * eight, pairs[0].slice[4]() if eight == 0 else pairs[0].slice[4, offset=4]())
+                    put(out + 16 * half + 8 * eight + 4, pairs[1].slice[4]() if eight == 0 else pairs[1].slice[4, offset=4]())
+            put(to + 32 * all + 4 * (first + i), at(b).unsafe_load[width=4, alignment=1](0))
+        return True
+    if kind == Q8_0:
+        for i in range(blocks):
+            var b = source + 34 * i
+            put(to + 32 * (first + i), at(b + 2).unsafe_load[width=32, alignment=1](0))
+            put(to + 32 * all + 2 * (first + i), at(b).unsafe_load[width=2, alignment=1](0))
+        return True
+    if kind == Q5_K:  # to 8 bits, as Q8_0
+        var numbers = List[Float32](length=256, fill=0)
+        for i in range(blocks):
+            unpack(kind, source + 176 * i, 1, Int(numbers.unsafe_ptr()), 1)
+            for part in range(8):
+                var x = numbers.unsafe_ptr().unsafe_offset(32 * part).unsafe_load[width=32]()
+                var scale = (abs(x).reduce_max() / 127).cast[DType.float16]()
+                var by = 1 / scale.cast[DType.float32]() if scale > 0 else Float32(0)
+                var whole = round(x * by).clamp(-127, 127).cast[DType.int8]()
+                var bits = bitcast[DType.uint16](scale)
+                put(to + 32 * (8 * (first + i) + part), bitcast[DType.uint8, 32](whole))
+                put(to + 256 * all + 2 * (8 * (first + i) + part), SIMD[DType.uint8, 2](UInt8(bits & 255), UInt8(bits >> 8)))
         return True
     if kind != MXFP4:
         return False
@@ -126,9 +165,10 @@ def unpack(kind: Int, source: Int, blocks: Int, to: Int, by: Float32):
                 var scales = bitcast[DType.int8, 2](at(b + 192 + 2 * part).unsafe_load[width=2, alignment=1](0)).cast[DType.float32]() * unit
                 out.unsafe_store(256 * i + 32 * part, x.slice[16]() * scales[0])
                 out.unsafe_store(256 * i + 32 * part + 16, x.slice[16, offset=16]() * scales[1])
-    else:  # Q4_K: two units, eight 6-bit scales and eight 6-bit numbers to take away, then weights from 0 to 15
+    else:  # Q4_K: two units, eight 6-bit scales and eight 6-bit numbers to take away, then weights from 0 to 15. Q5_K has their fifth bits before them
+        var fifth = 32 if kind == Q5_K else 0
         for i in range(blocks):
-            var b = source + 144 * i
+            var b = source + (144 + fifth) * i
             for part in range(8):
                 var both = at(b + 12 + part % 4)[]
                 var scale_bits = at(b + 4 + part % 4)[]
@@ -140,6 +180,8 @@ def unpack(kind: Int, source: Int, blocks: Int, to: Int, by: Float32):
                     l = (less_bits >> 2 & 48) | both >> 4
                 var scale = s.cast[DType.float32]() * half(b)
                 var less = l.cast[DType.float32]() * half(b + 2)
-                var x = at(b + 16 + 32 * (part // 2)).unsafe_load[width=32, alignment=1](0)
+                var x = at(b + 16 + fifth + 32 * (part // 2)).unsafe_load[width=32, alignment=1](0)
                 x = x >> 4 if part % 2 else x & 15
+                if fifth:
+                    x |= (at(b + 16).unsafe_load[width=32, alignment=1](0) >> UInt8(part) & 1) << 4
                 out.unsafe_store(256 * i + 32 * part, (x.cast[DType.float32]() * scale - less) * by)

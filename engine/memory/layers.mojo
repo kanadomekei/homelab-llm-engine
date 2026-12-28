@@ -3,6 +3,9 @@
 There are three kinds of layers. Most remember everything: a row of keys and values for each position. Some see only the last `window`
 tokens and keep little more than those, in a circle. Some have a memory of fixed size that every token changes (linear attention, or
 a mixing of neighbours). A fixed one behaves like a window of 0 positions: it can only go on from where it is.
+
+Where a model has both of these, the ones with a window follow the fixed ones: a return point is one position, and for a layer with a
+window it holds the whole window before that position.
 """
 
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
@@ -52,11 +55,13 @@ struct Layers(Movable):
     var memory: List[Here]
     var about: List[Memory]
     var far: List[Int]  # the layers that remember everything
-    var near: List[Int]  # the others: all of them have a window, or all of them a fixed size
-    var fixed: Bool  # which of the two
-    var window: Int  # 0 for a fixed size
+    var near: List[Int]  # the others
+    var fixed: Bool  # whether some of those have a fixed size
+    var window: Int  # that decides where a conversation can go on: 0 if some have a fixed size
+    var before_point: Int  # the window of the others then
     var circle: Int  # positions that the layers with a window have room for; 0 for a fixed size
-    var before: List[Here]  # the fixed ones as they were at `mark`
+    var still: List[Int]  # the fixed ones
+    var before: List[Here]  # they as they were at `mark`
 
     def __init__(out self, gpu: DeviceContext[], var memory: List[Here], var about: List[Memory], window: Int) raises:
         self.gpu = gpu
@@ -69,19 +74,33 @@ struct Layers(Movable):
                 self.far.append(l)
             else:
                 self.near.append(l)
-        self.fixed = len(self.near) > 0 and self.about[self.near[0]].fixed()
+        self.still = List[Int]()
+        self.circle = 0
         for l in self.near:
-            if self.about[l].fixed() != self.fixed:
-                raise Error("layers with a window and layers of a fixed size cannot be in one model yet")
+            if self.about[l].fixed():
+                self.still.append(l)
+            else:
+                self.circle = self.about[l].positions()
+        self.fixed = len(self.still) > 0
         self.window = 0 if self.fixed else window
-        self.circle = self.about[self.near[0]].positions() if len(self.near) and not self.fixed else 0
+        self.before_point = window if self.fixed else 0
+        if self.fixed:
+            self.circle = 0
         self.before = List[Here]()
 
     # How much it is
 
+    def begin(self, l: Int, first: Int, end: Int) -> Int:
+        """Where layer `l` begins in a return point from `first` to `end`."""
+        return max(end - self.before_point, 0) if self.fixed and self.about[l].kind == WINDOW else first
+
     def bytes(self, l: Int, first: Int, end: Int) -> Int:
         """Of layer `l`'s positions from `first` to `end`."""
-        return self.about[l].size() if self.about[l].fixed() else 2 * (end - first) * self.about[l].row()
+        return self.about[l].size() if self.about[l].fixed() else 2 * (end - self.begin(l, first, end)) * self.about[l].row()
+
+    def one_point(self) -> Int:
+        """Bytes of a return point."""
+        return self.bytes(self.near, 0, self.window + self.before_point)
 
     def bytes(self, layers: List[Int], first: Int, end: Int) -> Int:
         var out = 0
@@ -102,13 +121,14 @@ struct Layers(Movable):
         var row = self.about[l].row()
         var positions = self.about[l].positions()
         var there = len(host) // (2 * row)
-        var now = first
+        var begin = self.begin(l, first, end)
+        var now = begin
         while now < end:
             var at = now % positions
             var n = min(end - now, positions - at)
             for i in range(2):  # keys, values
                 var a = self.memory[l].create_sub_buffer[DType.uint8]((i * positions + at) * row, n * row)
-                var b = host.create_sub_buffer[DType.uint8]((i * there + skip + now - first) * row, n * row)
+                var b = host.create_sub_buffer[DType.uint8]((i * there + skip + now - begin) * row, n * row)
                 if back:
                     a.enqueue_copy_from(b)
                 else:
@@ -131,7 +151,7 @@ struct Layers(Movable):
             return
         var row = self.about[l].row()
         for i in range(2):  # keys, values
-            w.write(Int(host.unsafe_ptr()) + i * (len(host) // 2), (end - first) * row)
+            w.write(Int(host.unsafe_ptr()) + i * (len(host) // 2), (end - self.begin(l, first, end)) * row)
 
     # Trying something, for layers of a fixed size: the others need only be overwritten
 
@@ -140,14 +160,14 @@ struct Layers(Movable):
         if not self.fixed:
             return
         if len(self.before) == 0:
-            for l in self.near:
+            for l in self.still:
                 self.before.append(self.gpu.enqueue_create_buffer[DType.uint8](self.about[l].size()))
-        for i in range(len(self.near)):
-            self.before[i].enqueue_copy_from(self.memory[self.near[i]])
+        for i in range(len(self.still)):
+            self.before[i].enqueue_copy_from(self.memory[self.still[i]])
 
     def back_to_mark(self) raises:
         for i in range(len(self.before)):
-            self.memory[self.near[i]].enqueue_copy_from(self.before[i])
+            self.memory[self.still[i]].enqueue_copy_from(self.before[i])
 
 
 def size(buffers: List[There]) -> Int:

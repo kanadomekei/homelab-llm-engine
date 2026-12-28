@@ -8,12 +8,22 @@ comptime SILU = 0
 comptime GELU = 1  # the tanh form
 comptime CLAMPED = 2  # gpt-oss: a sharper silu, both halves held within 7, and 1 added to the second
 
+comptime SITU = 3  # Inkling: both halves held within a size by tanh, 4 and 25, and the first times its sigmoid
+
+
+@always_inline
+def _held(x: SIMD[DType.float32, 8], most: Float32) -> SIMD[DType.float32, 8]:
+    """most * tanh(x / most)."""
+    return most - 2 * most / (exp(x * (2 / most)) + 1)
+
 
 @always_inline
 def _swiglu[ACT: Int](x: SIMD[DType.float32, 8], up: SIMD[DType.float32, 8]) -> SIMD[DType.float32, 8]:
     comptime if ACT == CLAMPED:
         var a = min(x, 7)
         return a / (1 + exp(-1.702 * a)) * (min(max(up, -7), 7) + 1)
+    comptime if ACT == SITU:
+        return _held(x, 4) / (1 + exp(-x)) * _held(up, 25)
     comptime if ACT == GELU:  # tanh(a) = 1 - 2 / (exp(2a) + 1)
         return x * (1 - 1 / (exp(1.5957691216057308 * (x + 0.044715 * x * x * x)) + 1)) * up
     return x / (1 + exp(-x)) * up

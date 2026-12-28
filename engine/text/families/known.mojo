@@ -3,6 +3,7 @@
 from text.families.family import Family
 from text.families.gemma import gemma
 from text.families.gpt_oss import gpt_oss
+from text.families.inkling import inkling
 from text.families.lfm import lfm
 from text.families.qwen import qwen
 
@@ -16,4 +17,6 @@ def family_of(name: String) raises -> Family:
         return qwen()
     if name == "lfm":
         return lfm()
+    if name == "inkling":
+        return inkling()
     raise Error("this engine does not know models of the family ", name)

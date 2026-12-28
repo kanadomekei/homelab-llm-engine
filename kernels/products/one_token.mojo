@@ -162,7 +162,8 @@ def _gemv_whole[
     """`_gemv_floats` for the 4-bit forms without FLOATS, in whole numbers. `src` comes from `_round_kernel`, `stride` bytes a row.
 
     One instruction multiplies four pairs, where floats take one for each.
-    `bias` holds a number to add to each output column, if Form is BIASED. It is not read otherwise.
+    `bias` holds a number to add to each output column, if Form is BIASED, or the one that multiplies them, if it is TIMES. It is not
+    read otherwise.
     """
     comptime assert Form.BITS == 4
     comptime assert MOE_COLUMNS == 8, "one thread of eight ends with each result"
@@ -188,10 +189,16 @@ def _gemv_whole[
                 var codes = Group(0)
                 comptime for i in range(4):
                     codes[i] = words[i]
-                var w = Form.stored(codes)
+                var two = Form.scale(scales, k // 32, n0 + j, part)
+                var w: Group
+                comptime if Form.HALVES:
+                    var by: Float32
+                    w, by = Form.evened(codes, two)
+                    two[0] = by
+                else:
+                    w = Form.stored(codes)
                 comptime for i in range(8):
                     dot = dp4a_s8(x[i], w[i], dot)
-                var two = Form.scale(scales, k // 32, n0 + j, part)
                 comptime if Form.LESS:
                     comptime assert Form.PLUS == 0
                     acc[j] = scale.fma(Float32(dot) * two[0] - Float32(sum) / 8 * two[1], acc[j])
@@ -210,6 +217,8 @@ def _gemv_whole[
         if lane < MOE_COLUMNS:
             comptime if Form.BIASED:
                 acc[0] += bias[unsafe_offset=n0 + lane]
+            comptime if Form.TIMES:
+                acc[0] *= bias[]
             dst[unsafe_offset=at * n + n0 + lane] = acc[0].cast[dtype]()
 
 

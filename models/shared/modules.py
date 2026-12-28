@@ -17,6 +17,7 @@ from models.shared.layers import (
     F32,
     I8,
     MXFP4,
+    NVFP4,
     Q4_0,
     U8,
     attend,
@@ -29,14 +30,15 @@ from models.shared.layers import (
 )
 
 
-def packed(rows, columns):
-    """The shape of a 4-bit matrix with its scales, in bytes."""
-    return [rows, columns * 9 // 16]
+def packed(rows, columns, bits=4):
+    """The shape of a 4-bit or 8-bit matrix with its scales, in bytes."""
+    return [rows, columns * (2 * bits + 1) // 16]
 
 
-def expert_shapes(c):
-    """An expert's two matrices: gate above up, and down."""
-    return packed(2 * c.ffn, c.dim), packed(c.dim, c.ffn)
+def expert_shapes(c, l):
+    """The two matrices of an expert of layer l: gate above up, and down."""
+    bits = 8 if l in c.in_8_bits else 4
+    return packed(2 * c.ffn, c.dim, bits), packed(c.dim, c.ffn, bits)
 
 
 # Our operations, as modules call them
@@ -83,11 +85,12 @@ def cached_experts(
     c,
     act,
     form,
+    out,
 ):
     pools, hosts, index = [pool_a, pool_b], [host_a, host_b], index.cast(DType.int32)
     extra = [extra_a, extra_b]
     y = moe_while_copying(x.cast(BF), weight, index, l, state, pools, hosts, extra, c, act=act, form=form)
-    return y.cast(F32)
+    return y.cast(out)
 
 
 # The parts
@@ -158,19 +161,28 @@ class Attention(Module):
 class CachedExperts(Module):
     """The experts from the cache. `router` says for every token which of them it uses, and how much of each."""
 
-    def __init__(self, router, l, c, act, form=Q4_0):
-        """`act` is the experts' activation. `form`: that of their weights. With MXFP4, both matrices have biases."""
+    def __init__(self, router, l, c, act, form=Q4_0, out=F32):
+        """`act` is the experts' activation. `form`: that of their weights. With MXFP4, both matrices have biases. With NVFP4, each
+        expert has a number for each matrix that multiplies its products.
+        """
         super().__init__()
         self.router = router
-        self.l, self.c, self.act, self.form = l, c, act, form
+        self.l, self.c, self.act, self.form, self.out = l, c, act, form, out
         if form == MXFP4:
             self.gate_up_bias = Tensor.zeros([c.experts, 2 * c.ffn], dtype=F32)
             self.down_bias = Tensor.zeros([c.experts, c.dim], dtype=F32)
+        if form == NVFP4:
+            self.gate_up_scale = Tensor.zeros([c.experts, 1], dtype=F32)
+            self.down_scale = Tensor.zeros([c.experts, 1], dtype=F32)
 
     def forward(self, x, conversation, asks=None):
         """`asks`: what the router looks at, if not `x`."""
         index, weight = self.router(x if asks is None else asks)
         at, one = conversation, conversation.one
-        bias = (self.gate_up_bias, self.down_bias) if self.form == MXFP4 else (one, one)
+        bias = one, one
+        if self.form == MXFP4:
+            bias = self.gate_up_bias, self.down_bias
+        if self.form == NVFP4:
+            bias = self.gate_up_scale, self.down_scale
         places = at.state, *at.experts[self.l]
-        return cached_experts(x, weight, index, *places, *bias, self.l, self.c, self.act, self.form)
+        return cached_experts(x, weight, index, *places, *bias, self.l, self.c, self.act, self.form, self.out)

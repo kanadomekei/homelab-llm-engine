@@ -63,9 +63,44 @@ READ = {
             [[CALL, "f"], [ARGUMENTS, '{"a": 1}']],
         ),
         ("</think><|tool_call_start|>nonsense<|tool_call_end|>ok", [[ANSWER, "ok"]]),
-    ]
+    ],
+    "inkling": [
+        (
+            "<|message_model|><|content_thinking|>Hm.\n<|end_message|><|message_model|><|content_text|>Yes.<|end_message|><|content_model_end_sampling|>",
+            [[THINK, "Hm.\n"], [ANSWER, "Yes."]],
+        ),
+        ("<|message_model|><|content_text|>天気🌧️です<|end_message|>", [[ANSWER, "天気🌧️です"]]),
+        ("<|message_model|><|content_thinking|>Still thinking 天", [[THINK, "Still thinking 天"]]),
+        (
+            '<|message_model|><|content_thinking|>a<|end_message|><|message_model|>weather<|content_invoke_tool_json|>{"name":"weather","args":{"city":"Oslo","days":3}}<|end_message|><|content_model_end_sampling|>',
+            [[THINK, "a"], [CALL, "weather"], [ARGUMENTS, '{"city": "Oslo", "days": 3}']],
+        ),
+        (
+            '<|message_model|><|content_text|>One moment.<|end_message|><|message_model|>now<|content_invoke_tool_json|>{"name":"now","args":{}}<|end_message|><|message_model|>f<|content_invoke_tool_json|>{"name":"f","args":{"a":[1,null,"天 \\"}"]}}<|end_message|><|message_model|><|content_text|>Done',
+            [
+                [ANSWER, "One moment."],
+                [CALL, "now"],
+                [ARGUMENTS, "{}"],
+                [CALL, "f"],
+                [ARGUMENTS, '{"a": [1, null, "天 \\"}"]}'],
+                [ANSWER, "Done"],
+            ],
+        ),
+        (  # cut off
+            '<|message_model|><|content_text|>So:<|end_message|><|message_model|>f<|content_invoke_tool_json|>{"name":"f","args":{"a":',
+            [[ANSWER, "So:"]],
+        ),
+        (
+            "<|message_model|>f<|content_invoke_tool_json|>nonsense<|end_message|><|message_model|><|content_text|>ok",
+            [[ANSWER, "ok"]],
+        ),
+    ],
 }
-BEGIN = {"lfm": "<|tool_call_start|>[weather(", "qwen": "\n\n<tool_call>\n<function=weather>\n"}
+BEGIN = {
+    "inkling": '<|message_model|>weather<|content_invoke_tool_json|>{"name":"weather","args":',
+    "lfm": "</think><|tool_call_start|>[weather(",
+    "qwen": "</think>\n\n<tool_call>\n<function=weather>\n",
+}
 
 
 class Generation(jinja2.ext.Extension):
@@ -124,7 +159,7 @@ def main(gguf, tokenizer, name):
         "encode": [[text, encode(text)] for text, _ in source["encode"]],
         "chat": [[*case[:3], *chat(*case[:3])] for case in source["chat"]],
         "read": read,
-        "begin": [[prompt, encode("</think>" + BEGIN[kind.style])]],
+        "begin": [[prompt, encode(BEGIN[kind.style])]],
     }
     path = CASES / f"{name}.json"
     path.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))

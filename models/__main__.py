@@ -142,7 +142,7 @@ def main(path, out, *settings):
         "words": tensor("token_embd.weight"),
         "words_scale": float(e.words_scale),
         "pairs": pairs,
-        "expert_shapes": [list(s) for s in expert_shapes(c)],
+        "expert_shapes": [[list(s) for s in expert_shapes(c, l)] for l in range(c.without, c.layers)],
         "expert_files": [
             [[tensor(n) for n in names] for names in e.expert_files(l)] for l in range(c.layers)
         ],

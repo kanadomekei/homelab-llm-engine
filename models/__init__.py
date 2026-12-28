@@ -9,6 +9,7 @@ FAMILIES = {
     "qwen35moe": ("qwen36", "Qwen36"),
     "qwen4exp": ("qwen4", "Qwen4"),
     "lfm2moe": ("lfm25", "Lfm25"),
+    "inkling2_loop": ("inkling", "Inkling"),
 }
 
 

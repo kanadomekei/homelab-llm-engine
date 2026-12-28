@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::Problem;
 
-pub const VERSION: u64 = 6; // of prepared models: format/shared.json
+pub const VERSION: u64 = 7; // of prepared models: format/shared.json
 
 /// `ready.json`, which models/ writes last: without it a folder is not complete.
 pub struct Ready {

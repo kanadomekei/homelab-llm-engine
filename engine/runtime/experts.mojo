@@ -41,11 +41,11 @@ struct Experts(Movable):
         self.state.enqueue_fill(0)
         self.here = List[Here]()
         self.there = List[There]()
-        for _ in range(len(about.expert_files)):
+        for l in range(len(about.expert_files)):
             for part in range(2):
-                self.here.append(gpu.enqueue_create_buffer[DType.uint8](slots * about.expert_bytes(part)))
+                self.here.append(gpu.enqueue_create_buffer[DType.uint8](slots * about.expert_bytes(l, part)))
             for part in range(2):
-                self.there.append(gpu.enqueue_create_host_buffer[DType.uint8](about.experts * about.expert_bytes(part)))
+                self.there.append(gpu.enqueue_create_host_buffer[DType.uint8](about.experts * about.expert_bytes(l, part)))
 
     def read(self, about: Model) raises:
         read_experts(about, self.there)
@@ -58,10 +58,10 @@ struct Experts(Movable):
         var out = List[Lent]()
         for i in range(0, len(self.here), 2):
             for part in range(2):
-                ref shape = about.expert_shapes[part]
+                ref shape = about.expert_shapes[i // 2][part]
                 out.append(Lent(Int(self.here[i + part].unsafe_ptr()), [self.slots, shape[0], shape[1]], U8))
             for part in range(2):
-                ref shape = about.expert_shapes[part]
+                ref shape = about.expert_shapes[i // 2][part]
                 out.append(Lent(Int(self.there[i + part].unsafe_ptr()), [about.experts, shape[0], shape[1]], U8, on_host=True))
         return out^
 
@@ -88,9 +88,10 @@ def read_experts(about: Model, experts: List[There]) raises:
     def read_some(worker: Int) {imm}:
         try:
             var largest = 0
-            for parts in about.expert_files[0]:
-                for t in parts:
-                    largest = max(largest, t.rows // about.experts * t.row_bytes())
+            for both in about.expert_files:
+                for parts in both:
+                    for t in parts:
+                        largest = max(largest, t.rows // about.experts * t.row_bytes())
             var room = Room(largest)
             for job in range(worker, jobs, READERS):
                 var e = job % about.experts
@@ -105,7 +106,7 @@ def read_experts(about: Model, experts: List[There]) raises:
                     var blocks = t.rows // about.experts * t.row_blocks()
                     var n = blocks * block(t.kind)[1]
                     var raw = files[t.file].read_near(room.address, n, t.place + e * n)
-                    if not raw or not pack(t.kind, raw, blocks, Int(experts[2 * l + part].unsafe_ptr()) + e * about.expert_bytes(part), first, all):
+                    if not raw or not pack(t.kind, raw, blocks, Int(experts[2 * l + part].unsafe_ptr()) + e * about.expert_bytes(l, part), first, all):
                         Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bad_at)[unsafe_offset=worker] = 1
                         return
                     first += blocks

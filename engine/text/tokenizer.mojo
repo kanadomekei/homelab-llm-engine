@@ -69,6 +69,7 @@ struct Tokenizer(Movable):
     var is_mark_: List[Bool]
     var marks: List[List[Int]]  # those that begin with a byte, the longest first
     var merges: PairTable
+    var wholes: Dict[String, Int]  # words that are one token, though joining their parts would not lead to it
     var bytes: List[Int]  # the token of each byte
     var letters: Dict[Int, Int]  # the token of a letter, for models that begin with letters
     var cutter: Optional[Cutter]
@@ -94,6 +95,7 @@ struct Tokenizer(Movable):
         self.bytes = List[Int]()
         for x in numbers("bytes"):
             self.bytes.append(Int(x))
+        self.wholes = Dict[String, Int]()
         self.letters = Dict[Int, Int]()
         var pairs = numbers("letters")
         for i in range(0, len(pairs), 2):
@@ -109,6 +111,7 @@ struct Tokenizer(Movable):
             self.answer_ends.append(about["answer_ends"][i].number)
         self.usual = about["usual"]
         var marks = numbers("marks")
+        var wholes = numbers("whole_words") if "whole_words" in arrays else numbers("marks")[:0]
         self.file = file^
         self.is_mark_ = List[Bool](length=len(self.ends_of), fill=False)
         self.marks = List[List[Int]]()
@@ -123,6 +126,8 @@ struct Tokenizer(Movable):
                 while i < len(same) and len(self.word(same[i])) >= len(word):
                     i += 1
                 same.insert(i, Int(x))
+        for x in wholes:
+            self.wholes[text_of(self.word(Int(x)))] = Int(x)
 
     # Tokens to text
 
@@ -230,6 +235,12 @@ struct Tokenizer(Movable):
         var i = 0
         while i < len(t.all):
             var end = self.family.cut(self.cutter.value(), t, i)
+            if len(self.wholes):
+                var whole = self.wholes.get(text_of(Span(made)[t.begins[i] : t.begins[end]]), NO_TOKEN)
+                if whole != NO_TOKEN:
+                    out.append(whole)
+                    i = end
+                    continue
             var piece = List[Int](capacity=t.begins[end] - t.begins[i])
             for b in Span(made)[t.begins[i] : t.begins[end]]:
                 piece.append(self.bytes[Int(b)])
@@ -272,7 +283,7 @@ struct Tokenizer(Movable):
 
     def instead_of_answer(self, tools: Bool) -> Tuple[Int, Int]:
         """The marks of a thought and of a call, if they can come in the place of an answer's first word, else -1."""
-        if self.family.headers:
+        if self.family.headers or self.family.message:
             return (-1, -1)
         return (self.mark(self.family.thought[0]) if self.family.may_think_first else -1, self.mark(self.family.call[0]) if tools else -1)
 

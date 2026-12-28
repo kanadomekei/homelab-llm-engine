@@ -30,6 +30,7 @@ class Sizes:
     window = 0  # so many tokens the layers with a window see
     without = 0  # so many layers at the beginning have no experts
     beside = 0  # numbers that come with every token, after its row of the word table
+    in_8_bits = ()  # layers whose experts have 8 bits and not 4
     fp8_kv = False  # conversations are kept in 8 bits (e4m3fn), which takes half the VRAM
 
     def __init__(self, f, layers=None):
@@ -133,6 +134,10 @@ class Model:
         name = "blk.{}.ffn_{}_exps.weight".format
         return [name(l, "gate"), name(l, "up")], [name(l, "down")]
 
+    def pack_expert(self, raw, kind):
+        """The rows of an expert's matrix from the file's layout, `kind`, to the kernels'."""
+        return self.pack(raw)
+
     def pairs(self, tensor):
         """How the engine finds the numbers that come with every token (`beside`), if there are any. `tensor` says where one is."""
         return None
@@ -183,10 +188,11 @@ class Model:
         def memory(m):
             return BufferType(*m.described(c, self.length, CHUNK), GPU)
 
-        experts = [
-            *(BufferType(U8, [self.slots, *s], GPU) for s in expert_shapes(c)),
-            *(TensorType(U8, [c.experts, *s], DeviceRef.CPU()) for s in expert_shapes(c)),
-        ]
+        def experts(l):
+            shapes = expert_shapes(c, l)
+            yield from (BufferType(U8, [self.slots, *s], GPU) for s in shapes)
+            yield from (TensorType(U8, [c.experts, *s], DeviceRef.CPU()) for s in shapes)
+
         return [
             TensorType(F32, ["tokens", c.dim + c.beside], GPU),
             TensorType(DType.uint32, [2], GPU),
@@ -197,5 +203,5 @@ class Model:
             *map(memory, c.memories),
             BufferType(DType.int32, [c.layers, self.state], GPU),
             TensorType(F32, [1, 1], GPU),
-            *experts * (c.layers - c.without),
+            *(place for l in range(c.without, c.layers) for place in experts(l)),
         ]

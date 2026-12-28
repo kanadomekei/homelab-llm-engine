@@ -30,8 +30,8 @@ def main() raises:
     say(agreed["prepared"].number == VERSION, "the version of prepared models")
     say(names(agreed["engine_settings"]) == [String(x) for x in materialize[KNOWN]()], "settings")
     say(names(agreed["memories"]) == [String(layers.ALL), String(layers.WINDOW), String(layers.FIXED)], "kinds of memories")
-    say(names(agreed["activations"]).index("silu") == numbers.SILU and names(agreed["activations"]).index("gelu") == numbers.GELU and names(agreed["activations"]).index("clamped") == numbers.CLAMPED, "activations")
-    say(names(agreed["weights"]).index("q4_0") == weights.Q4_0 and names(agreed["weights"]).index("mxfp4") == weights.MXFP4 and names(agreed["weights"]).index("q4_k") == weights.Q4_K, "forms of weights")
+    say(names(agreed["activations"]).index("silu") == numbers.SILU and names(agreed["activations"]).index("gelu") == numbers.GELU and names(agreed["activations"]).index("clamped") == numbers.CLAMPED and names(agreed["activations"]).index("situ") == numbers.SITU, "activations")
+    say(names(agreed["weights"]).index("q4_0") == weights.Q4_0 and names(agreed["weights"]).index("mxfp4") == weights.MXFP4 and names(agreed["weights"]).index("q4_k") == weights.Q4_K and names(agreed["weights"]).index("nvfp4") == weights.NVFP4 and names(agreed["weights"]).index("q8_0") == weights.Q8_0, "forms of weights")
     say(agreed["delta"]["heads"].number == delta.HEADS and agreed["delta"]["keys"].number == delta.KEYS and agreed["delta"]["head"].number == delta.D, "sizes of linear attention")
     say(agreed["cache_state"].number == STATE_WIDTH, "the cache's state")
     for style in names(agreed["styles"]):

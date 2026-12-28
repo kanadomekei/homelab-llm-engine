@@ -35,7 +35,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 
 ### 今の制限
 **対応モデル以外には、llama.cpp を勧めます。**
-- 普段使えるのは、Qwen3.6-35B-A3B、Qwen4-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4Bの4つ。5つ目のLFM2.5-24B-A2Bは、試験用に作ったファイルで動いた段階（[記録](docs/log/lfm25.md)）。扱えるのは文章だけで、画像は扱えない。
+- 普段使えるのは、Qwen3.6-35B-A3B、Qwen4-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4B、Inkling 2 Miniの5つ。6つ目のLFM2.5-24B-A2Bは、試験用に作ったファイルで動いた段階（[記録](docs/log/lfm25.md)）。扱えるのは文章だけで、画像は扱えない。
 - NVIDIAのGPUだけ（ただし GPU 固有命令は `kernels/products/arch.mojo` の 2 箇所に隔離済み）。試したのはRTX 4070だけ。
 - Qwen4は、llama.cppとの答えのずれがほかのモデルより大きい（最有力の言葉の一致が96%、ほかは97.4〜99%）。エンジンの誤りではなく、Qwen4がごく小さな丸めの差に敏感なため。llama.cppも、読み方を変えると自分自身と同じだけずれる（[記録](docs/log/qwen4.md)）。
 - 質問には1つずつ順番に答える。
@@ -50,6 +50,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 - gpt-oss-20b: [ggml-org/gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF) の `gpt-oss-20b-MXFP4.gguf`
 - Gemma 4: `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf`
 - Qwen3.6（RAM 32GBが必要）: [ggml-org/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF) の `Qwen3.6-35B-A3B-Q4_K_M.gguf`
+- Inkling 2 Mini: [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) の `Inkling-2-Mini-UD-Q4_K_M.gguf`（16.6GB）。書く速さは llama.cpp と同じくらい、読む速さは約1.7倍（[記録](docs/log/inkling.md)）
 - Qwen4（RAM 32GB・NVMe SSD推奨）: `Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf`（3分割GGUF）
 
 **最初に1回だけ、モデルを置いているフォルダを教える**（いくつでも並べられます。あとは `pixi run models` で一覧が見られます）:
@@ -163,16 +164,18 @@ pixi.toml     道具の版と、命令の一覧
 | `pointers.mojo` | GPUカーネル呼び出し用のポインタ変換と MAX `Workspace`（一時領域）の共通ヘルパー |
 | `experts/state.mojo`、`lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
 | `experts/order.mojo`、`moe.mojo`、`join.mojo` | 仕事をエキスパートごとに並べる、エキスパートを運びながら計算する、その答えを足し合わせる |
-| `products/weights.mojo`、`arch.mojo` | **重みの形式**（Q4_0、MXFP4、Q4_K、8bit）と、GPU固有命令の隔離先（`dp4a_s8`、`mma_s8`、`byte_permute`） |
+| `products/weights.mojo`、`arch.mojo` | **重みの形式**（Q4_0、MXFP4、NVFP4、Q4_K、8bit）と、GPU固有命令の隔離先（`dp4a_s8`、`mma_s8`、`byte_permute`） |
 | `products/many_tokens.mojo` | 行列専用の回路（Tensor Core）と `TileTensor` で、たくさんのトークンをまとめて掛け算する |
 | `products/one_token.mojo` | 1トークンの掛け算 |
 | `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
 | `attention/step.mojo`、`tiles.mojo`、`turn.mojo`、`chosen.mojo` | 注意機構の入り口・計算・準備（BF16 / FP8 KVキャッシュ対応）、Qwen4の選択的注意機構 |
+| `attention/hold.mojo` | Inklingの注意機構の準備。位置で回す代わりに、長さをそろえ、「どの距離を重く見るか」を出す |
+| `mixing/states.mojo`、`tokens.mojo` | Inklingの2つの混ぜ合わせ。前のブロックや前の周の結果から、直前の3トークンから |
 | `attention/delta.mojo`、`products/mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
 
 | `models/` | 内容 |
 |---|---|
-| `families/gemma4.py`、`gpt_oss.py`、`qwen36.py`、`qwen4.py`、`lfm25.py` | そのモデルだけのもの。大きさ、層の組み立て、重みの名前 |
+| `families/gemma4.py`、`gpt_oss.py`、`qwen36.py`、`qwen4.py`、`lfm25.py`、`inkling.py` | そのモデルだけのもの。大きさ、層の組み立て、重みの名前 |
 | `families/qwen.py` | Qwen3.6とQwen4に共通のもの |
 | `__main__.py` | 設計図と重みを、エンジンが読む形で保存する |
 | `shared/model.py`、`modules.py`、`layers.py` | どのモデルにも共通の骨組み（大きさ、層を順に通る道、重みを入れてグラフにする）、層の部品、GPUの計算の呼び出し |
@@ -196,7 +199,7 @@ pixi.toml     道具の版と、命令の一覧
 | `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 1分 |
 | `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms places template text answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
 | `pixi run -e light check-light` | そのうち、MojoもGPUも要らないもの。GitHubも、変更のたびにこれを動かす（`.github/workflows/check.yml`） | 1分 |
-| `pixi run test-operations` | GPUの計算を1つずつ、NumPyの素直な計算と比べる（注意機構、選択、線形の注意機構、エキスパートの置き場、MLP）。モデルは要らない。`kernels/` を変えたらこれ | 1分 |
+| `pixi run test-operations` | GPUの計算を1つずつ、NumPyの素直な計算と比べる（注意機構、混ぜ合わせ、選択、線形の注意機構、エキスパートの置き場、MLP）。モデルは要らない。`kernels/` を変えたらこれ | 1分 |
 | `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で。置き場所が分からず検査しなかったモデルは、名前を出す | 30秒 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
 | `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 30秒 |
