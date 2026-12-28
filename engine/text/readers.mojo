@@ -65,7 +65,8 @@ struct AnswerReader(Movable):
         return not self.inside and self.kind == ANSWER
 
     def thinking(self) -> Bool:
-        return self.kind == THINKING
+        """Whether the next token belongs to a thought, if it does not end it."""
+        return not self.inside and self.kind == THINKING
 
     def add(mut self, tok: Tokenizer, token: Int) raises -> List[Piece]:
         if self.family.headers:

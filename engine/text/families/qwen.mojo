@@ -9,6 +9,7 @@ from text.pieces import *
 def qwen() -> Family:
     return Family(
         thought=("<think>", "</think>"),
+        end_thought=("</think>\n\n", "</think>\n\n"),
         call=("<tool_call>", "</tool_call>"),
         cut=cut,
         begin_call=begin_call,

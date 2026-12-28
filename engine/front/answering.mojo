@@ -9,6 +9,7 @@ from runtime.engine import Engine
 from runtime.reading import Reading
 from runtime.runner import TRIED
 from text.forms import Form
+from text.limit import ThoughtLimit
 from text.picking import Logits, Picker
 from text.readers import AnswerReader, Piece
 from text.tokenizer import Tokenizer
@@ -20,6 +21,7 @@ struct Answering(Movable):
     var form: Optional[Form]  # what the answer must look like
     var openings: List[List[Int]]  # the answer must begin with one of these
     var reader: AnswerReader
+    var limit: ThoughtLimit
     var marks: Tuple[Int, Int]  # of a thought and of a call, if they can come before the answer
     var drafts: Drafts
     var written: List[Int]
@@ -40,7 +42,9 @@ struct Answering(Movable):
         tools: Value = Value(),
         var form: Optional[Form] = None,
         var openings: List[List[Int]] = [],
+        thought: Int = -1,
     ) raises:
+        """`thought`: tokens to think at most, -1 for any number."""
         self.began = seconds()
         self.first = self.began
         self.picker = picker^
@@ -48,6 +52,7 @@ struct Answering(Movable):
         self.openings = openings^
         self.reader = AnswerReader(tok, ids, tools)
         self.reader.can_call = tools.true()
+        self.limit = ThoughtLimit(thought)
         self.marks = tok.instead_of_answer(tools.true())
         self.drafts = Drafts(e.draft_cost())
         self.written = List[Int]()
@@ -102,13 +107,18 @@ struct Answering(Movable):
         self.written.append(token)
         self.complete = tok.is_end(token)
         self.finished = self.complete or len(self.written) >= self.most or self.tokens() + len(self.written) > length
-        return self.reader.add(tok, token)
+        var out = self.reader.add(tok, token)
+        self.limit.note(tok, self.reader)
+        return out^
 
     def rest(mut self, tok: Tokenizer) raises -> List[Piece]:
         """What was held back until the end."""
         return self.reader.end(tok)
 
     def pick(mut self, e: Engine, tok: Tokenizer, logits: Logits, likeliest: Int) raises -> Int:
+        var ours = self.limit.next()
+        if ours >= 0:
+            return ours
         if len(self.openings):
             var n = len(self.written)
             var best = -1

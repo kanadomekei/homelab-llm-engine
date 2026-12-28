@@ -179,6 +179,34 @@ check(
     none.message.content,
 )
 
+# a limit for thoughts
+hard = "How many prime numbers are there between 100 and 200? Check every number. End with the number."
+cut = ask(hard, reasoning_effort="high", max_tokens=1000, extra_body={"thinking_token_budget": 60}).choices[0]
+thought = cut.message.reasoning_content or ""
+check("a long thought is ended", "I have thought enough" in thought and len(thought) < 600, thought[-160:])
+check("and the answer comes", bool(cut.message.content), cut.message.content)
+cut = ask(hard, reasoning_effort="high", max_tokens=400, extra_body={"thinking_token_budget": 5000}).choices[
+    0
+]
+check("also where max_tokens is less than the limit", bool(cut.message.content), cut.message.content)
+said = ask(question, tools=tools, reasoning_effort="high", extra_body={"thinking_token_budget": 5}).choices[0]
+check("and a call can follow", said.finish_reason == "tool_calls", said.message)
+form = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "n",
+        "schema": {
+            "type": "object",
+            "properties": {"n": {"type": "integer"}},
+            "required": ["n"],
+            "additionalProperties": False,
+        },
+    },
+}
+made = ask(hard, reasoning_effort="high", response_format=form, extra_body={"thinking_token_budget": 60})
+made = made.choices[0].message.content
+check("and a fixed form", isinstance(json.loads(made)["n"], int), made)
+
 # two conversations in turns
 long = "Remember this list: " + ", ".join(f"item {n} is {n * 37 % 101}" for n in range(400)) + ". "
 first = [{"role": "user", "content": long + "What is item 3? Only the number."}]

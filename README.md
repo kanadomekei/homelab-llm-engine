@@ -81,6 +81,7 @@ pixi run serve
 - **道具の呼び出し**（`tools`、`tool_choice`）と、**決まった形の答え**（`response_format` の `json_object` と `json_schema`）が使えます。JSONの形のうち、`pattern` や `minimum` などは未対応で、使うと理由を付けて断ります。空の `enum` のように、どんな答えも合わない形も断ります。
 - `max_tokens`、`stop`、`temperature`、`top_k`、`top_p`、`min_p`、`seed`、`reasoning_effort` に対応しています。指定しないと、モデルのファイルにある推奨値で選びます。`temperature` を0にすると、いつも最有力の言葉を選びます。
 - 考えは、答えと分けて `reasoning_content` に入れます。Gemma 4は、`reasoning_effort` を付けたときだけ考えます。Qwen3.6はいつも考え、`none` を付けたときだけ考えません。
+- **考える長さの上限**は、窓口全体なら `--think-limit`、依頼ごとなら `thinking_token_budget`（または `thinking_budget_tokens`）で決めます。依頼の値が優先です。上限に来ると、エンジンが考えを終わらせ、そこまでの考えをもとにモデルが答えを書きます。`max_tokens` があるときは、答えの分を残すため、上限をその4分の3までにします。
 
 どちらも、次の設定ができます。`--length` `--vram` `--keep` `--disk` `--spec` はエンジンを起動するときの設定なので、チャットに付けると、窓口を使わずに自分でエンジンを起動します。
 
@@ -92,6 +93,7 @@ pixi run serve
 | `--vram` | 使うVRAMの上限（MiB） | 空いている分から300を引いた量 |
 | `--temperature`（チャットだけ） | 言葉の選び方の幅。0なら、いつも最有力の言葉 | モデルの推奨値 |
 | `--think`（チャットだけ） | `off` は考えずに答える、`on` は考えてから答える。gpt-ossは考えるのをやめられないので、`off` でも少し考える | モデルの普段どおり |
+| `--think-limit` | 考える長さの上限（トークン）。考えすぎて答えが出ないときに付ける。難しいコードなら `8000` くらい。短いほど早く答えるが、間違いが増える | 上限なし |
 | `--keep` | 離れている会話を覚えておくRAM（MiB） | 空いているRAMから自動（最大2048） |
 | `--disk` | 最近の会話（モデルごとに4つまで）を、静かになったときとエンジンが止まるときにSSDへ保存し、次に起動したときに使うか（`on` / `off`、または保存先のフォルダー） | 窓口は `on`、チャットは `off` |
 | `--spec` | 前に出た言葉の並びから続きを予想し、まとめて確かめるか（`on` / `off`）。得にならない文章では、自分で休む | `on` |
@@ -147,6 +149,7 @@ pixi.toml     道具の版と、命令の一覧
 | `memory/conversations.mojo` | **会話の記憶**。決まったとおりに、VRAM・RAM・SSDの間でデータを動かす |
 | `memory/layers.mojo`、`disk.mojo` | 層の種類ごとの出し入れ、SSDのファイル |
 | `text/tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語分割・Unicode正規化 |
+| `text/limit.mojo` | 長すぎる考えを終わらせ、答えを書かせる |
 | `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
 | `text/grammar.mojo`、`schema.mojo`、`forms.mojo` | 決まった形（JSON）の文法、JSON Schemaを文法に直す、合う言葉だけに絞る |
 | `text/picking.mojo` | 次の言葉を選ぶ |

@@ -90,6 +90,7 @@ def start():
     command += ["--disk", str(ROOT / "data/tests/conversations")]  # not among the user's own
     if not REAL:
         env |= pretending
+        command += ["--think-limit", "10"]
     p = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     threading.Thread(target=lambda: said.extend(p.stdout), daemon=True).start()
     wait_for(lambda: p.poll() is not None or any("ready at" in s for s in said), 120)
@@ -169,6 +170,15 @@ try:
         r = send("POST", "/v1/chat/completions", question(now, "Please fail.", stream=True)).getresponse()
         text = r.read().decode()
         check("a stream that breaks off says so", '"error"' in text and "[DONE]" not in text, text)
+
+    if not REAL:
+
+        def thoughts(**more):
+            answer = call("POST", "/v1/chat/completions", question(now, "Please think.", **more))[1]
+            return answer["choices"][0]["message"]["reasoning_content"].count("hm")
+
+        many = thoughts(), thoughts(thinking_token_budget=3), thoughts(thinking_budget_tokens=15)
+        check("a limit for thoughts, the server's or the question's", many == (10, 3, 15), many)
 
     # Clients that leave
     c = send("POST", "/v1/chat/completions", question(now))

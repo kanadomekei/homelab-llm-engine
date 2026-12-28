@@ -9,7 +9,8 @@ struct Family(Copyable, Movable):
     """A new family is a file like the others here, and a line in known.mojo."""
 
     var thought: Tuple[String, String]  # the marks before and after a thought
-    var call: Tuple[String, String]  # and a call
+    var end_thought: Tuple[String, String]  # what stands between a thought and an answer, and between a thought and an answer or a call
+    var call: Tuple[String, String]  # the marks before and after a call
     var cut: def(Cutter, Letters, Int) thin -> Int  # where the word that begins at this letter ends
     var begin_call: def(String, Bool) thin -> String  # what a call of this tool begins with; whether a thought is still open
     var calls: def(String, Value) thin raises -> List[Piece]  # what was between the marks of a call; the tools' {name: {argument: schema}}
@@ -23,6 +24,7 @@ struct Family(Copyable, Movable):
         out self,
         *,
         var thought: Tuple[String, String],
+        var end_thought: Tuple[String, String],
         var call: Tuple[String, String],
         cut: def(Cutter, Letters, Int) thin -> Int,
         begin_call: def(String, Bool) thin -> String,
@@ -34,6 +36,7 @@ struct Family(Copyable, Movable):
         header: def(String) thin -> Tuple[Int, String] = no_header,
     ):
         self.thought = thought^
+        self.end_thought = end_thought^
         self.call = call^
         self.cut = cut
         self.begin_call = begin_call

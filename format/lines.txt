@@ -1,6 +1,6 @@
 < ready {"length": 32768}
-> ask 7 {"prompt": "Hi", "plain": [], "least": 1, "tools": [{"type": "function", "function": {"name": "weather", "description": "", "parameters": {}}}], "begin": ["weather"], "form": null, "most": 5, "temperature": 0.5, "top_k": 20, "top_p": 0.9, "min_p": 0.1, "seed": 3}
-> ask 8 {"prompt": "Hi", "plain": [], "least": 1, "tools": null, "begin": null, "form": {"schema": {"type": "object"}, "name": null, "description": null}, "most": null, "temperature": null, "top_k": null, "top_p": null, "min_p": null, "seed": null}
+> ask 7 {"prompt": "Hi", "plain": [], "least": 1, "tools": [{"type": "function", "function": {"name": "weather", "description": "", "parameters": {}}}], "begin": ["weather"], "form": null, "most": 5, "thought": 3, "temperature": 0.5, "top_k": 20, "top_p": 0.9, "min_p": 0.1, "seed": 3}
+> ask 8 {"prompt": "Hi", "plain": [], "least": 1, "tools": null, "begin": null, "form": {"schema": {"type": "object"}, "name": null, "description": null}, "most": null, "thought": null, "temperature": null, "top_k": null, "top_p": null, "min_p": null, "seed": null}
 > stop 7
 > leave 8
 < 7 begin {}

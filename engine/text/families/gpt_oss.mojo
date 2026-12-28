@@ -10,6 +10,7 @@ from text.pieces import *
 def gpt_oss() -> Family:
     return Family(
         thought=("<|start|>", "<|message|>"),  # of a header
+        end_thought=("<|end|><|start|>assistant<|channel|>final<|message|>", "<|end|><|start|>assistant"),
         call=("", ""),
         cut=cut,
         begin_call=begin_call,

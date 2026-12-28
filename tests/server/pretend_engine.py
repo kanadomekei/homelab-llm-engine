@@ -65,7 +65,7 @@ def answer(number, asked):
         return tell(number, "failed", TOO_LONG)
     tell(number, "begin", {})
     if "think" in text:
-        for _ in range(20):
+        for _ in range(min(20, asked["thought"] or 20)):
             time.sleep(0.02)
             tell(number, "thinking", "hm ")
     long = 300 if "story" in text else 60 if "Count" in text else 0

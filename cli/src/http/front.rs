@@ -36,7 +36,8 @@ type Answer = Response<Either<Full<Bytes>, Events>>;
 pub struct Front {
     root: PathBuf,
     key: String,
-    only: Option<Model>, // then it answers all questions, whatever model they name
+    only: Option<Model>,  // then it answers all questions, whatever model they name
+    thought: Option<u64>, // tokens to think at most, where a question does not say it
     thoughts: Rc<RefCell<Thoughts>>,
     pub engine: Rc<Engine>,
 }
@@ -61,8 +62,8 @@ fn status_of(why: &Failure) -> StatusCode {
 }
 
 impl Front {
-    pub fn new(root: PathBuf, key: String, only: Option<Model>, settings: Vec<String>) -> Front {
-        Front { engine: Engine::new(root.clone(), settings, false), root, key, only, thoughts: Rc::default() }
+    pub fn new(root: PathBuf, key: String, only: Option<Model>, thought: Option<u64>, settings: Vec<String>) -> Front {
+        Front { engine: Engine::new(root.clone(), settings, false), root, key, only, thought, thoughts: Rc::default() }
     }
 
     pub async fn answer(self: Rc<Self>, request: Request<Incoming>) -> Result<Answer, std::convert::Infallible> {
@@ -129,9 +130,13 @@ impl Front {
 
     /// Waits until the engine has begun to answer. If the client leaves meanwhile, hyper drops all this, and so the question.
     async fn begin(&self, model: Model, question: &Value) -> Result<(Question, Use, usize), Failure> {
+        let mut question = question.clone();
+        if question.is_object() && question["thought"].is_null() {
+            question["thought"] = self.thought.into();
+        }
         loop {
             let engine = self.start(model.clone()).await?;
-            let taken = engine.as_ref().expect("whoever has a share has an engine").ask(question).await;
+            let taken = engine.as_ref().expect("whoever has a share has an engine").ask(&question).await;
             self.engine.used();
             return match taken {
                 Taken::Begun { question, forgotten } => Ok((question, engine, forgotten)),
