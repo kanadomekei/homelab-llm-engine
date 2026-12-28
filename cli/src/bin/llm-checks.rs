@@ -72,7 +72,6 @@ const TO_WRITE: [&str; 3] = [
     "日本の四季について、300字くらいで説明してください。",
     "Invent a short story about a lighthouse.",
 ];
-const WORKING: Check = check("working", true, Given::Model); // no check but a measurement: only when named
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -89,7 +88,7 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
         [] => (CHECKS.iter().filter(|c| !c.gpu).collect(), models::ready(root)?),
         [model] => (CHECKS.iter().collect(), vec![models::find_file(root, model)?]),
         [model, names @ ..] => {
-            let one = |name: &String| CHECKS.iter().chain([&WORKING]).find(|c| c.name == name).ok_or_else(|| unknown(name));
+            let one = |name: &String| CHECKS.iter().find(|c| c.name == name).ok_or_else(|| unknown(name));
             (names.iter().map(one).collect::<Result<_, _>>()?, vec![models::find_file(root, model)?])
         }
     };
@@ -128,7 +127,7 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
 }
 
 fn unknown(name: &str) -> String {
-    let all: Vec<_> = CHECKS.iter().chain([&WORKING]).map(|c| c.name).collect();
+    let all: Vec<_> = CHECKS.iter().map(|c| c.name).collect();
     format!("there is no check \"{name}\"; there are: {}", all.join(", "))
 }
 
@@ -140,11 +139,7 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
     let mut programs = HashMap::new();
     let mut todo = vec![];
     for check in checks.iter().filter(|c| c.given != Given::Template) {
-        let from = if check.name == WORKING.name {
-            root.join("tools/new_model/working.mojo")
-        } else {
-            root.join(format!("tests/engine/test_{}.mojo", check.name))
-        };
+        let from = root.join(format!("tests/engine/test_{}.mojo", check.name));
         let program = out.join(format!("test_{}", check.name));
         let mut files = shared.clone();
         files.extend([root.join("tests/engine/follow.mojo"), from.clone()]);
@@ -265,7 +260,6 @@ mod tests {
         let mut ours: Vec<_> = CHECKS.iter().filter(|c| c.given != Given::Template).map(|c| format!("test_{}.mojo", c.name)).collect();
         ours.sort();
         assert_eq!(there, ours);
-        assert!(root.join("tools/new_model/working.mojo").exists());
     }
 
     #[test]
@@ -273,9 +267,10 @@ mod tests {
         let may_use = |folder: &str| match folder {
             "base" => vec!["base"],
             "memory" => vec!["base", "memory"],
-            "runtime" => vec!["base", "memory", "runtime"],
+            "device" => vec!["base", "device"],
+            "runtime" => vec!["base", "device", "memory", "runtime"],
             "text" => vec!["base", "text"],
-            _ => vec!["base", "memory", "runtime", "text", "front"],
+            _ => vec!["base", "device", "memory", "runtime", "text", "front"],
         };
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine");
         for file in prepared::mojo_files(&engine) {
@@ -286,6 +281,20 @@ mod tests {
                 if engine.join(used).is_dir() {
                     assert!(may_use(folder).contains(&used), "{} uses {used}", place.display());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn only_one_folder_of_the_kernels_is_for_one_maker() {
+        let kernels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kernels");
+        for file in prepared::mojo_files(&kernels) {
+            let place = file.strip_prefix(&kernels).unwrap().to_str().unwrap().to_string();
+            let text = fs::read_to_string(&file).unwrap();
+            let uses = |what: &str| text.lines().any(|line| !line.trim_start().starts_with('#') && line.contains(what));
+            if !place.starts_with("nvidia/") {
+                assert!(!uses("inlined_assembly") && !uses("compute.mma"), "{place} has instructions of one maker's GPUs");
+                assert!(["device.mojo", "products/bytes.mojo"].contains(&place.as_str()) || !uses("nvidia."), "{place} uses kernels/nvidia/ itself");
             }
         }
     }

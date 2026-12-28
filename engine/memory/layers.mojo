@@ -16,7 +16,7 @@ comptime Here = DeviceBuffer[DType.uint8]
 comptime There = HostBuffer[DType.uint8]
 
 
-comptime ALL = "all"  # the kinds, as models/shared/memories.py writes them
+comptime ALL = "all"  # the kinds, as models/parts/memories.py writes them
 comptime WINDOW = "window"
 comptime FIXED = "fixed"
 

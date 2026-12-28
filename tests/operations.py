@@ -18,8 +18,8 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import BufferType, DeviceRef, Graph, TensorType
 
-from models.shared.agreed import AGREED
-from models.shared.layers import (
+from models.agreed import AGREED
+from models.parts.layers import (
     BF,
     CLAMPED,
     DELTA_HEAD,
@@ -495,8 +495,9 @@ class Slots:
         assert not waiting
 
 
-def experts(name, form, act, most):
-    layers, layer, slots, dim, ffn = 2, 1, 12, 512, 256
+def experts(name, form, act, most, all_here=False):
+    """`all_here`: every expert has a slot from the beginning, as the engine does it where they fit; then those in RAM must not be read."""
+    layers, layer, slots, dim, ffn = 2, 1, 32 if all_here else 12, 512, 256
     c = SimpleNamespace(experts=32, k=4, dim=dim, ffn=ffn)
     shapes, per = ((2 * ffn, dim), (dim, ffn)), 17 if form == Q8_0 else 9
     hosts, plain = [], []
@@ -514,6 +515,13 @@ def experts(name, form, act, most):
         plain = [p * b[..., None] for p, b in zip(plain, biases)]
     pools = [empty(U8, [slots, n, k * per // 16]) for n, k in shapes]
     state = put(np.zeros((layers, AGREED["cache_state"]), np.int32))
+    if all_here:
+        pools = [put(np.array(h.to_numpy())) for h in hosts]
+        full = np.zeros(state.shape, np.int32)
+        full[:, : c.experts] = np.arange(c.experts) + 1
+        state = put(full)
+        for h in hosts:
+            h.to_numpy()[:] = 0
     given = [
         TensorType(F32, ["tokens", dim], GPU),
         TensorType(F32, ["tokens", c.k], GPU),
@@ -546,7 +554,10 @@ def experts(name, form, act, most):
         should.use(set(index.ravel().tolist()), -(-min(c.experts, index.size) // slots))
         check(f"{name}, {tokens} tokens with {len(np.unique(index))} experts", away(y, right), most)
     rows = back(state)
-    n = 256  # kernels/state.mojo: owners, stamps, the clock, misses of the last call, needed, missed
+    if all_here:
+        check(f"{name}: none was copied", float(rows[:, 2 * 256 + 3].sum()), 1)
+        return
+    n = 256  # kernels/experts/state.mojo: owners, stamps, the clock, misses of the last call, needed, missed
     ours = rows[layer]
     same = (ours[:slots] - 1 == should.owner).all() and (ours[n : n + slots] == should.stamp).all()
     same &= (ours[2 * n], ours[2 * n + 2], ours[2 * n + 3]) == (should.clock, should.needed, should.missed)
@@ -566,6 +577,7 @@ def check_experts():
     experts("Q4_K with SiLU, as Qwen", Q4_K, SILU, 0.02)
     experts("NVFP4 with SiTU, as Inkling", NVFP4, SITU, 0.02)
     experts("8 bits with SiTU, as Inkling's last layers", Q8_0, SITU, 0.02)
+    experts("Q4_K, all in VRAM", Q4_K, SILU, 0.02, all_here=True)
 
 
 def check_dense():

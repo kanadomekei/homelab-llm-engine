@@ -2,7 +2,7 @@
 
 from std.sys import argv
 
-comptime KNOWN = ["data", "length", "vram", "keep", "disk", "spec"]  # format/shared.json
+comptime KNOWN = ["data", "prepared", "measure", "length", "vram", "keep", "disk", "spec"]  # format/shared.json
 
 
 struct Arguments(Movable):

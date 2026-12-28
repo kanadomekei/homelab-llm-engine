@@ -7,11 +7,12 @@ from base.system import MIB, seconds, tenths
 from front.arguments import Arguments
 from front.service import serve
 from runtime.engine import Engine, Settings
-from runtime.model import Model
+from runtime.measuring import measure
+from runtime.prepared import Prepared
 from text.tokenizer import Tokenizer
 
 comptime USAGE = """This is the engine itself, which the CLI starts: pixi run chat, say or serve.
-llm MODEL.gguf with the settings --data, --length, --vram, --keep, --disk and --spec"""
+llm MODEL.gguf --prepared FOLDER, and the settings --data, --length, --vram, --keep, --disk and --spec"""
 
 
 def stem(path: String) -> String:
@@ -27,7 +28,10 @@ def run() raises:
     var name = stem(s.path)
     var data = s.text("data", "data")
     var begin = seconds()
-    var model = Model(data + "/prepared/" + name, s.path)
+    var model = Prepared(s.text("prepared", ""), s.path)
+    if s.text("measure", "off") == "on":  # once, after it was prepared
+        measure(model^)
+        return
     var tok = Tokenizer(model.folder)
     var keep = s.number("keep", -1)
     var disk = s.text("disk", "on")  # or "off", or another folder
@@ -40,7 +44,8 @@ def run() raises:
     )
     var e = Engine(model^, how)
     e.warm_up()
-    print(t"{e.experts.slots} of {e.about.experts} experts of each layer in VRAM, room for {e.length} tokens, {e.past.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
+    var where = String(e.experts.slots, " of ", e.about.experts, " experts of each layer in VRAM, ") if e.about.experts else String()
+    print(t"{where}room for {e.length} tokens, {e.past.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
     serve(e, tok)
     var t = seconds()
     var n = e.past.store()

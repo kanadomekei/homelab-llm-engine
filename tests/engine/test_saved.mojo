@@ -14,7 +14,7 @@ comptime CHUNK = 512
 
 
 def main() raises:
-    var about = Model(String(argv()[1]), String(argv()[2]))
+    var about = Prepared(String(argv()[1]), String(argv()[2]))
     about.chunk = CHUNK
     var folder = String(argv()[4])
     var identity = about.identity

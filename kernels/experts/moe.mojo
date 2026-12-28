@@ -18,7 +18,7 @@ from std.sys import size_of
 from std.utils import StaticTuple
 
 from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, side_by_side, ws_mut
-from ..products.many_tokens import TILE, _product_tile
+from ..device import TILE, _product_tile
 from ..products.numbers import SILU, _rounded
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
 from ..products.weights import FormOf, Weights, _packed, _unpacked

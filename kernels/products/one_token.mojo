@@ -1,7 +1,7 @@
 """Matrix products for one token on the GPU, as parts of a kernel: each block makes some output columns.
 
 - `_gemv_floats`: the input stays in floats.
-- `_gemv_whole`: in 8-bit whole numbers. `_round` prepares the input, also that of `_product_tile` in many_tokens.mojo.
+- `_gemv_whole`: in 8-bit whole numbers. `_round` prepares the input, also that of `_product_tile` in ../nvidia/product_tile.mojo.
 
 Which one a form of weights takes, weights.mojo says (FLOATS).
 
@@ -17,7 +17,7 @@ from std.memory import bitcast
 from std.utils import StaticTuple
 
 from ..pointers import as_imm, as_mut
-from .arch import dp4a_s8
+from .bytes import dp4a
 from .numbers import SILU, _rounded, _swiglu, _write_rounded
 from .weights import Group, Scales, Weights
 
@@ -198,7 +198,7 @@ def _gemv_whole[
                 else:
                     w = Form.stored(codes)
                 comptime for i in range(8):
-                    dot = dp4a_s8(x[i], w[i], dot)
+                    dot = dp4a(x[i], w[i], dot)
                 comptime if Form.LESS:
                     comptime assert Form.PLUS == 0
                     acc[j] = scale.fma(Float32(dot) * two[0] - Float32(sum) / 8 * two[1], acc[j])

@@ -25,13 +25,15 @@ def pretend_root(folder, names):
     (root / "models").mkdir()
     for name in names:
         (root / f"models/{name}.gguf").touch()
-        (root / "data/prepared" / name).mkdir(parents=True)
+        folder = root / "data/prepared" / name / "pretend"
+        folder.mkdir(parents=True)
         ready = {"version": version, "ram": 1, "fp8_kv": False, "sources": {}, "tools": ""}
-        (root / "data/prepared" / name / "ready.json").write_text(json.dumps(ready))
-        (root / "data/prepared" / name / "chat.json").write_text(json.dumps(CHAT))
+        (folder / "ready.json").write_text(json.dumps(ready))
+        (folder / "chat.json").write_text(json.dumps(CHAT))
+        (folder / "measured.json").touch()
     (root / "models/not-prepared.gguf").touch()
     (root / "data/model_folder").write_text(f"{root}/models\n")
-    return {"PIXI_PROJECT_ROOT": str(root), "ENGINE_CMD": __file__}
+    return {"PIXI_PROJECT_ROOT": str(root), "ENGINE_CMD": __file__, "LLM_GPU": "pretend"}
 
 
 TOO_LONG = {"status": 400, "code": "context_length_exceeded", "message": "the question is too long"}

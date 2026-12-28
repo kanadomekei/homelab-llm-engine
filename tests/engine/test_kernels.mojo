@@ -3,14 +3,14 @@
 A new form in kernels/products/weights.mojo needs its line in `plain`, written from the form's description and not from the kernel.
 """
 
-from kernels.attention.tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from kernels.device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
 from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
 from kernels.pointers import as_imm, as_mut
-from kernels.products.many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
+from kernels.device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
 from kernels.products.numbers import SILU, _rounded, _swiglu
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
-from kernels.products.weights import FormOf, MXFP4, Q4_0, Q4_K, Weights, Whole8
+from kernels.products.weights import FormOf, MXFP4, NVFP4, Q4_0, Q4_K, Q8_0, Weights
 from max.gpu import block_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.math import exp
@@ -18,8 +18,7 @@ from std.memory import bitcast, unsafe_stack_allocation
 from std.sys import exit
 from std.time import perf_counter_ns
 
-comptime Q8_0 = 3  # not one of the experts' forms, so it has no number in weights.mojo
-comptime Of[what: Int]: Weights = Whole8 if what == Q8_0 else FormOf[what]
+comptime FORMS = Q8_0 + 1  # their numbers begin with 0, and this one is the last
 comptime F = DType.float32
 comptime K = 4  # rows of work for each token, where they are shuffled as for experts
 
@@ -87,10 +86,14 @@ def plain[what: Int](w: List[UInt8], n: Int, k: Int, column: Int, i: Int) -> Flo
     comptime if what == Q8_0:
         return Float32(bitcast[DType.int8](w[column * k + i])) * half(ends + 2 * (column * k // 32 + g))
     var line = column * k // 2 + g * 16
-    comptime if what == MXFP4:
+    comptime if what == MXFP4 or what == NVFP4:
         var code = Int(w[line + i % 32 // 2] >> UInt8(4 * (i % 2))) & 15
         var sizes: List[Float32] = [0, 1, 2, 3, 4, 6, 8, 12]
-        return (sizes[code & 7] if code < 8 else -sizes[code & 7]) * half(ends + 2 * (column * k // 32 + g))
+        var weight = sizes[code & 7] if code < 8 else -sizes[code & 7]
+        comptime if what == NVFP4:  # a byte for every 16: 4 bits of exponent, 3 of fraction. The codes stand for twice their numbers
+            var byte = Int(w[ends + column * k // 16 + i // 16])
+            return weight * Float32(8 + byte % 8) / 8 * Float32(2) ** (byte // 8 - 8)
+        return weight * half(ends + 2 * (column * k // 32 + g))
     var code = Int(w[line + i % 16] >> UInt8(4 * (i % 32 // 16))) & 15
     comptime if what == Q4_0:
         return Float32(code - 8) * half(ends + 2 * (column * k // 32 + g))
@@ -109,7 +112,7 @@ def plain[what: Int](w: List[UInt8], n: Int, k: Int, column: Int, i: Int) -> Flo
 
 
 def weights[what: Int](mut chance: Chance, n: Int, k: Int) -> List[UInt8]:
-    comptime Form: Weights = Of[what]
+    comptime Form: Weights = FormOf[what]
     var w = List[UInt8]()
     for _ in range(n * k * Form.BITS // 8):
         w.append(UInt8(chance.next() & 255))
@@ -117,6 +120,10 @@ def weights[what: Int](mut chance: Chance, n: Int, k: Int) -> List[UInt8]:
         if what == Q4_K and g % 8 >= 2:  # two units, then 12 bytes of anything
             w.append(UInt8(chance.next() & 255))
             w.append(UInt8(chance.next() & 255))
+            continue
+        if what == NVFP4:  # two scales, neither of them among the smallest, which have no exponent
+            w.append(UInt8(32 + chance.next() % 32))
+            w.append(UInt8(32 + chance.next() % 32))
             continue
         var bits = bitcast[DType.uint16]((abs(chance.number()) / 100 + 0.001).cast[DType.float16]())
         w.append(UInt8(bits & 255))
@@ -152,7 +159,7 @@ def far(ctx: DeviceContext, y: DeviceBuffer[F], right: List[Float32], sizes: Lis
 
 
 def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
-    comptime Form: Weights = Of[what]
+    comptime Form: Weights = FormOf[what]
     comptime TOKENS = 35
     comptime ROWS = TOKENS * K  # two whole tiles and a part of one
     var n = 256
@@ -205,21 +212,23 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
                 sum[1] += a * Float64(seen[1][t * k + i])
                 size += abs(a * Float64(x[t * k + i]))
             var add = Float64(bias[c]) if Form.BIASED else 0
-            right[0].append(Float32(sum[0] + add))
-            right[1].append(Float32(sum[1] + add))
-            sizes.append(Float32(size))
+            var by = Float64(bias[0]) if Form.TIMES else 1
+            right[0].append(Float32(sum[0] * by + add))
+            right[1].append(Float32(sum[1] * by + add))
+            sizes.append(Float32(size * abs(by)))
 
     # Many tokens
     var y = ctx.enqueue_create_buffer[F](ROWS * n)
     ctx.enqueue_function[many[Form, K, False, SILU]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
         Int32(ROWS), Int32(n), Int32(k), grid_dim=n // TILE * ((ROWS + TILE_ROWS - 1) // TILE_ROWS), block_dim=TILE_THREADS)
     var off_many = far(ctx, y, right[0], sizes)
+    var products = back(ctx, y)
     # One token at a time
     y.enqueue_fill(0)
     ctx.enqueue_function[one[Form]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
         Int32(ROWS), Int32(n), Int32(k), grid_dim=n // MOE_TILE, block_dim=MOE_THREADS)
     var off_one = far(ctx, y, right[1 if Form.FLOATS else 0], sizes)
-    # With the activation: in steps of the 8-bit result
+    # With the activation: in steps of the 8-bit result, and from the products just checked, which are not rounded another time
     var off_gated = Float32(0)
     comptime for ACT in range(3):
         var joined = ctx.enqueue_create_buffer[F](ROWS * _rounded(n // 2) // 4)
@@ -229,19 +238,21 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
         var bytes = got.unsafe_ptr().unsafe_bitcast[Int8]()
         for row in range(ROWS):
             for c in range(n // 2):
-                var should = _swiglu[ACT](SIMD[F, 8](right[0][row * n + c]), SIMD[F, 8](right[0][row * n + n // 2 + c]))[0]
+                var should = _swiglu[ACT](SIMD[F, 8](products[row * n + c]), SIMD[F, 8](products[row * n + n // 2 + c]))[0]
                 var by = got[row * _rounded(n // 2) // 4 + n // 2 // 4 + c // 32 * 2]
                 var step = Float32(bytes[unsafe_offset=row * _rounded(n // 2) + c])
                 var off = abs(step - should / by) if by != 0 else abs(step) + abs(should)  # 32 zeros have no scale
                 off_gated = max(off_gated, off if off == off else 1e9)
-    var good = off_many < 1e-5 and off_one < 1e-5 and off_gated < 0.6 and worst_round < 0.51
+    # With two scales in a group the kernel rounds the weights once more, to 8 bits (`evened`): that is as coarse as rounding the input
+    var most = Float32(2e-3) if Form.HALVES else 1e-5
+    var good = off_many < most and off_one < most and off_gated < 0.6 and worst_round < 0.51
     print("  OK  " if good else "  BAD ", name, "many tokens off by", off_many, " one token", off_one, " with activation", off_gated, "of a step")
     return good
 
 
 def time[what: Int](ctx: DeviceContext, name: String) raises:
     """2,048 tokens times a matrix of 2,816 by 2,816: to compare before and after a change."""
-    comptime Form: Weights = Of[what]
+    comptime Form: Weights = FormOf[what]
     comptime N = 2816
     var gw = ctx.enqueue_create_buffer[DType.uint8](N * N * Form.BITS // 8 * 9 // 8)
     gw.enqueue_fill(1)
@@ -494,14 +505,13 @@ def check_fp8_kv(ctx: DeviceContext) raises -> Bool:
 
 def main() raises:
     var ctx = DeviceContext()
-    comptime forms = 4
     var good = True
-    var names: List[String] = ["Q4_0 ", "MXFP4", "Q4_K ", "Q8_0 "]
-    comptime for what in range(forms):
+    var names: List[String] = ["Q4_0 ", "MXFP4", "Q4_K ", "NVFP4", "Q8_0 "]  # in the order of their numbers
+    comptime for what in range(FORMS):
         good &= check[what](ctx, names[what])
     good &= check_mixer(ctx)
     good &= check_fp8_kv(ctx)
-    comptime for what in range(forms):
+    comptime for what in range(FORMS):
         time[what](ctx, names[what])
     if not good:
         exit(1)

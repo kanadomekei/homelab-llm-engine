@@ -6,6 +6,7 @@
 //!   llm-cli prepare MODEL [--fp8-kv on|off]
 //!   llm-cli models [FOLDER...]
 //!   llm-cli model-find NAME               the file of a model, for scripts
+//!   llm-cli model-folder NAME             where its prepared files are, for scripts
 //!   llm-cli model-ram NAME                how many GB of RAM the engine may take with it, for scripts
 //!   llm-cli limit COMMAND [ARGS...]       any command with limits: MEM, CPUS, NET, WATCH
 //!   llm-cli engine FILE [settings]        an engine for the server itself
@@ -51,6 +52,11 @@ fn run(raw: &[OsString]) -> Result<i32, Problem> {
         "model-ram" => {
             let model = models::find_file(&root, args.first().ok_or(USAGE)?)?;
             println!("{}", prepared::ready(&root, &model.name).ok_or("the model is not prepared")?.engine_ram());
+            Ok(0)
+        }
+        "model-folder" => {
+            let model = models::find_file(&root, args.first().ok_or(USAGE)?)?;
+            println!("{}", prepared::folder(&root, &model.name).display());
             Ok(0)
         }
         "model-question" => {

@@ -10,7 +10,7 @@ from std.utils import StaticTuple
 
 from ..pointers import as_imm, mut_ptr, side_by_side, ws_mut
 from .linear import _linear_kernel
-from .many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
+from ..device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from .numbers import SILU, _rounded, _swiglu
 from .one_token import MOE_THREADS, MOE_TILE, _round
 from .weights import Signed4, _packed
@@ -52,7 +52,7 @@ def _pieces[dtype: DType](rows: Int, dim: Int, ffn: Int) -> Tuple[Int, Int, Int]
 
 @extensibility.register("product.dense")
 struct ProductDense:
-    """`x` [tokens, dim]; `up` is the gate's matrix above the other one, [2 * ffn, dim], and `down` [dim, ffn], both packed (models/shared/gguf.py).
+    """`x` [tokens, dim]; `up` is the gate's matrix above the other one, [2 * ffn, dim], and `down` [dim, ffn], both packed (models/gguf/forms.py).
 
     `h` [1, 2 * ffn], `whole_x` and `whole_h` (5 / 4 bytes a number, for each token) are working space.
     """

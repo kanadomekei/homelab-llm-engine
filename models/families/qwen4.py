@@ -1,4 +1,4 @@
-"""Qwen4-35B-A3B from a GGUF file whose experts are all in Q4_K (ggml-org's Q4_K).
+"""Qwen4-35B-A3B from a GGUF file, such as ggml-org's Q4_K.
 
 Both kinds of attention and the experts are those of Qwen3.6 (qwen.py). New are three things, which follow Hugging Face's
 transformers (models/qwen4_moe, Apache 2.0):
@@ -18,12 +18,12 @@ from max.tensor import Tensor
 
 from models.families import qwen
 from models.families.qwen import Experts, LinearAttention, add_attention, add_common, add_linear
-from models.shared import modules
-from models.shared.gguf import Weights, pack_k
-from models.shared.layers import BF, F32, attend, choose, mix_with_last, mixer_up_mix, turn, with_gate
-from models.shared.memories import ALL, FIXED, Memory
-from models.shared.model import Model, Stack
-from models.shared.modules import Linear8
+from models.gguf.weights import Weights
+from models.parts import modules
+from models.parts.definition import Definition, Stack
+from models.parts.layers import BF, F32, attend, choose, mix_with_last, mixer_up_mix, turn, with_gate
+from models.parts.memories import ALL, FIXED, Memory
+from models.parts.modules import Linear8
 
 SHORT = 128  # numbers in a short key, as in kernels/attention/chosen.mojo
 SHORT_QUERIES = 4
@@ -207,10 +207,8 @@ class Rows(Stack):
         return F.concat([x[:, : self.dim]] * self.rows, axis=-1)
 
 
-class Qwen4(Model):
+class Qwen4(Definition):
     Config = Config
-    working = 615_000
-    pack = staticmethod(pack_k)
 
     def stack(self):
         c = self.c

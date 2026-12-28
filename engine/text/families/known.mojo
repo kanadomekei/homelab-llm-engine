@@ -1,4 +1,4 @@
-"""All families, by the names that models/shared/tokens.py gives them."""
+"""All families, by the names that models/saving/tokens.py gives them."""
 
 from text.families.family import Family
 from text.families.gemma import gemma

@@ -8,43 +8,96 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::gpu;
 use crate::Problem;
 
-pub const VERSION: u64 = 7; // of prepared models: format/shared.json
+pub const VERSION: u64 = 8; // of prepared models: format/shared.json
 
 /// `ready.json`, which models/ writes last: without it a folder is not complete.
 pub struct Ready {
     version: u64,
     ram: u64,                                            // GB of experts
     pub fp8_kv: bool,                                    // whether conversations are kept in 8 bits
+    pub measured: bool,                                  // whether the engine knows how much of the GPU's memory a step needs
     sources: BTreeMap<String, BTreeMap<String, String>>, // the files of ours that its parts were made with
     tools: String,                                       // and Mojo and MAX
 }
 
-pub fn folder(root: &Path, model: &str) -> PathBuf {
+/// What models/ writes, and before version 8 not in a folder for each GPU but in the model's own.
+const FILES: [&str; 7] = ["graph.mef", "weights.bin", "model.json", "tokens.bin", "tokens.json", "chat.json", "ready.json"];
+const FP8: &str = "-fp8";
+
+/// A model can be prepared for several kinds of GPUs, and with conversations in 16 or in 8 bits. Each has a folder in this one, such as
+/// sm_89 or sm_89-fp8, and `chosen` is the name of the one in use.
+fn all_of(root: &Path, model: &str) -> PathBuf {
     root.join("data/prepared").join(model)
+}
+
+fn chosen(root: &Path, model: &str) -> String {
+    fs::read_to_string(all_of(root, model).join("chosen")).map(|name| name.trim().to_string()).unwrap_or_default()
+}
+
+/// Whether the model's conversations are kept in 8 bits, as was chosen when it was prepared the last time.
+pub fn fp8_kv(root: &Path, model: &str) -> bool {
+    let chosen = chosen(root, model);
+    let before = || read(&all_of(root, model)).is_some_and(|r| r.fp8_kv);
+    chosen.ends_with(FP8) || (chosen.is_empty() && before())
+}
+
+/// The folder for this PC's GPU, whether there is something in it or not.
+pub fn folder_with(root: &Path, model: &str, fp8_kv: bool) -> PathBuf {
+    let chosen = chosen(root, model);
+    let before = chosen.trim_end_matches(FP8);
+    let gpu = gpu::kind().unwrap_or(if before.is_empty() { "unknown" } else { before });
+    all_of(root, model).join(format!("{gpu}{}", if fp8_kv { FP8 } else { "" }))
+}
+
+/// The one in use.
+pub fn folder(root: &Path, model: &str) -> PathBuf {
+    folder_with(root, model, fp8_kv(root, model))
+}
+
+/// From now on this one is in use. What an older version left in the model's own folder is not needed any more.
+pub fn choose(root: &Path, model: &str, folder: &Path) -> Result<(), Problem> {
+    let all = all_of(root, model);
+    fs::write(all.join("chosen"), folder.file_name().ok_or("a folder without a name")?.as_encoded_bytes())?;
+    for name in FILES {
+        let _ = fs::remove_file(all.join(name));
+    }
+    Ok(())
 }
 
 /// A prepared model that this engine can run: with other versions of Mojo and MAX it must be prepared again.
 pub fn ready(root: &Path, model: &str) -> Option<Ready> {
-    any(root, model).filter(|r| r.version == VERSION && r.tools == tools(root))
+    ready_in(root, &folder(root, model)).filter(|r| r.measured)
+}
+
+/// The same for one of its folders, even if what it needs of the GPU's memory was not measured yet.
+pub fn ready_in(root: &Path, folder: &Path) -> Option<Ready> {
+    read(folder).filter(|r| r.version == VERSION && r.tools == tools(root))
 }
 
 /// The names of all, also of those that this engine cannot run.
 pub fn names(root: &Path) -> Vec<String> {
     let all = fs::read_dir(root.join("data/prepared")).into_iter().flatten().flatten();
-    let mut out: Vec<_> = all.filter(|f| f.path().join("ready.json").exists()).filter_map(|f| f.file_name().into_string().ok()).collect();
+    let mut out: Vec<_> = all.filter(|f| prepared_once(&f.path())).filter_map(|f| f.file_name().into_string().ok()).collect();
     out.sort();
     out
 }
 
-/// Also one from another version.
-pub fn any(root: &Path, model: &str) -> Option<Ready> {
-    let about: Value = serde_json::from_slice(&fs::read(folder(root, model).join("ready.json")).ok()?).ok()?;
+/// Whether there is something in a model's folder, also from another version or for another GPU.
+fn prepared_once(all: &Path) -> bool {
+    let inner = fs::read_dir(all).into_iter().flatten().flatten().map(|f| f.path());
+    inner.chain([all.to_path_buf()]).any(|folder| folder.join("ready.json").exists())
+}
+
+fn read(folder: &Path) -> Option<Ready> {
+    let about: Value = serde_json::from_slice(&fs::read(folder.join("ready.json")).ok()?).ok()?;
     Some(Ready {
         version: about["version"].as_u64()?,
         ram: about["ram"].as_u64()?,
         fp8_kv: about["fp8_kv"].as_bool()?,
+        measured: folder.join("measured.json").exists(),
         tools: about["tools"].as_str().unwrap_or("").into(),
         sources: serde_json::from_value(about["sources"].clone()).ok()?,
     })
@@ -67,7 +120,7 @@ impl Ready {
     }
 }
 
-/// A program without empty lines and those that only say something to people. As in models/shared/sources.py.
+/// A program without empty lines and those that only say something to people. As in models/saving/sources.py.
 fn what_matters(code: &[u8]) -> Vec<u8> {
     let lines = code.split(|b| *b == b'\n').filter(|line| !line.trim_ascii().is_empty() && !line.trim_ascii().starts_with(b"#"));
     lines.flat_map(|line| [line, b"\n"].concat()).collect()
@@ -122,14 +175,17 @@ mod tests {
     #[test]
     fn a_change_makes_what_was_made_with_it_old() {
         let root = std::env::temp_dir().join(format!("llm-prepared-{}", std::process::id()));
-        for folder in ["kernels", "models", "data/prepared/m"] {
-            fs::create_dir_all(root.join(folder)).unwrap();
+        let place = folder_with(&root, "m", false);
+        for folder in [root.join("kernels"), root.join("models"), place.clone()] {
+            fs::create_dir_all(folder).unwrap();
         }
         fs::write(root.join("kernels/a.mojo"), "a").unwrap();
         fs::write(root.join("models/b.py"), "b").unwrap();
         let sources = serde_json::json!({"model": {"kernels/a.mojo": number_of(b"a\n")}, "text": {"models/b.py": number_of(b"b\n")}});
         let about = serde_json::json!({"version": VERSION, "ram": 1, "fp8_kv": false, "sources": sources, "tools": ""});
-        fs::write(root.join("data/prepared/m/ready.json"), about.to_string()).unwrap();
+        fs::write(place.join("ready.json"), about.to_string()).unwrap();
+        assert!(ready(&root, "m").is_none()); // nothing was measured yet
+        fs::write(place.join("measured.json"), "{}").unwrap();
         let old = || ready(&root, "m").unwrap().old(&root).join(" ");
         assert_eq!((names(&root), old()), (vec!["m".to_string()], String::new()));
         fs::write(root.join("kernels/a.mojo"), "# only a note\n\na").unwrap();
@@ -141,12 +197,29 @@ mod tests {
     }
 
     #[test]
+    fn a_model_can_be_prepared_in_two_ways() {
+        let root = std::env::temp_dir().join(format!("llm-chosen-{}", std::process::id()));
+        let all = root.join("data/prepared/m");
+        fs::create_dir_all(all.join("kv")).unwrap();
+        let old = serde_json::json!({"version": 7, "ram": 1, "fp8_kv": true, "sources": {}, "tools": ""});
+        fs::write(all.join("ready.json"), old.to_string()).unwrap(); // as version 7 left it
+        let before = (names(&root), fp8_kv(&root, "m"), ready(&root, "m").is_some());
+        choose(&root, "m", &folder_with(&root, "m", false)).unwrap();
+        let first = (fp8_kv(&root, "m"), all.join("ready.json").exists(), all.join("kv").exists());
+        choose(&root, "m", &folder_with(&root, "m", true)).unwrap();
+        let second = (fp8_kv(&root, "m"), folder(&root, "m") == folder_with(&root, "m", true));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(before, (vec!["m".to_string()], true, false));
+        assert_eq!((first, second), ((false, false, true), (true, true)));
+    }
+
+    #[test]
     fn all_languages_mean_the_same() {
         let agreed: Value = serde_json::from_str(include_str!("../../../format/shared.json")).unwrap();
         assert_eq!(agreed["prepared"], VERSION);
         let ours: Vec<_> = crate::ENGINE_SETTINGS.iter().map(|name| name.trim_start_matches("--")).collect();
         let all = agreed["engine_settings"].as_array().unwrap();
-        assert!(all[1..].iter().eq(ours.iter()), "{all:?}"); // "data" is not for people
+        assert!(all[3..].iter().eq(ours.iter()), "{all:?}"); // "data", "prepared" and "measure" are not for people
         for (text, number) in agreed["numbers_of"].as_object().unwrap() {
             assert_eq!(*number, number_of(text.as_bytes()));
         }

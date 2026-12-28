@@ -9,7 +9,7 @@ from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
 from ..pointers import as_imm, mut_ptr, ws_mut
-from .many_tokens import TILE, TILE_ROWS, TILE_THREADS, _product_tile
+from ..device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from .numbers import SILU, _rounded
 from .one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _round
 from .weights import Scales, Signed4, Weights, Whole8

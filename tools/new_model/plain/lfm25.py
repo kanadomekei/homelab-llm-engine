@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from models.shared.gguf import UNPACK
+from models.gguf.forms import UNPACK
 
 sigmoid = lambda x: 1 / (1 + np.exp(-x))
 silu = lambda x: x * sigmoid(x)

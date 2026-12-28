@@ -10,11 +10,11 @@ from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.shared.gguf import Weights, pack_mx
-from models.shared.layers import BF, CLAMPED, F32, MXFP4, attend, rope_frequencies, turn
-from models.shared.memories import ALL, WINDOW, Memory
-from models.shared.model import Model, Sizes, Stack
-from models.shared.modules import CachedExperts, Linear8, norm
+from models.gguf.weights import Weights
+from models.parts.definition import Definition, Sizes, Stack
+from models.parts.layers import BF, CLAMPED, F32, attend, rope_frequencies, turn
+from models.parts.memories import ALL, WINDOW, Memory
+from models.parts.modules import CachedExperts, Linear8, norm
 
 # A layer's small weights: our name -> the file's
 SMALL = {
@@ -109,17 +109,15 @@ class Layer(Module):
         super().__init__()
         self.attention_norm, self.experts_norm = norm(c), norm(c)
         self.attention = Attention(l, c)
-        self.experts = CachedExperts(Router(c), l, c, CLAMPED, MXFP4)
+        self.experts = CachedExperts(Router(c), l, c, CLAMPED)
 
     def forward(self, x, conversation):
         x = x + self.attention(self.attention_norm(x), conversation)
         return x + self.experts(self.experts_norm(x), conversation)
 
 
-class GptOss(Model):
+class GptOss(Definition):
     Config = Config
-    working = 168_000
-    pack = staticmethod(pack_mx)
 
     def stack(self):
         c = self.c

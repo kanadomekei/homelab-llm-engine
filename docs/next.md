@@ -23,6 +23,6 @@
 1. **先読み（MTP）。** Qwen3.6には、次の次の言葉を予想する層が付いた版がある（別のファイル）。当たれば1回の計算で2つ以上書ける。Strataも対応している。一度に要るエキスパートが増えるので、逆に遅くなる可能性もある。
 2. **画像を読む。** Gemma 4とQwen3.6は画像を扱えるが、このエンジンは文章だけ。
 3. **書く速さ。** 1トークン約8ms。ほとんどがGPUの計算なので、縮めるにはGPUの処理を変える。
-4. NVIDIA以外のGPUで動かす（[設計](design.md)）。
+4. NVIDIA以外のGPUで動かす。書く場所は `kernels/nvidia/` に当たるものと `engine/device/` に絞ってある（[設計](design.md)）。試せる機械が要る。
 
 これまでの記録は [log/](log/README.md)、モデルを選んだときの調査は [log/choosing-models.md](log/choosing-models.md)。

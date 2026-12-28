@@ -13,7 +13,7 @@ comptime WRITTEN = 100  # and after it, one by one
 
 
 def main() raises:
-    var e = Engine(Model(String(argv()[1]), String(argv()[2])), Settings(4096, keep=0))
+    var e = Engine(Prepared(String(argv()[1]), String(argv()[2])), Settings(4096, keep=0))
     var cases = String(argv()[3])
     var vocab = e.about.vocab
     var ids = List[Int]()

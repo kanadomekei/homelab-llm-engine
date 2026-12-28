@@ -12,7 +12,7 @@ from runtime.runner import TRIED
 
 def main() raises:
     var checks = Checks()
-    var e = Engine(Model(String(argv()[1]), String(argv()[2])), Settings(32768))
+    var e = Engine(Prepared(String(argv()[1]), String(argv()[2])), Settings(32768))
     e.warm_up()
     print(e.experts.slots, "of", e.about.experts, "experts of each layer in VRAM")
 

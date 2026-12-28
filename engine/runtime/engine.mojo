@@ -1,15 +1,16 @@
-"""Runs a prepared model: one conversation at a time. All experts stay in pinned RAM; `slots` of each layer live in VRAM."""
+"""Runs a prepared model: one conversation at a time. The experts have files of their own (experts.mojo, kernels/experts/)."""
 
 from max.gpu.host import DeviceBuffer
 
 from base.system import *
+from device.nvidia import Gpu
 from memory.conversations import Conversations
 from memory.disk import Disk
 from memory.layers import Here, Layers
 from runtime.budget import fit, spare_ram
 from runtime.experts import Counters, Experts
 from runtime.max_c import BF16, F32, FP8, Lent
-from runtime.model import Model
+from runtime.prepared import Prepared
 from runtime.runner import Runner, TRIED
 from runtime.words import Words
 
@@ -23,18 +24,20 @@ struct Settings(Copyable, Movable):
     var slots: Int  # experts of each layer in VRAM; 0 for as many as fit
     var saved: String  # the folder where conversations stay when the engine ends; "" for nowhere
     var drafts: Bool  # whether several tokens are tried at once (front/drafts.mojo)
+    var empty: Bool  # no experts are read: only to measure
 
-    def __init__(out self, length: Int = 32768, *, vram: Int = 0, keep: Int = -1, slots: Int = 0, var saved: String = "", drafts: Bool = True):
+    def __init__(out self, length: Int = 32768, *, vram: Int = 0, keep: Int = -1, slots: Int = 0, var saved: String = "", drafts: Bool = True, empty: Bool = False):
         self.length = length
         self.vram = vram
         self.keep = keep
         self.slots = slots
         self.saved = saved^
         self.drafts = drafts
+        self.empty = empty
 
 
 struct Engine(Movable):
-    var about: Model
+    var about: Prepared
     var length: Int  # tokens a conversation can have
     var runner: Runner
     var words: Words
@@ -43,7 +46,7 @@ struct Engine(Movable):
     var past: Conversations
     var drafts: Bool  # whether several tokens are tried at once
 
-    def __init__(out self, var about: Model, how: Settings) raises:
+    def __init__(out self, var about: Prepared, how: Settings) raises:
         about.set_length(how.length)
         self.length = how.length
         self.drafts = how.drafts
@@ -51,31 +54,32 @@ struct Engine(Movable):
         for m in about.memories:
             if self.drafts and m.fixed():  # Layers.mark copies these
                 fixed += m.size()
-        var slots = how.slots
-        if not slots:
-            slots = fit(fixed, about.slot_bytes(), about.experts, how.vram)
+        var slots = min(how.slots, about.experts)
+        if not slots and not how.empty:  # who measures has said already how much MAX may take
+            if not about.working:
+                raise Error("what the model needs of the GPU's memory was not measured: prepare it again")
+            slots = fit(Gpu(), fixed, about.slot_bytes(), about.experts, how.vram)
         var runner = Runner(about)
         var gpu = runner.gpu
 
         # What stays in VRAM: the conversation's memory, the cache's state and the slots
         var memory = List[Here]()
-        var staying = List[Lent]()
         for m in about.memories:
             memory.append(gpu.enqueue_create_buffer[DType.uint8](m.size()))
             memory[len(memory) - 1].enqueue_fill(0)
             var dtype = F32 if m.fixed() else (FP8 if m.bytes == 1 else BF16)
-            staying.append(Lent(Int(memory[len(memory) - 1].unsafe_ptr()), m.shape.copy(), dtype))
-        self.experts = Experts(gpu, about, slots)
-        staying.append(self.experts.lent_state())
+            runner.staying[String("memory.", len(memory) - 1)] = Lent(Int(memory[len(memory) - 1].unsafe_ptr()), m.shape.copy(), dtype)
+        self.experts = Experts(gpu, about, slots, empty=how.empty)
+        runner.staying["cache"] = self.experts.lent_state()
         self.one = gpu.enqueue_create_buffer[DType.float32](1)
         self.one.enqueue_fill(1)
-        staying.append(Lent(Int(self.one.unsafe_ptr()), [1, 1], F32))
-        staying.extend(self.experts.lent(about))
-        runner.staying.extend(staying^)
+        runner.staying["one"] = Lent(Int(self.one.unsafe_ptr()), [1, 1], F32)
+        self.experts.lend(about, runner.staying)
         self.runner = runner^
         gpu.synchronize()
         var t = seconds()
-        self.experts.read(about)
+        if not how.empty:
+            self.experts.read(about)
         self.words = Words(about)
         print(t"experts loaded in {tenths(seconds() - t)} s")
         var layers = Layers(gpu, memory^, about.memories.copy(), about.window)

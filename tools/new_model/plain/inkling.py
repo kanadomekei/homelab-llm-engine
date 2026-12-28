@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from models.shared.gguf import UNPACK
+from models.gguf.forms import UNPACK
 
 sigmoid = lambda x: 1 / (1 + np.exp(-x))
 rms = lambda x, eps=1e-6: x / np.sqrt((x**2).mean(-1, keepdims=True) + eps)

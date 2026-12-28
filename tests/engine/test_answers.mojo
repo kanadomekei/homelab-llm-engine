@@ -94,6 +94,8 @@ struct Tally(Movable):
 
 def different_experts(e: Engine) raises -> Tuple[Int, Int]:
     """How many matrices are in the slots, and how many of them are not the same as in RAM."""
+    if e.experts.stay:  # then none are in RAM
+        return (0, 0)
     var state = e.runner.gpu.enqueue_create_host_buffer[DType.int32](e.about.layers * STATE_WIDTH)
     state.enqueue_copy_from(e.experts.state)
     e.runner.gpu.synchronize()
@@ -121,7 +123,7 @@ def different_experts(e: Engine) raises -> Tuple[Int, Int]:
 
 
 def main() raises:
-    var e = Engine(Model(String(argv()[1]), String(argv()[2])), Settings(LENGTH, keep=0))
+    var e = Engine(Prepared(String(argv()[1]), String(argv()[2])), Settings(LENGTH, keep=0))
     e.warm_up()
     var all = Tally()
     for file in range(3, len(argv())):

@@ -1,4 +1,4 @@
-"""Qwen3.6-35B-A3B from a Q4_K_M GGUF file whose experts are all in Q4_K and whose other matrices are all in 8 bits (ggml-org's).
+"""Qwen3.6-35B-A3B from a GGUF file, such as ggml-org's Q4_K_M. Matrices other than the experts' are computed in 8 bits.
 
 Three of four layers have linear attention (kernels/attention/delta.mojo), the others ordinary attention with a gate.
 """
@@ -7,9 +7,9 @@ from max.nn import Module
 
 from models.families import qwen
 from models.families.qwen import Experts, LinearAttention, add_attention, add_common, add_linear
-from models.shared.gguf import Weights, pack_k
-from models.shared.model import Model, Stack
-from models.shared.modules import Attention, norm
+from models.gguf.weights import Weights
+from models.parts.definition import Definition, Stack
+from models.parts.modules import Attention, norm
 
 
 class Config(qwen.Config):
@@ -28,10 +28,8 @@ class Layer(Module):
         return x + self.experts(self.experts_norm(x), conversation)
 
 
-class Qwen36(Model):
+class Qwen36(Definition):
     Config = Config
-    working = 335_000
-    pack = staticmethod(pack_k)
 
     def stack(self):
         c = self.c

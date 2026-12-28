@@ -11,14 +11,12 @@ from max.nn import Module
 from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 
-from models.shared.layers import (
+from models.agreed import AGREED
+from models.parts.layers import (
     BF,
     F16,
     F32,
     I8,
-    MXFP4,
-    NVFP4,
-    Q4_0,
     U8,
     attend,
     dense_4,
@@ -29,6 +27,8 @@ from models.shared.layers import (
     with_gate,
 )
 
+WEIGHTS = AGREED["weights"]  # the forms of experts, by the numbers that the kernels have for them
+
 
 def packed(rows, columns, bits=4):
     """The shape of a 4-bit or 8-bit matrix with its scales, in bytes."""
@@ -37,7 +37,7 @@ def packed(rows, columns, bits=4):
 
 def expert_shapes(c, l):
     """The two matrices of an expert of layer l: gate above up, and down."""
-    bits = 8 if l in c.in_8_bits else 4
+    bits = 8 if c.forms[l] == "q8_0" else 4
     return packed(2 * c.ffn, c.dim, bits), packed(c.dim, c.ffn, bits)
 
 
@@ -89,7 +89,9 @@ def cached_experts(
 ):
     pools, hosts, index = [pool_a, pool_b], [host_a, host_b], index.cast(DType.int32)
     extra = [extra_a, extra_b]
-    y = moe_while_copying(x.cast(BF), weight, index, l, state, pools, hosts, extra, c, act=act, form=form)
+    y = moe_while_copying(
+        x.cast(BF), weight, index, l, state, pools, hosts, extra, c, act=act, form=WEIGHTS.index(form)
+    )
     return y.cast(out)
 
 
@@ -161,17 +163,17 @@ class Attention(Module):
 class CachedExperts(Module):
     """The experts from the cache. `router` says for every token which of them it uses, and how much of each."""
 
-    def __init__(self, router, l, c, act, form=Q4_0, out=F32):
-        """`act` is the experts' activation. `form`: that of their weights. With MXFP4, both matrices have biases. With NVFP4, each
-        expert has a number for each matrix that multiplies its products.
+    def __init__(self, router, l, c, act, out=F32):
+        """`act` is the experts' activation. The form of their weights is that of the file (`c.forms`). With MXFP4, both matrices have
+        biases. With NVFP4, each expert has a number for each matrix that multiplies its products.
         """
         super().__init__()
         self.router = router
-        self.l, self.c, self.act, self.form, self.out = l, c, act, form, out
-        if form == MXFP4:
+        self.l, self.c, self.act, self.form, self.out = l, c, act, c.forms[l], out
+        if self.form == "mxfp4":
             self.gate_up_bias = Tensor.zeros([c.experts, 2 * c.ffn], dtype=F32)
             self.down_bias = Tensor.zeros([c.experts, c.dim], dtype=F32)
-        if form == NVFP4:
+        if self.form == "nvfp4":
             self.gate_up_scale = Tensor.zeros([c.experts, 1], dtype=F32)
             self.down_scale = Tensor.zeros([c.experts, 1], dtype=F32)
 
@@ -180,9 +182,9 @@ class CachedExperts(Module):
         index, weight = self.router(x if asks is None else asks)
         at, one = conversation, conversation.one
         bias = one, one
-        if self.form == MXFP4:
+        if self.form == "mxfp4":
             bias = self.gate_up_bias, self.down_bias
-        if self.form == NVFP4:
+        if self.form == "nvfp4":
             bias = self.gate_up_scale, self.down_scale
         places = at.state, *at.experts[self.l]
         return cached_experts(x, weight, index, *places, *bias, self.l, self.c, self.act, self.form, self.out)

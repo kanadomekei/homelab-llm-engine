@@ -35,11 +35,11 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 
 ### 今の制限
 **対応モデル以外には、llama.cpp を勧めます。**
-- 普段使えるのは、Qwen3.6-35B-A3B、Qwen4-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4B、Inkling 2 Miniの5つ。6つ目のLFM2.5-24B-A2Bは、試験用に作ったファイルで動いた段階（[記録](docs/log/lfm25.md)）。扱えるのは文章だけで、画像は扱えない。
-- NVIDIAのGPUだけ（ただし GPU 固有命令は `kernels/products/arch.mojo` の 2 箇所に隔離済み）。試したのはRTX 4070だけ。
+- 普段使えるのは、Qwen3.6-35B-A3B、Qwen4-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4B、Inkling 2 Miniの5つ。エキスパートのないGemma 4 12Bも動く（全部がVRAMに入る必要がある）。6つ目のLFM2.5-24B-A2Bは、試験用に作ったファイルで動いた段階（[記録](docs/log/lfm25.md)）。扱えるのは文章だけで、画像は扱えない。
+- NVIDIAのGPUだけで、試したのはRTX 4070だけ。RTX 30系と50系は、GPUの処理のコンパイルが通るところまで確かめた。RTX 20系以前では動かない。ほかのメーカーのGPUには、行列の掛け算と注意機構を書く必要がある（[設計](docs/design.md)）。
 - Qwen4は、llama.cppとの答えのずれがほかのモデルより大きい（最有力の言葉の一致が96%、ほかは97.4〜99%）。エンジンの誤りではなく、Qwen4がごく小さな丸めの差に敏感なため。llama.cppも、読み方を変えると自分自身と同じだけずれる（[記録](docs/log/qwen4.md)）。
 - 質問には1つずつ順番に答える。
-- 起動は、gpt-ossが約7秒、Gemma 4が約8.5秒、Qwen3.6・Qwen4が約17〜18秒（llama.cpp は3〜18秒）。モデルを初めて使うときは、準備に数分かかり、ディスクを1.3〜2.1GB使う。
+- 起動は、gpt-ossが約7秒、Gemma 4が約8.5秒、Qwen3.6・Qwen4が約17〜18秒（llama.cpp は3〜18秒）。モデルを初めて使うときは、準備に1〜2分かかり、ディスクを1.3〜2.1GB使う（エキスパートのないGemma 4 12Bは6.3GB）。
 - エキスパートを全部RAMに固定するので、RAMを13〜17GB、Qwen3.6・Qwen4では約20GB使う（Qwen4の11.5GBのn-gram表はSSDに置いたまま並列で読む）。
 
 ## 使い方
@@ -48,12 +48,12 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 
 使えるモデル:
 - gpt-oss-20b: [ggml-org/gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF) の `gpt-oss-20b-MXFP4.gguf`
-- Gemma 4: `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf`
+- Gemma 4: `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf`、エキスパートのない `gemma-4-12B-it-qat-UD-Q4_K_XL.gguf`
 - Qwen3.6（RAM 32GBが必要）: [ggml-org/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF) の `Qwen3.6-35B-A3B-Q4_K_M.gguf`
 - Inkling 2 Mini: [unsloth/Inkling-2-Mini-GGUF](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) の `Inkling-2-Mini-UD-Q4_K_M.gguf`（16.6GB）。書く速さは llama.cpp と同じくらい、読む速さは約1.7倍（[記録](docs/log/inkling.md)）
 - Qwen4（RAM 32GB・NVMe SSD推奨）: `Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf`（3分割GGUF）
 
-**最初に1回だけ、モデルを置いているフォルダを教える**（いくつでも並べられます。あとは `pixi run models` で一覧が見られます）:
+**最初に1回だけ、モデルを置いているフォルダを教える**（いくつでも並べられます。あとは `pixi run models` で一覧が見られます。使えないファイルには、その理由が出ます）:
 
 ```bash
 pixi run models フォルダ [フォルダ...]
@@ -67,7 +67,7 @@ pixi run chat gpt-oss
 
 窓口（下の `pixi run serve`）が動いていれば、会話もその窓口のエンジンを使います。エンジンを2つ起動するとVRAMが足りないためです。動いていなければ、自分でエンジンを起動し、終わるときに止めます。
 
-最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。MojoやMAXの版を変えたときも、自動で準備し直します。`models/` や `kernels/` を変えると、準備のし直しを勧める1行が出ます（`pixi run prepare gpt-oss`）。会話の記憶（KVキャッシュ）を8bit（FP8。半分のVRAM、長い文脈向け）にしたいときは、`pixi run prepare gemma-4-26B --fp8-kv on` とします。この設定は次に準備し直しても残り、`--fp8-kv off` で戻ります。
+最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。MojoやMAXの版を変えたときも、自動で準備し直します。`models/` や `kernels/` を変えると、準備のし直しを勧める1行が出ます（`pixi run prepare gpt-oss`）。会話の記憶（KVキャッシュ）を8bit（FP8。半分のVRAM、長い文脈向け）にしたいときは、`pixi run prepare gemma-4-26B --fp8-kv on` とします。この設定は次に準備し直しても残り、`--fp8-kv off` で戻ります。準備したものは、GPUの種類と、この設定ごとに分けて残すので、一度準備した方へはすぐに切り替わります。別の種類のGPUに替えたときは、自動で準備し直します。
 
 **OpenAI互換の窓口**（OpenAIのAPI向けに作られたプログラムから使う）:
 
@@ -113,78 +113,21 @@ pixi run say gpt-oss "日本の四季を紹介してください。"
 
 ```
 cli/          命令、チャット、HTTPの窓口、モデル管理、systemdの制限（Rust）
-engine/       計算の実行、会話の記憶、文字とトークン（Mojo）
-kernels/      GPUの計算（Mojo）
-models/       モデルの定義と準備（Python）。1系統1ファイルが families/、共通の部品は shared/
-format/       Rust・Mojo・Pythonの間の約束。番号や名前、伝言の見本。3つの言語の検査が、同じものを読む
+engine/       計算の実行、会話の記憶、文字とトークン（Mojo）。GPUごとのことは device/
+kernels/      GPUの計算（Mojo）。NVIDIA専用の部分は nvidia/
+models/       モデルの定義と準備（Python）。1系統1ファイルが families/、読み方（gguf/）、部品（parts/）、保存（saving/）は共通
+format/       Rust・Mojo・Pythonの間の約束。番号や名前、重みの形式、モデルの系統、伝言の見本。3つの言語の検査が、同じものを読む
 tests/        検査。engine/ はエンジン（Mojo）、server/ は窓口とチャット（Python）、cases/ は見本
-tools/        必要なときに動かす道具。new_model/ は新しいモデルを足すとき（1層ずつ比べる、見本を作る、VRAMを測る）、
+tools/        必要なときに動かす道具。new_model/ は新しいモデルを足すとき（1層ずつ比べる、見本を作る）、
               measure/ は速さと賢さの測定（exams/ は試験の問題と採点のしかた）、texts/ は測定に使う文章
 docs/         今の説明。これまでの記録は log/
 data/         準備したモデルなど。Gitに入れない
 pixi.toml     道具の版と、命令の一覧
 ```
 
-| `cli/src/` | 内容 |
-|---|---|
-| `main.rs` | 命令の振り分け |
-| `http/front.rs` | **HTTPの窓口はここだけ。** 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
-| `http/openai.rs` | **OpenAIのAPIの形はここだけ。** 依頼をエンジンへの質問に直し、エンジンの言葉を答えに直す |
-| `engine/running.rs`、`mod.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す |
-| `engine/process.rs`、`lines.rs` | エンジンのプログラム1つ、標準入出力の1行ずつの伝言 |
-| `chat/mod.rs`、`terminal.rs`、`client.rs` | ターミナルの会話と `say`、行の入力、動いている窓口のエンジンか自分で起動したエンジンに同じやり方で聞く |
-| `prepare/mod.rs`、`models.rs`、`prepared.rs` | エンジンのコンパイルとモデルの準備、GGUFのモデルを探す・一覧にする、準備が今のコードとMojo・MAXの版に合っているかの判定 |
-| `template.rs` | 会話を、モデルが学習した形の1つの文章に組み立てる（[minijinja](https://github.com/mitsuhiko/minijinja)） |
-| `limited.rs` | `systemd-run` によるRAM・CPU・ネットワークの制限と、メモリの見張り |
-| `bin/llm-checks.rs` | `pixi run test`。使う人のプログラム（`llm-cli`）には入らない |
-
-| `engine/` | 内容 |
-|---|---|
-| `main.mojo` | 入り口。モデルを1つ読み、質問を待つ |
-| `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、VRAMの配分 |
-| `runtime/runner.mojo` | GPUで計算を走らせる。MAX、設計図、入出力の場所、サイズ別（1・2・4・8トークン）の記録と再生 |
-| `runtime/reading.mojo` | 会話の新しい部分を、少しずつ読む |
-| `runtime/experts.mojo`、`words.mojo` | エキスパートの置き場（RAMとVRAM）、言葉の表とQwen4のn-gram表 |
-| `runtime/max_c.mojo`、`model.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える |
-| `memory/places.mojo` | **どこから続けられるかを決める。** 数字だけの計算なので、GPUなしで検査できる |
-| `memory/conversations.mojo` | **会話の記憶**。決まったとおりに、VRAM・RAM・SSDの間でデータを動かす |
-| `memory/layers.mojo`、`disk.mojo` | 層の種類ごとの出し入れ、SSDのファイル |
-| `text/tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語分割・Unicode正規化 |
-| `text/limit.mojo` | 長すぎる考えを終わらせ、答えを書かせる |
-| `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
-| `text/grammar.mojo`、`schema.mojo`、`forms.mojo` | 決まった形（JSON）の文法、JSON Schemaを文法に直す、合う言葉だけに絞る |
-| `text/picking.mojo` | 次の言葉を選ぶ |
-| `front/arguments.mojo` | 起動のときの設定を読む |
-| `front/service.mojo`、`question.mojo` | CLIとの1行ずつのやりとり、会話をSSDに書く時機、質問を計算の仕事に直す |
-| `front/answering.mojo`、`drafts.mojo` | 1つの答えを書き進める、続きの予想 |
-| `base/json.mojo`、`system.mojo` | JSON、ファイルとメモリ |
-
-| `kernels/` | 内容 |
-|---|---|
-| `pointers.mojo` | GPUカーネル呼び出し用のポインタ変換と MAX `Workspace`（一時領域）の共通ヘルパー |
-| `experts/state.mojo`、`lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
-| `experts/order.mojo`、`moe.mojo`、`join.mojo` | 仕事をエキスパートごとに並べる、エキスパートを運びながら計算する、その答えを足し合わせる |
-| `products/weights.mojo`、`arch.mojo` | **重みの形式**（Q4_0、MXFP4、NVFP4、Q4_K、8bit）と、GPU固有命令の隔離先（`dp4a_s8`、`mma_s8`、`byte_permute`） |
-| `products/many_tokens.mojo` | 行列専用の回路（Tensor Core）と `TileTensor` で、たくさんのトークンをまとめて掛け算する |
-| `products/one_token.mojo` | 1トークンの掛け算 |
-| `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
-| `attention/step.mojo`、`tiles.mojo`、`turn.mojo`、`chosen.mojo` | 注意機構の入り口・計算・準備（BF16 / FP8 KVキャッシュ対応）、Qwen4の選択的注意機構 |
-| `attention/hold.mojo` | Inklingの注意機構の準備。位置で回す代わりに、長さをそろえ、「どの距離を重く見るか」を出す |
-| `mixing/states.mojo`、`tokens.mojo` | Inklingの2つの混ぜ合わせ。前のブロックや前の周の結果から、直前の3トークンから |
-| `attention/delta.mojo`、`products/mixer.mojo` | 線形の注意機構（Qwen3.6・Qwen4）、Qwen4の4本枝残差の融合カーネル（`mixer.up_mix`） |
-
-| `models/` | 内容 |
-|---|---|
-| `families/gemma4.py`、`gpt_oss.py`、`qwen36.py`、`qwen4.py`、`lfm25.py`、`inkling.py` | そのモデルだけのもの。大きさ、層の組み立て、重みの名前 |
-| `families/qwen.py` | Qwen3.6とQwen4に共通のもの |
-| `__main__.py` | 設計図と重みを、エンジンが読む形で保存する |
-| `shared/model.py`、`modules.py`、`layers.py` | どのモデルにも共通の骨組み（大きさ、層を順に通る道、重みを入れてグラフにする）、層の部品、GPUの計算の呼び出し |
-| `shared/memories.py` | 層が会話の何を覚えるか（全部・最近の分・決まった大きさ）。エンジンも同じ3つの名前を使う |
-| `shared/gguf.py`、`tokens.py`、`sources.py` | GGUFを読んで重みを取り出す、文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
-| `shared/agreed.py` | `format/` の約束を読む |
-
 | 文書 | 内容 |
 |---|---|
+| [files.md](docs/files.md) | ファイルの一覧。どこに何があるか |
 | [comparison.md](docs/comparison.md) | **llama.cpp、Strataとの比較** |
 | [design.md](docs/design.md) | **設計。MojoとMAXをどう活かしているか** |
 | [next.md](docs/next.md) | 次にすることと、Rustとの分担 |
@@ -235,7 +178,6 @@ pixi.toml     道具の版と、命令の一覧
 | `walk` | 会話をでたらめな順に続ける、戻る、枝分かれさせる、再起動する。それでも答えが同じか | 全部読み直した答え |
 | `room` | VRAMを使えるだけ使った状態で、いろいろな長さを読んだ後も、いちばん長い単位を読めるか | |
 | `numbers` | 変更の前後で、計算の結果の数字が全部同じか | 最初に動かしたときの記録 |
-| `working` | 検査ではない。一度に読む1トークンあたりのVRAMを測り、`models/` に書く値を決める。名前を書いたときだけ動く | |
 
 llama.cpp を動かすには、`ghcr.io/mostlygeek/llama-swap:cuda` イメージが必要です（版は固定してあります。Docker以外で動かすときは、環境変数 `LLAMA_CONTAINER` にコマンドを書きます）。エンジンはVRAMを約7.5〜11GB使うので、GPUを使うものを同時に動かさないでください。
 
@@ -243,7 +185,7 @@ llama.cpp を動かすには、`ghcr.io/mostlygeek/llama-swap:cuda` イメージ
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
 
 - `kernels/experts/lookup.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分（`kernels/products/one_token.mojo`）は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
-- `kernels/products/many_tokens.mojo` と `kernels/attention/tiles.mojo` は、modular/modular の公開部品 `max/gpu/compute`（同じライセンス）を使っています。
+- `kernels/nvidia/product_tile.mojo` と `kernels/nvidia/attention_tile.mojo` は、modular/modular の公開部品 `max/gpu/compute`（同じライセンス）を使っています。
 - `engine/text/letters.mojo` のGPT-4oの単語の分け方は、OpenAIの [tiktoken](https://github.com/openai/tiktoken)（MIT License、Copyright (c) 2022 OpenAI, Shantanu Jain）のものです。
 - 同じファイルのQwenの単語の分け方は、[Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) の `tokenizer.json`（Apache License 2.0）のものです。
 - `kernels/attention/delta.mojo` の計算式は、Hugging Face [Transformers](https://github.com/huggingface/transformers)（Apache License 2.0）の `torch_recurrent_gated_delta_rule` と同じものです。
