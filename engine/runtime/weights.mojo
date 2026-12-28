@@ -1,12 +1,11 @@
-"""4- to 8-bit weights, from the forms they have in GGUF files to the ones that our GPU operations read, or to plain numbers.
-format/weights.json lists them."""
+"""4- to 8-bit weights, from the forms they have in GGUF files to the ones that our GPU operations read, or to plain numbers."""
 
 from std.math import ldexp, round
 from std.memory import bitcast
 
 from base.system import *
 
-comptime Q4_0 = 2  # GGUF's numbers of the forms
+comptime Q4_0 = 2  # GGUF's numbers of the forms, as in format/weights.json; `form_of` (shared/agreed.mojo) says more of each
 comptime Q8_0 = 8
 comptime Q4_K = 12
 comptime Q5_K = 13
@@ -16,40 +15,6 @@ comptime MXFP4 = 39
 comptime NVFP4 = 40
 comptime Line = SIMD[DType.uint8, 16]
 comptime NL = SIMD[DType.float32, 16](-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
-
-
-def block(kind: Int) raises -> Tuple[Int, Int]:
-    """How many weights a block has, and how many bytes."""
-    if kind == Q4_0 or kind == IQ4_NL:
-        return (32, 18)
-    if kind == Q8_0:
-        return (32, 34)
-    if kind == Q4_K:
-        return (256, 144)
-    if kind == Q5_K:
-        return (256, 176)
-    if kind == Q6_K:
-        return (256, 210)
-    if kind == MXFP4:
-        return (32, 17)
-    if kind == NVFP4:
-        return (64, 36)
-    raise Error("weights of GGUF type ", kind, " are not known here")
-
-
-def expert_form(kind: Int) raises -> String:
-    """The form in which the kernels get experts of this one: what `pack` makes of it. As in format/weights.json."""
-    if kind == Q4_0:
-        return "q4_0"
-    if kind == Q4_K:
-        return "q4_k"
-    if kind == MXFP4:
-        return "mxfp4"
-    if kind == NVFP4:
-        return "nvfp4"
-    if kind == Q8_0 or kind == Q5_K or kind == Q6_K or kind == IQ4_NL:
-        return "q8_0"
-    raise Error("weights of GGUF type ", kind, " are not known here")
 
 
 @always_inline

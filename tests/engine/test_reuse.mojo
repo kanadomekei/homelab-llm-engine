@@ -33,7 +33,7 @@ def main() raises:
         var others = follow(e, one, again=True)
         e.about.chunk = CHUNK
         var whole = follow(e, one, again=True, cuts=cuts)
-        e.forget()
+        e.past.forget()
         for t in first:
             _ = follow(e, t, again=False, keep=False)
         var ours = follow(e, one, again=False)
@@ -46,10 +46,10 @@ def main() raises:
     check("the same chunks", [Talk(start^, [])], prompt, short, len(prompt) - 2 * CHUNK, exact=True)
     check("a new question", [talk.copy()], next_one, some, len(question))
     var changed = plus(plus(List[Int](Span(prompt)[:1500]), question), List[Int](Span(prompt)[1600:]))
-    var points = CHUNK * e.past.sparse if e.past.layers.fixed else 1  # linear attention can go on from a return point only
+    var points = CHUNK * e.past.sparse if e.past.vram.layers.fixed else 1  # linear attention can go on from a return point only
     check("changed in the middle", [talk.copy()], changed, more, len(prompt) - 1500 // points * points)
     var begin = common(prompt, talk_2.prompt)  # the template's own words
-    if len(e.past.layers.near) and len(talk_2.prompt) + len(talk_2.answer) > e.past.layers.circle:
+    if len(e.past.vram.layers.near) and len(talk_2.prompt) + len(talk_2.answer) > e.past.vram.layers.circle:
         begin = 0  # their windows are gone
     check("another conversation", [talk_2.copy()], prompt, more, len(prompt) - begin)
     check("the same prompt again", [talk.copy()], prompt, more, max(tail, 1))
@@ -58,7 +58,7 @@ def main() raises:
     check("back and forth", [talk.copy(), talk_2.copy(), third^, Talk(talk_2.prompt.copy(), [])], plus(plus(next_one, answer), question), short, len(question))
     # what a model thinks before its answer is left out of its next question
     var thought = List[Int]()
-    while len(thought) < (e.past.layers.circle + 100 if e.past.layers.circle else 1000):  # so long that the windows before it are overwritten
+    while len(thought) < (e.past.vram.layers.circle + 100 if e.past.vram.layers.circle else 1000):  # so long that the windows before it are overwritten
         thought.append(answer[len(thought) % len(answer)])
     var left = len(question) + tail
     check("after a long thought", [Talk(prompt.copy(), thought.copy())], plus(prompt, question), more, left)
@@ -73,16 +73,16 @@ def main() raises:
     var ones: List[Talk] = [Talk(plus(same, question), thought.copy()), small.copy(), Talk(plus(same, second), thought.copy()), small.copy()]
     var known = common(plus(same, question), plus(same, second))
     # to be the same bit for bit, all of it must be read in the same pieces: the second one's begin where it left the others
-    e.forget()
+    e.past.forget()
     var cuts = List[Int]()
     for i in range(3):
         var read = follow(e, ones[i], again=False, keep=False).read
         cuts = [(len(ones[i].prompt) - read) % CHUNK, known]
     if cuts[0] == 0:
         _ = cuts.pop(0)
-    if e.past.layers.fixed:  # it also stops shortly before the end of what it is given
+    if e.past.vram.layers.fixed:  # it also stops shortly before the end of what it is given
         cuts.clear()
-    check("a third one with the same beginning", ones, plus(same, other), more, len(same) + len(other) - known, exact=not e.past.layers.fixed, cuts=cuts)
+    check("a third one with the same beginning", ones, plus(same, other), more, len(same) + len(other) - known, exact=not e.past.vram.layers.fixed, cuts=cuts)
     print("     read in pieces up to", String(cuts))
     # its next question drops the words that began the answer, and the window has moved on when the second conversation begins
     var one_turn = Talk(prompt.copy(), short.copy())

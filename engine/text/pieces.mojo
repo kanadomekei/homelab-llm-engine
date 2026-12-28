@@ -2,17 +2,27 @@
 
 from base.json import *
 
-comptime THINKING = 0
-comptime ANSWER = 1
-comptime CALL = 2  # its text is the tool's name
-comptime ARGUMENTS = 3
+
+@fieldwise_init
+struct Says(Equatable, TrivialRegisterPassable, Writable):
+    """What a piece is. It is written as the CLI knows it (format/lines.txt)."""
+
+    var number: Int
+
+    comptime THINKING = Self(0)
+    comptime ANSWER = Self(1)
+    comptime CALL = Self(2)  # its text is the tool's name
+    comptime ARGUMENTS = Self(3)
+
+    def write_to(self, mut writer: Some[Writer]):
+        writer.write("thinking" if self == Self.THINKING else "answer" if self == Self.ANSWER else "call" if self == Self.CALL else "arguments")
 
 
 struct Piece(Copyable, Movable):
-    var kind: Int
+    var kind: Says
     var text: String
 
-    def __init__(out self, kind: Int, var text: String):
+    def __init__(out self, kind: Says, var text: String):
         self.kind = kind
         self.text = text^
 

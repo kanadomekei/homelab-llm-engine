@@ -23,12 +23,12 @@ from std.memory import bitcast, unsafe_stack_allocation
 from std.utils import StaticTuple
 
 from ..pointers import as_imm, as_mut
-from .state import *
+from shared.cache_state import *
 
 comptime FADE = Float32(0.98)
 comptime GROWTH = Float32(0.029146346)  # -log2(FADE)
-comptime NEVER = Float32.MIN_FINITE  # an empty slot's worth
-comptime STAYS = Float32.MAX_FINITE  # that of one which this call uses
+comptime NEVER = Float32.min_finite  # an empty slot's worth
+comptime STAYS = Float32.max_finite  # that of one which this call uses
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MAX_EXPERTS)))

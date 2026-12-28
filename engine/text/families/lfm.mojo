@@ -36,8 +36,8 @@ def python_calls(text: String, tools: Value) raises -> List[Piece]:
             var name = r.word(also=".-")
             var all = new_object()
             r.expect(40)
-            out.append(Piece(CALL, name^))
-            out.append(Piece(ARGUMENTS, "{}"))
+            out.append(Piece(Says.CALL, name^))
+            out.append(Piece(Says.ARGUMENTS, "{}"))
             while not r.takes(41):
                 var key = r.word()
                 r.expect(61)
@@ -120,19 +120,19 @@ struct PythonCalls(Movable):
             if self.takes(quote):
                 return Value.of(self.quoted(quote))
         if self.takes(91):
-            var v = Value(LIST)
+            var v = Value(Kind.LIST)
             while not self.takes(93):
                 v.append(self.value(depth + 1))
                 if not self.takes(44) and not self.comes(93):
                     raise Error("a comma expected")
             return v^
         if self.takes(123):
-            var v = Value(OBJECT)
+            var v = Value(Kind.OBJECT)
             while not self.takes(125):
                 var key = self.value(depth + 1)
                 self.expect(58)
                 var one = self.value(depth + 1)
-                v.put(key.text if key.kind == TEXT else key.json(), one^)
+                v.put(key.text if key.kind == Kind.TEXT else key.json(), one^)
                 if not self.takes(44) and not self.comes(125):
                     raise Error("a comma expected")
             return v^

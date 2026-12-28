@@ -9,9 +9,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::gpu;
-use crate::Problem;
+use crate::{AGREED, Problem};
 
-pub const VERSION: u64 = 8; // of prepared models: format/shared.json
+/// Of prepared models, as they are made now.
+fn version() -> u64 {
+    AGREED["prepared"].as_u64().expect("format/shared.json has it")
+}
 
 /// `ready.json`, which models/ writes last: without it a folder is not complete.
 pub struct Ready {
@@ -74,7 +77,7 @@ pub fn ready(root: &Path, model: &str) -> Option<Ready> {
 
 /// The same for one of its folders, even if what it needs of the GPU's memory was not measured yet.
 pub fn ready_in(root: &Path, folder: &Path) -> Option<Ready> {
-    read(folder).filter(|r| r.version == VERSION && r.tools == tools(root))
+    read(folder).filter(|r| r.version == version() && r.tools == tools(root))
 }
 
 /// The names of all, also of those that this engine cannot run.
@@ -182,7 +185,7 @@ mod tests {
         fs::write(root.join("kernels/a.mojo"), "a").unwrap();
         fs::write(root.join("models/b.py"), "b").unwrap();
         let sources = serde_json::json!({"model": {"kernels/a.mojo": number_of(b"a\n")}, "text": {"models/b.py": number_of(b"b\n")}});
-        let about = serde_json::json!({"version": VERSION, "ram": 1, "fp8_kv": false, "sources": sources, "tools": ""});
+        let about = serde_json::json!({"version": version(), "ram": 1, "fp8_kv": false, "sources": sources, "tools": ""});
         fs::write(place.join("ready.json"), about.to_string()).unwrap();
         assert!(ready(&root, "m").is_none()); // nothing was measured yet
         fs::write(place.join("measured.json"), "{}").unwrap();
@@ -215,11 +218,8 @@ mod tests {
 
     #[test]
     fn all_languages_mean_the_same() {
-        let agreed: Value = serde_json::from_str(include_str!("../../../format/shared.json")).unwrap();
-        assert_eq!(agreed["prepared"], VERSION);
-        let ours: Vec<_> = crate::ENGINE_SETTINGS.iter().map(|name| name.trim_start_matches("--")).collect();
-        let all = agreed["engine_settings"].as_array().unwrap();
-        assert!(all[3..].iter().eq(ours.iter()), "{all:?}"); // "data", "prepared" and "measure" are not for people
+        let agreed = &AGREED;
+        assert_eq!(crate::ENGINE_SETTINGS.join(" "), "--length --vram --keep --disk --spec");
         for (text, number) in agreed["numbers_of"].as_object().unwrap() {
             assert_eq!(*number, number_of(text.as_bytes()));
         }

@@ -41,7 +41,7 @@ struct Followed(Movable):
 def follow(mut e: Engine, t: Talk, again: Bool, keep: Bool = True, cuts: List[Int] = []) raises -> Followed:
     """`cuts`: reads up to each of these first, then the rest."""
     if again:
-        e.forget()
+        e.past.forget()
     for cut in cuts:
         var begin = Reading(e, List[Int](Span(t.prompt)[:cut]))
         while not begin.next(e):
@@ -56,7 +56,7 @@ def follow(mut e: Engine, t: Talk, again: Bool, keep: Bool = True, cuts: List[In
 
     def note() raises {mut out, imm e, imm keep}:
         if keep:
-            out.logits.append(List[Float32](e.last_logits()))
+            out.logits.append(List[Float32](e.runner.last_logits()))
 
     note()
     var i = 0

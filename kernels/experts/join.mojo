@@ -1,12 +1,12 @@
 """`expert_cache.join`: adds up what a token's experts made, each times its weight."""
 
 import extensibility
-from extensibility import Input, Output, Tensor, TileTensorable
+from extensibility import Input, Output, Tensor
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, mut_ptr
+from ..pointers import imm_ptr, mut_ptr, size
 
 comptime THREADS = 128
 comptime WIDE = 4  # numbers a thread makes
@@ -52,22 +52,15 @@ struct ExpertCacheJoin:
         weight: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(total), TileTensorable)
-        comptime assert conforms_to(type_of(y), TileTensorable)
-        comptime assert conforms_to(type_of(places), TileTensorable)
-        comptime assert conforms_to(type_of(weight), TileTensorable)
         comptime D = type_of(y).dtype
-        var y_t = y.to_tile_tensor[D]()
-        var places_t = places.to_tile_tensor[.uint32]()
-        var weight_t = weight.to_tile_tensor[.float32]()
-        var tokens = Int(weight_t.dim[0]())
-        var dim = Int(y_t.dim[1]())
-        if dim % WIDE != 0 or Int(weight_t.dim[1]()) != K or Int(y_t.dim[0]()) != tokens * K or Int(places_t.dim[0]()) != tokens * K:
+        var tokens = size[0](weight)
+        var dim = size[1](y)
+        if dim % WIDE != 0 or size[1](weight) != K or size[0](y) != tokens * K or size[0](places) != tokens * K:
             raise Error("expert_cache.join: shapes do not fit")
         ctx.enqueue_function[_join_experts[D, K]](
             mut_ptr[D](total),
-            as_imm(y_t.unsafe_ptr()),
-            as_imm(places_t.unsafe_ptr()),
-            as_imm(weight_t.unsafe_ptr()),
+            imm_ptr[D](y),
+            imm_ptr[.uint32](places),
+            imm_ptr[.float32](weight),
             Int32(tokens), Int32(dim),
             grid_dim=(tokens * dim // WIDE + THREADS - 1) // THREADS, block_dim=THREADS)

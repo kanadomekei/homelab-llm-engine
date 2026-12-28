@@ -4,7 +4,7 @@ A block of MAX_EXPERTS threads does all of it in one launch, which matters for a
 """
 
 import extensibility
-from extensibility import Input, Output, Tensor, TileTensorable
+from extensibility import Input, Output, Tensor
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
@@ -12,8 +12,8 @@ from std.atomic import Atomic
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, mut_ptr
-from .state import MAX_EXPERTS
+from ..pointers import imm_ptr, mut_ptr, size
+from shared.cache_state import MAX_EXPERTS
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MAX_EXPERTS)))
@@ -75,20 +75,15 @@ struct ExpertCacheOrder:
         index: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(order), TileTensorable)
-        comptime assert conforms_to(type_of(starts), TileTensorable)
-        comptime assert conforms_to(type_of(places), TileTensorable)
-        comptime assert conforms_to(type_of(index), TileTensorable)
-        var index_t = index.to_tile_tensor[.int32]()
-        var rows = Int(index_t.dim[0]())
-        var experts = Int(starts.to_tile_tensor[.uint32]().dim[0]()) - 1
+        var rows = size[0](index)
+        var experts = size[0](starts) - 1
         if experts > MAX_EXPERTS:
             raise Error("expert_cache.order: at most ", MAX_EXPERTS, " experts")
         ctx.enqueue_function[_order_kernel](
             mut_ptr[.uint32](order),
             mut_ptr[.uint32](starts),
             mut_ptr[.uint32](places),
-            as_imm(index_t.unsafe_ptr()),
+            imm_ptr[.int32](index),
             Int32(rows),
             Int32(experts),
             grid_dim=1,

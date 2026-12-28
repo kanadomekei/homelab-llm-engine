@@ -12,34 +12,38 @@ from std.memory import bitcast
 
 from .bytes import four_bytes
 
-# The numbers by which models/parts/layers.py names the 4-bit forms.
-comptime Q4_0 = 0
-comptime MXFP4 = 1
-comptime Q4_K = 2
-comptime NVFP4 = 3
-comptime Q8_0 = 4  # not of 4 bits, but some models have such experts too
-comptime FormOf[number: Int]: Weights = Signed4 if number == Q4_0 else Float4 if number == MXFP4 else Blocks4 if number == Q4_K else Halves4 if number == NVFP4 else Whole8
+comptime FormOf[name: StaticString]: Weights = Signed4 if name == "q4_0" else Float4 if name == "mxfp4" else Blocks4 if name == "q4_k" else Halves4 if name == "nvfp4" else Whole8
+"""By the names in format/weights.json. An operation asks `known_form` first."""
+
+
+def known_form(name: StringSpan) -> Bool:
+    return name == "q4_0" or name == "mxfp4" or name == "q4_k" or name == "nvfp4" or name == "q8_0"
+
 
 comptime Scales = ImmPointer[Float16, ImmUntrackedOrigin]
 comptime Group = SIMD[DType.uint32, 8]  # 32 bytes
 
 
+# What a form has beside each matrix of an expert
+comptime NOTHING = 0
+comptime ADDED = 1  # a number for each output column, to add to it
+comptime TIMES = 2  # one number, which multiplies all of them
+
+
 trait Weights:
     comptime BITS: Int
-    comptime LESS: Bool
-    """A weight is scale * number - less, so a product needs the inputs' sums too."""
-    comptime BIASED: Bool
-    """Each output column has a number to add to it."""
-    comptime PLUS: Int
-    """What each number from `stored` has too much."""
     comptime BLOCK: Int
     """A row of weights must be a multiple of this."""
-    comptime FLOATS: Bool
+    comptime BESIDE: Int = NOTHING
+    """NOTHING, ADDED or TIMES."""
+    comptime LESS: Bool = False
+    """A weight is scale * number - less, so a product needs the inputs' sums too."""
+    comptime PLUS: Int = 0
+    """What each number from `stored` has too much."""
+    comptime FLOATS: Bool = False
     """One token's product is made in floats, by `_gemv_floats`, and its input need not be rounded first."""
-    comptime HALVES: Bool
+    comptime HALVES: Bool = False
     """The two halves of a group have scales of their own: `scale` gives both, and `evened` brings them to one."""
-    comptime TIMES: Bool
-    """All of a matrix's products are multiplied by one more number, which stands where BIASED forms have their biases."""
 
     @staticmethod
     def signed(codes: Group) -> Group:
@@ -47,65 +51,44 @@ trait Weights:
         ...
 
     @staticmethod
+    @always_inline
     def stored(codes: Group) -> Group:
         """The same, PLUS too large where that is quicker."""
-        ...
+        return Self.signed(codes)
 
     @staticmethod
+    @always_inline
     def scale(scales: Scales, groups: Int, column: Int, group: Int) -> SIMD[DType.float32, 2]:
         """What a group's numbers are multiplied by, and what is then taken away. The matrix has `groups` of them in a column."""
-        ...
+        return SIMD[DType.float32, 2](scales[unsafe_offset=column * groups + group].cast[DType.float32](), 0)
 
     @staticmethod
+    @always_inline
     def evened(codes: Group, scales: SIMD[DType.float32, 2]) -> Tuple[Group, Float32]:
         """With HALVES: a group's numbers as signed bytes, and the one scale they then have."""
-        ...
+        return Self.signed(codes), scales[0]
 
 
 struct Whole8(Weights):
-    """GGUF's Q8_0: signed bytes. The scales are a matrix of their own."""
+    """GGUF's Q8_0: signed bytes."""
 
     comptime BITS = 8
-    comptime LESS = False
-    comptime BIASED = False
-    comptime PLUS = 0
     comptime BLOCK = 64
     comptime FLOATS = True
-    comptime HALVES = False
-    comptime TIMES = False
 
     @staticmethod
     @always_inline
     def signed(codes: Group) -> Group:
         return codes
 
-    @staticmethod
-    @always_inline
-    def stored(codes: Group) -> Group:
-        return codes
-
-    @staticmethod
-    @always_inline
-    def scale(scales: Scales, groups: Int, column: Int, group: Int) -> SIMD[DType.float32, 2]:
-        return _one_scale(scales, groups, column, group)
-
-    @staticmethod
-    @always_inline
-    def evened(codes: Group, scales: SIMD[DType.float32, 2]) -> Tuple[Group, Float32]:
-        return Self.signed(codes), scales[0]
-
 
 struct Signed4(Weights):
     """GGUF's Q4_0: numbers from -8 to 7, stored plus 8. The low halves of 16 bytes hold the first 16, the high halves the others."""
 
     comptime BITS = 4
-    comptime LESS = False
-    comptime BIASED = False
     comptime PLUS = 8
     comptime BLOCK = 64
     comptime FLOATS = True
-    comptime HALVES = False
-    comptime TIMES = False
 
     @staticmethod
     @always_inline
@@ -121,28 +104,14 @@ struct Signed4(Weights):
     def stored(codes: Group) -> Group:
         return _halves(codes)
 
-    @staticmethod
-    @always_inline
-    def scale(scales: Scales, groups: Int, column: Int, group: Int) -> SIMD[DType.float32, 2]:
-        return _one_scale(scales, groups, column, group)
-
-    @staticmethod
-    @always_inline
-    def evened(codes: Group, scales: SIMD[DType.float32, 2]) -> Tuple[Group, Float32]:
-        return Self.signed(codes), scales[0]
-
 
 struct Float4(Weights):
     """MXFP4: small floats, a sign and one of 0, 1, 2, 3, 4, 6, 8, 12. In order, two in each byte."""
 
     comptime BITS = 4
-    comptime LESS = False
-    comptime BIASED = True
+    comptime BESIDE = ADDED
     comptime PLUS = 16
     comptime BLOCK = 64
-    comptime FLOATS = False
-    comptime HALVES = False
-    comptime TIMES = False
 
     @staticmethod
     @always_inline
@@ -165,28 +134,13 @@ struct Float4(Weights):
                 out[2 * i + half] = two[0] + 0x10101010 - two[1]
         return out
 
-    @staticmethod
-    @always_inline
-    def scale(scales: Scales, groups: Int, column: Int, group: Int) -> SIMD[DType.float32, 2]:
-        return _one_scale(scales, groups, column, group)
-
-    @staticmethod
-    @always_inline
-    def evened(codes: Group, scales: SIMD[DType.float32, 2]) -> Tuple[Group, Float32]:
-        return Self.signed(codes), scales[0]
-
 
 struct Blocks4(Weights):
     """GGUF's Q4_K: numbers from 0 to 15 in Signed4's order. Every 256 weights have 16 bytes for the scales and what is taken away."""
 
     comptime BITS = 4
     comptime LESS = True
-    comptime BIASED = False
-    comptime PLUS = 0
     comptime BLOCK = 256
-    comptime FLOATS = False
-    comptime HALVES = False
-    comptime TIMES = False
 
     @staticmethod
     @always_inline
@@ -215,11 +169,6 @@ struct Blocks4(Weights):
         var units = bitcast[DType.float16, 2](four[0]).cast[DType.float32]()
         return units * SIMD[DType.float32, 2](Float32(scale & 63), Float32(less & 63))
 
-    @staticmethod
-    @always_inline
-    def evened(codes: Group, scales: SIMD[DType.float32, 2]) -> Tuple[Group, Float32]:
-        return Self.signed(codes), scales[0]
-
 
 @always_inline
 def _halves(codes: Group) -> Group:
@@ -230,11 +179,6 @@ def _halves(codes: Group) -> Group:
     return out
 
 
-@always_inline
-def _one_scale(scales: Scales, groups: Int, column: Int, group: Int) -> SIMD[DType.float32, 2]:
-    return SIMD[DType.float32, 2](scales[unsafe_offset=column * groups + group].cast[DType.float32](), 0)
-
-
 struct Halves4(Weights):
     """NVFP4: MXFP4's small floats in the same order, but with a scale for every 16. A scale is a byte, 4 bits of exponent and 3 of fraction.
 
@@ -243,22 +187,13 @@ struct Halves4(Weights):
     """
 
     comptime BITS = 4
-    comptime LESS = False
-    comptime BIASED = False
-    comptime PLUS = 0
     comptime BLOCK = 64
-    comptime FLOATS = False
     comptime HALVES = True
-    comptime TIMES = True
+    comptime BESIDE = TIMES
 
     @staticmethod
     @always_inline
     def signed(codes: Group) -> Group:
-        return Float4.signed(codes)
-
-    @staticmethod
-    @always_inline
-    def stored(codes: Group) -> Group:
         return Float4.signed(codes)
 
     @staticmethod

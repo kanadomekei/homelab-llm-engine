@@ -4,13 +4,14 @@ A new form in kernels/products/weights.mojo needs its line in `plain`, written f
 """
 
 from kernels.device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from kernels.attention.scores import Everything
 from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
 from kernels.pointers import as_imm, as_mut
 from kernels.device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
-from kernels.products.numbers import SILU, _rounded, _swiglu
+from kernels.products.numbers import _rounded, _swiglu
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
-from kernels.products.weights import FormOf, MXFP4, NVFP4, Q4_0, Q4_K, Q8_0, Weights
+from kernels.products.weights import ADDED, FormOf, TIMES, Weights
 from max.gpu import block_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.math import exp
@@ -18,12 +19,14 @@ from std.memory import bitcast, unsafe_stack_allocation
 from std.sys import exit
 from std.time import perf_counter_ns
 
-comptime FORMS = Q8_0 + 1  # their numbers begin with 0, and this one is the last
+comptime FORMS = 5
+comptime FORM[i: Int]: StaticString = "q4_0" if i == 0 else "mxfp4" if i == 1 else "q4_k" if i == 2 else "nvfp4" if i == 3 else "q8_0"
+comptime ACT[i: Int]: StaticString = "silu" if i == 0 else "gelu" if i == 1 else "clamped" if i == 2 else "situ"
 comptime F = DType.float32
 comptime K = 4  # rows of work for each token, where they are shuffled as for experts
 
 
-def many[Form: Weights, SHUFFLED: Int, GATED: Bool, ACT: Int](
+def many[Form: Weights, SHUFFLED: Int, GATED: Bool, ACT: StaticString](
     y: MutPointer[Float32, MutUntrackedOrigin],
     whole: ImmPointer[UInt8, ImmUntrackedOrigin],
     w: ImmPointer[UInt8, ImmUntrackedOrigin],
@@ -75,27 +78,27 @@ struct Chance:
         return Float32(self.next() >> 8) / 8388608 - 1
 
 
-def plain[what: Int](w: List[UInt8], n: Int, k: Int, column: Int, i: Int) -> Float32:
+def plain[what: StaticString](w: List[UInt8], n: Int, k: Int, column: Int, i: Int) -> Float32:
     """One weight, straight from the description of its form."""
-    var ends = n * k * (8 if what == Q8_0 else 4) // 8
+    var ends = n * k * (8 if what == "q8_0" else 4) // 8
     var g = i // 32
 
     def half(at: Int) {imm} -> Float32:
         return bitcast[DType.float16](UInt16(w[at]) | UInt16(w[at + 1]) << 8).cast[DType.float32]()
 
-    comptime if what == Q8_0:
+    comptime if what == "q8_0":
         return Float32(bitcast[DType.int8](w[column * k + i])) * half(ends + 2 * (column * k // 32 + g))
     var line = column * k // 2 + g * 16
-    comptime if what == MXFP4 or what == NVFP4:
+    comptime if what == "mxfp4" or what == "nvfp4":
         var code = Int(w[line + i % 32 // 2] >> UInt8(4 * (i % 2))) & 15
         var sizes: List[Float32] = [0, 1, 2, 3, 4, 6, 8, 12]
         var weight = sizes[code & 7] if code < 8 else -sizes[code & 7]
-        comptime if what == NVFP4:  # a byte for every 16: 4 bits of exponent, 3 of fraction. The codes stand for twice their numbers
+        comptime if what == "nvfp4":  # a byte for every 16: 4 bits of exponent, 3 of fraction. The codes stand for twice their numbers
             var byte = Int(w[ends + column * k // 16 + i // 16])
             return weight * Float32(8 + byte % 8) / 8 * Float32(2) ** (byte // 8 - 8)
         return weight * half(ends + 2 * (column * k // 32 + g))
     var code = Int(w[line + i % 16] >> UInt8(4 * (i % 32 // 16))) & 15
-    comptime if what == Q4_0:
+    comptime if what == "q4_0":
         return Float32(code - 8) * half(ends + 2 * (column * k // 32 + g))
     # Q4_K: 4 bytes with two units, then the pairs of 6-bit numbers
     var at = ends + 16 * (column * k // 256 + i // 256)
@@ -111,17 +114,17 @@ def plain[what: Int](w: List[UInt8], n: Int, k: Int, column: Int, i: Int) -> Flo
     return Float32(code * scale) * half(at) - Float32(less) * half(at + 2)
 
 
-def weights[what: Int](mut chance: Chance, n: Int, k: Int) -> List[UInt8]:
+def weights[what: StaticString](mut chance: Chance, n: Int, k: Int) -> List[UInt8]:
     comptime Form: Weights = FormOf[what]
     var w = List[UInt8]()
     for _ in range(n * k * Form.BITS // 8):
         w.append(UInt8(chance.next() & 255))
-    for g in range(n * k // 32 if what != Q4_K else n * k // 256 * 8):
-        if what == Q4_K and g % 8 >= 2:  # two units, then 12 bytes of anything
+    for g in range(n * k // 32 if what != "q4_k" else n * k // 256 * 8):
+        if what == "q4_k" and g % 8 >= 2:  # two units, then 12 bytes of anything
             w.append(UInt8(chance.next() & 255))
             w.append(UInt8(chance.next() & 255))
             continue
-        if what == NVFP4:  # two scales, neither of them among the smallest, which have no exponent
+        if what == "nvfp4":  # two scales, neither of them among the smallest, which have no exponent
             w.append(UInt8(32 + chance.next() % 32))
             w.append(UInt8(32 + chance.next() % 32))
             continue
@@ -158,7 +161,7 @@ def far(ctx: DeviceContext, y: DeviceBuffer[F], right: List[Float32], sizes: Lis
     return most
 
 
-def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
+def check[what: StaticString](ctx: DeviceContext) raises -> Bool:
     comptime Form: Weights = FormOf[what]
     comptime TOKENS = 35
     comptime ROWS = TOKENS * K  # two whole tiles and a part of one
@@ -183,7 +186,7 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
     var gb = on_gpu(ctx, bias)
     var go = on_gpu(ctx, order)
     var gwhole = ctx.enqueue_create_buffer[DType.uint8](TOKENS * _rounded(k))
-    _round[False, SILU, k](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, False, ctx)
+    _round[False, "silu", k](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, False, ctx)
     var whole = back(ctx, gwhole)
 
     # What should come out: from the rounded input, and for one token's floats from the input itself
@@ -211,15 +214,15 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
                 sum[0] += a * Float64(seen[0][t * k + i])
                 sum[1] += a * Float64(seen[1][t * k + i])
                 size += abs(a * Float64(x[t * k + i]))
-            var add = Float64(bias[c]) if Form.BIASED else 0
-            var by = Float64(bias[0]) if Form.TIMES else 1
+            var add = Float64(bias[c]) if Form.BESIDE == ADDED else 0
+            var by = Float64(bias[0]) if Form.BESIDE == TIMES else 1
             right[0].append(Float32(sum[0] * by + add))
             right[1].append(Float32(sum[1] * by + add))
             sizes.append(Float32(size * abs(by)))
 
     # Many tokens
     var y = ctx.enqueue_create_buffer[F](ROWS * n)
-    ctx.enqueue_function[many[Form, K, False, SILU]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+    ctx.enqueue_function[many[Form, K, False, "silu"]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
         Int32(ROWS), Int32(n), Int32(k), grid_dim=n // TILE * ((ROWS + TILE_ROWS - 1) // TILE_ROWS), block_dim=TILE_THREADS)
     var off_many = far(ctx, y, right[0], sizes)
     var products = back(ctx, y)
@@ -230,15 +233,15 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
     var off_one = far(ctx, y, right[1 if Form.FLOATS else 0], sizes)
     # With the activation: in steps of the 8-bit result, and from the products just checked, which are not rounded another time
     var off_gated = Float32(0)
-    comptime for ACT in range(3):
+    comptime for act in range(4):
         var joined = ctx.enqueue_create_buffer[F](ROWS * _rounded(n // 2) // 4)
-        ctx.enqueue_function[many[Form, K, True, ACT]](joined.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        ctx.enqueue_function[many[Form, K, True, ACT[act]]](joined.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
             Int32(ROWS), Int32(n), Int32(k), grid_dim=n // TILE * ((ROWS + TILE_ROWS - 1) // TILE_ROWS), block_dim=TILE_THREADS)
         var got = back(ctx, joined)
         var bytes = got.unsafe_ptr().unsafe_bitcast[Int8]()
         for row in range(ROWS):
             for c in range(n // 2):
-                var should = _swiglu[ACT](SIMD[F, 8](products[row * n + c]), SIMD[F, 8](products[row * n + n // 2 + c]))[0]
+                var should = _swiglu[ACT[act]](SIMD[F, 8](products[row * n + c]), SIMD[F, 8](products[row * n + n // 2 + c]))[0]
                 var by = got[row * _rounded(n // 2) // 4 + n // 2 // 4 + c // 32 * 2]
                 var step = Float32(bytes[unsafe_offset=row * _rounded(n // 2) + c])
                 var off = abs(step - should / by) if by != 0 else abs(step) + abs(should)  # 32 zeros have no scale
@@ -246,11 +249,11 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
     # With two scales in a group the kernel rounds the weights once more, to 8 bits (`evened`): that is as coarse as rounding the input
     var most = Float32(2e-3) if Form.HALVES else 1e-5
     var good = off_many < most and off_one < most and off_gated < 0.6 and worst_round < 0.51
-    print("  OK  " if good else "  BAD ", name, "many tokens off by", off_many, " one token", off_one, " with activation", off_gated, "of a step")
+    print("  OK  " if good else "  BAD ", what, "many tokens off by", off_many, " one token", off_one, " with activation", off_gated, "of a step")
     return good
 
 
-def time[what: Int](ctx: DeviceContext, name: String) raises:
+def time[what: StaticString](ctx: DeviceContext) raises:
     """2,048 tokens times a matrix of 2,816 by 2,816: to compare before and after a change."""
     comptime Form: Weights = FormOf[what]
     comptime N = 2816
@@ -264,12 +267,12 @@ def time[what: Int](ctx: DeviceContext, name: String) raises:
         ctx.synchronize()
         var t = perf_counter_ns()
         for _ in range(10):
-            ctx.enqueue_function[many[Form, 0, False, SILU]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[Float32]().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[UInt32]().unsafe_origin_cast[ImmUntrackedOrigin](),
+            ctx.enqueue_function[many[Form, 0, False, "silu"]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[Float32]().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[UInt32]().unsafe_origin_cast[ImmUntrackedOrigin](),
                 Int32(2048), Int32(N), Int32(N), grid_dim=N // TILE * (2048 // TILE_ROWS), block_dim=TILE_THREADS)
         ctx.synchronize()
         if turn > 4:
             best = min(best, Float64(perf_counter_ns() - t) / 1e7)
-    print("       ", name, Float64(Int(best * 1000)) / 1000, "ms for 2048 tokens")
+    print("       ", what, Float64(Int(best * 1000)) / 1000, "ms for 2048 tokens")
 
 
 def check_mixer(ctx: DeviceContext) raises -> Bool:
@@ -285,8 +288,14 @@ def check_mixer(ctx: DeviceContext) raises -> Bool:
         weight.append(Int8(Int(chance.next() % 255) - 127))
     for _ in range(ROWS * DIM * GROUPS):
         scale.append((abs(chance.number()) / 50 + 0.001).cast[DType.float16]())
-    var gw = on_gpu(ctx, weight)
-    var gs = on_gpu(ctx, scale)
+    var packed = List[UInt8]()
+    for w in weight:
+        packed.append(bitcast[DType.uint8](w))
+    for x in scale:
+        var bits = bitcast[DType.uint16](x)
+        packed.append(UInt8(bits & 255))
+        packed.append(UInt8(bits >> 8))
+    var gw = on_gpu(ctx, packed)
     var worst = Float32(0)
     var counts: List[Int] = [1, 5]
     for c in range(len(counts)):
@@ -306,7 +315,6 @@ def check_mixer(ctx: DeviceContext) raises -> Bool:
             as_imm(gn.unsafe_ptr()),
             as_imm(gd.unsafe_ptr()),
             as_imm(gw.unsafe_ptr()),
-            as_imm(gs.unsafe_ptr()),
             Int32(tokens),
             Int32(DIM),
             Int32(RANK),
@@ -364,8 +372,6 @@ def run_attention_path[KV: DType](
     var g_pieces = ctx.enqueue_create_buffer[F](MOST_BLOCKS // kv_heads * heads * (HEAD + 2))
     var start0: List[Int64] = [Int64(0)]
     var g_start0 = on_gpu(ctx, start0)
-    var unused_f = as_imm(g_q_p.unsafe_ptr()).unsafe_bitcast[Float32]()
-    var unused_u = as_imm(g_q_p.unsafe_ptr()).unsafe_bitcast[UInt16]()
     ctx.enqueue_function[_turn_kernel[HEAD, False, True, True, KV]](
         as_mut(g_q_p.unsafe_ptr()),
         as_mut(g_kv.unsafe_ptr()),
@@ -382,7 +388,7 @@ def run_attention_path[KV: DType](
         grid_dim=(prefill * (cols // HEAD) + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
         block_dim=TURN_THREADS,
     )
-    ctx.enqueue_function[_kernel[HEAD, SHARE, True, False, False, True, KV]](
+    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, True, KV]](
         as_mut(g_y_p.unsafe_ptr()),
         as_mut(g_pieces.unsafe_ptr()),
         as_imm(g_q_p.unsafe_ptr()),
@@ -393,12 +399,7 @@ def run_attention_path[KV: DType](
         Int32(held),
         as_imm(g_start0.unsafe_ptr()),
         Int32(0),
-        unused_f,
-        unused_u,
-        Int32(0),
-        unused_f,
-        unused_f,
-        Int32(0),
+        Everything(),
         grid_dim=(prefill * SHARE + MANY_ROWS - 1) // MANY_ROWS * kv_heads,
         block_dim=_threads(True),
     )
@@ -422,7 +423,7 @@ def run_attention_path[KV: DType](
         grid_dim=(cols // HEAD + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
         block_dim=TURN_THREADS,
     )
-    ctx.enqueue_function[_kernel[HEAD, SHARE, True, False, False, False, KV]](
+    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, False, KV]](
         as_mut(g_y_d.unsafe_ptr()),
         as_mut(g_pieces.unsafe_ptr()),
         as_imm(g_q_d.unsafe_ptr()),
@@ -433,16 +434,11 @@ def run_attention_path[KV: DType](
         Int32(held),
         as_imm(g_start1.unsafe_ptr()),
         Int32(0),
-        unused_f,
-        unused_u,
-        Int32(0),
-        unused_f,
-        unused_f,
-        Int32(0),
+        Everything(),
         grid_dim=MOST_BLOCKS // kv_heads * kv_heads,
         block_dim=_threads(False),
     )
-    ctx.enqueue_function[_join_kernel[HEAD, False]](
+    ctx.enqueue_function[_join_kernel[Everything, HEAD]](
         as_mut(g_y_d.unsafe_ptr()),
         as_imm(g_pieces.unsafe_ptr()),
         Int32(heads),
@@ -450,7 +446,7 @@ def run_attention_path[KV: DType](
         Int32(held),
         as_imm(g_start1.unsafe_ptr()),
         Int32(0),
-        unused_f,
+        Everything(),
         grid_dim=(heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS,
         block_dim=JOIN_THREADS,
     )
@@ -506,12 +502,11 @@ def check_fp8_kv(ctx: DeviceContext) raises -> Bool:
 def main() raises:
     var ctx = DeviceContext()
     var good = True
-    var names: List[String] = ["Q4_0 ", "MXFP4", "Q4_K ", "NVFP4", "Q8_0 "]  # in the order of their numbers
     comptime for what in range(FORMS):
-        good &= check[what](ctx, names[what])
+        good &= check[FORM[what]](ctx)
     good &= check_mixer(ctx)
     good &= check_fp8_kv(ctx)
     comptime for what in range(FORMS):
-        time[what](ctx, names[what])
+        time[FORM[what]](ctx)
     if not good:
         exit(1)

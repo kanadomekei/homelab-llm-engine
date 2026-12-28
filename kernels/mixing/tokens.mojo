@@ -1,12 +1,12 @@
 """`mixing.tokens`: mixes every token's numbers with those of the PAST tokens before it, and remembers the last ones for the next step (Inkling)."""
 
 import extensibility
-from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from extensibility import Input, MutableInput, Output, Tensor
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr
+from ..pointers import imm_ptr, mut_ptr, size
 
 comptime THREADS = 128
 
@@ -93,20 +93,11 @@ struct MixingTokens:
         head: UInt32,
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(output), TileTensorable)
-        comptime assert conforms_to(type_of(x), TileTensorable)
-        comptime assert conforms_to(type_of(memory), TileTensorable)
-        comptime assert conforms_to(type_of(weight), TileTensorable)
-        comptime assert conforms_to(type_of(start), TileTensorable)
-        comptime assert conforms_to(type_of(added), TileTensorable)
-        var x_t = x.to_tile_tensor[X]()
-        var memory_t = memory.to_tile_tensor[.float32]()
-        var weight_t = weight.to_tile_tensor[.float32]()
-        var tokens = Int(x_t.dim[0]())
-        var columns = Int(x_t.dim[1]())
-        var dim = Int(weight_t.dim[0]())
-        var row = Int(memory_t.dim[0]()) // PAST
-        var fits = Int(weight_t.dim[1]()) == PAST + 1 and Int(at) + dim <= row and columns >= dim
+        var tokens = size[0](x)
+        var columns = size[1](x)
+        var dim = size[0](weight)
+        var row = size[0](memory) // PAST
+        var fits = size[1](weight) == PAST + 1 and Int(at) + dim <= row and columns >= dim
         comptime if MOVING:
             fits = fits and columns >= dim + dim // Int(head) * (PAST + 1)
         if not fits:
@@ -114,9 +105,9 @@ struct MixingTokens:
         for keep in range(1 if tokens == 1 else 2):
             ctx.enqueue_function[_tokens_kernel[X, PAST, MOVING, ADDED]](
                 mut_ptr[.float32](output),
-                as_imm(x_t.unsafe_ptr()),
-                as_mut(memory_t.unsafe_ptr()).unsafe_offset(Int(at)),
-                as_imm(weight_t.unsafe_ptr()),
+                imm_ptr[X](x),
+                mut_ptr[.float32](memory).unsafe_offset(Int(at)),
+                imm_ptr[.float32](weight),
                 imm_ptr[.int64](start),
                 imm_ptr[.float32](added),
                 Int32(tokens), Int32(dim), Int32(columns), Int32(Int(head)), Int32(row), Int32(keep),

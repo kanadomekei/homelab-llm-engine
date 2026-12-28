@@ -5,13 +5,13 @@ One pass does what would be a dozen steps with a large array between each two: b
 
 import extensibility
 import max.gpu.primitives.warp as warp
-from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from extensibility import Input, MutableInput, Output, Tensor
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import cos, sin, sqrt
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, as_mut, imm_ptr
+from ..pointers import imm_ptr, mut_ptr, size
 
 comptime THREADS = 128
 
@@ -122,38 +122,27 @@ struct AttentionTurn:
         circle: UInt32,
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(q), TileTensorable)
-        comptime assert conforms_to(type_of(qkv), TileTensorable)
-        comptime assert conforms_to(type_of(kv), TileTensorable)
-        comptime assert conforms_to(type_of(extra), TileTensorable)
-        comptime assert conforms_to(type_of(speed), TileTensorable)
-        comptime assert conforms_to(type_of(start), TileTensorable)
         comptime KV = type_of(kv).dtype
         comptime assert KV == DType.bfloat16 or KV == DType.float8_e4m3fn, "kv must be bfloat16 or float8_e4m3fn"
         comptime assert HEAD % 64 == 0, "each of 32 threads takes whole pairs"
-        var q_t = q.to_tile_tensor[.bfloat16]()
-        var qkv_t = qkv.to_tile_tensor[.bfloat16]()
-        var kv_t = kv.to_tile_tensor[KV]()
-        var extra_t = extra.to_tile_tensor[.float32]()
-        var speed_t = speed.to_tile_tensor[.float32]()
-        var tokens = Int(qkv_t.dim[0]())
-        var columns = Int(qkv_t.dim[1]())
-        var heads = Int(q_t.dim[1]())
-        var kv_heads = Int(kv_t.dim[2]())
+        var tokens = size[0](qkv)
+        var columns = size[1](qkv)
+        var heads = size[1](q)
+        var kv_heads = size[2](kv)
         var values = columns // HEAD - heads - kv_heads
-        var fits = columns % HEAD == 0 and (values == 0 or values == kv_heads) and Int(kv_t.dim[3]()) == HEAD and Int(speed_t.dim[0]()) == HEAD // 2 + 1
+        var fits = columns % HEAD == 0 and (values == 0 or values == kv_heads) and size[3](kv) == HEAD and size[0](speed) == HEAD // 2 + 1
         comptime if BIASED:
-            fits = fits and Int(extra_t.dim[0]()) == columns
+            fits = fits and size[0](extra) == columns
         comptime if NORMED:
-            fits = fits and Int(extra_t.dim[0]()) == 2 * HEAD + 1
+            fits = fits and size[0](extra) == 2 * HEAD + 1
         if not fits:
             raise Error("attention.turn: shapes do not fit")
         ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED, VALUES, KV]](
-            as_mut(q_t.unsafe_ptr()),
-            as_mut(kv_t.unsafe_ptr()),
-            as_imm(qkv_t.unsafe_ptr()),
-            as_imm(extra_t.unsafe_ptr()),
-            as_imm(speed_t.unsafe_ptr()),
+            mut_ptr[.bfloat16](q),
+            mut_ptr[KV](kv),
+            imm_ptr[.bfloat16](qkv),
+            imm_ptr[.float32](extra),
+            imm_ptr[.float32](speed),
             imm_ptr[.int64](start),
-            Int32(tokens), Int32(columns), Int32(heads), Int32(kv_heads), Int32(Int(kv_t.dim[1]())), Int32(Int(circle)),
+            Int32(tokens), Int32(columns), Int32(heads), Int32(kv_heads), Int32(size[1](kv)), Int32(Int(circle)),
             grid_dim=(tokens * (columns // HEAD) + THREADS // 32 - 1) // (THREADS // 32), block_dim=THREADS)

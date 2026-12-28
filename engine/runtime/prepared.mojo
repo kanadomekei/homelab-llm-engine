@@ -5,11 +5,10 @@ from std.os.path import exists
 from base.json import *
 from base.system import *
 from device.nvidia import Gpu
-from memory.layers import ALL, Memory
-from runtime.weights import block
+from memory.layers import Memory
+from shared.agreed import ALL, VERSION, form_of
 
 comptime MEASURED = "/measured.json"
-comptime VERSION = 8  # of the prepared files: format/shared.json
 
 
 struct Tensor(Copyable, Movable):
@@ -29,10 +28,10 @@ struct Tensor(Copyable, Movable):
         self.kind = v["kind"].number
 
     def row_blocks(self) raises -> Int:
-        return self.columns // block(self.kind)[0]
+        return self.columns // form_of(self.kind).weights
 
     def row_bytes(self) raises -> Int:
-        return self.row_blocks() * block(self.kind)[1]
+        return self.row_blocks() * form_of(self.kind).bytes
 
 
 struct Pairs(Copyable, Movable):
@@ -166,7 +165,7 @@ struct Prepared(Movable):
             self.working = parse(read_text(folder + MEASURED))["working"].number
         self.words = Tensor(v["words"])
         self.words_scale = Float32(v["words_scale"].as_float())
-        if v["pairs"].kind == OBJECT:
+        if v["pairs"].kind == Kind.OBJECT:
             var p = Pairs(v["pairs"])
             self.beside = p.beside()
             self.pairs = p^

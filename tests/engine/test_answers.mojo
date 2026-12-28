@@ -9,7 +9,7 @@ Usage: test_answers PREPARED_FOLDER MODEL.gguf ANSWERS.json...    from make_refe
 from std.math import exp, log
 from std.sys import argv, exit
 
-from kernels.experts.state import STATE_WIDTH
+from shared.cache_state import STATE_WIDTH
 from runtime.engine import *
 from runtime.reading import Reading
 from base.json import *
@@ -130,7 +130,7 @@ def main() raises:
         var rows = parse(read_text(String(argv()[file])))
         for r in rows.items[]:
             var one = Tally()
-            e.forget()
+            e.past.forget()
             var reading = Reading(e, numbers_of(r["prompt"]))
             while not reading.next(e):
                 pass
@@ -149,7 +149,7 @@ def main() raises:
             one.say("    " + r["id"].text)
             all.add(one)
     all.say("OK   all" if all.good() else "FAIL all")
-    var c = e.counters()
+    var c = e.experts.counters()
     var experts = different_experts(e)
     print("OK  " if experts[1] == 0 else "FAIL", experts[0], "matrices in VRAM,", experts[1], "not as in RAM;", c.copied, "of", c.needed, "experts copied")
     if experts[1] or not all.good():

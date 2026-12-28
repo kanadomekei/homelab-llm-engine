@@ -9,7 +9,7 @@ hardly longer than one.
 
 import extensibility
 import max.gpu.primitives.warp as warp
-from extensibility import Input, Output, Tensor, TileTensorable
+from extensibility import Input, Output, Tensor
 from extensibility.workspace import Workspace
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
@@ -18,7 +18,7 @@ from std.math import exp, sqrt, tanh
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, imm_ptr, mut_ptr, ws_mut
+from ..pointers import imm_ptr, mut_ptr, size, ws_mut
 
 comptime THREADS = 256
 comptime WARPS = THREADS // 32
@@ -31,6 +31,12 @@ comptime EPSILON = 1e-6  # of the norms without weights
 def _begun_size[DIM: Int, RANK: Int]() -> Int:
     """Numbers that `begun` has for each token: a multiple of four, for reads of 16 bytes."""
     return 2 * DIM + 4 + RANK
+
+
+@always_inline
+def _room[DIM: Int, RANK: Int, CONTROLLED: Bool]() -> Int:
+    """Bytes of `begun` for one question. Without a bank it is not used, but there must be something."""
+    return FEW * _begun_size[DIM, RANK]() * 4 if CONTROLLED else 4
 
 
 @always_inline
@@ -360,46 +366,31 @@ def _mix[Y: DType, DIM: Int, RANK: Int, CONTROLLED: Bool, ASKS: Int](
     ctx: DeviceContext,
 ) raises:
     """What both operations do."""
-    comptime assert conforms_to(type_of(x), TileTensorable)
-    comptime assert conforms_to(type_of(states), TileTensorable)
-    comptime assert conforms_to(type_of(asked), TileTensorable)
-    comptime assert conforms_to(type_of(norm), TileTensorable)
-    comptime assert conforms_to(type_of(bank), TileTensorable)
-    comptime assert conforms_to(type_of(asked_bank), TileTensorable)
-    comptime assert conforms_to(type_of(down), TileTensorable)
-    comptime assert conforms_to(type_of(gain), TileTensorable)
-    comptime assert conforms_to(type_of(forget), TileTensorable)
     comptime assert DIM % THREADS == 0 and (RANK % 4 == 0 or not CONTROLLED), "every thread has the same number of a token's numbers"
-    var x_t = x.to_tile_tensor[.float32]()
-    var states_t = states.to_tile_tensor[.float32]()
-    var asked_t = asked.to_tile_tensor[.float32]()
-    var bank_t = bank.to_tile_tensor[.float32]()
-    var tokens = Int(x_t.dim[0]())
-    var count = Int(states_t.dim[1]())
+    var tokens = size[0](x)
+    var count = size[1](states)
     var banked = 0
-    var fits = Int(x_t.dim[1]()) == DIM and Int(states_t.dim[0]()) == tokens and Int(states_t.dim[2]()) == DIM
-    var apart = Int(asked_t.dim[0]()) > 1
-    fits = fits and Int(asked_t.dim[1]()) == DIM and Int(asked_t.dim[0]()) == (ASKS if apart else 1)
+    var fits = size[1](x) == DIM and size[0](states) == tokens and size[2](states) == DIM
+    var apart = size[0](asked) > 1
+    fits = fits and size[1](asked) == DIM and size[0](asked) == (ASKS if apart else 1)
     comptime if CONTROLLED:
-        var down_t = down.to_tile_tensor[.float32]()
-        var gain_t = gain.to_tile_tensor[.float32]()
-        banked = Int(bank_t.dim[1]())
-        fits = fits and Int(bank_t.dim[0]()) == tokens and Int(bank_t.dim[2]()) == DIM and Int(asked_bank.to_tile_tensor[.float32]().dim[0]()) == ASKS
-        fits = fits and Int(down_t.dim[0]()) == ASKS * RANK and Int(gain_t.dim[0]()) == ASKS * DIM
+        banked = size[1](bank)
+        fits = fits and size[0](bank) == tokens and size[2](bank) == DIM and size[0](asked_bank) == ASKS
+        fits = fits and size[0](down) == ASKS * RANK and size[0](gain) == ASKS * DIM
     if not fits or count + 2 + banked > STATES:
         raise Error("mixing.states: shapes do not fit")
 
-    var begun = ws_mut[.float32](ws, ASKS * FEW * _begun_size[DIM, RANK]() * 4)
+    var begun = ws_mut[.float32](ws, ASKS * _room[DIM, RANK, CONTROLLED]())
 
     @always_inline
     def launch[TOKENS: Int]() raises {imm}:
         ctx.enqueue_function[_states_kernel[Y, DIM, RANK, TOKENS, CONTROLLED, CONTROLLED and TOKENS == 1]](
             y_a, y_b, y_c, begun,
-            as_imm(x_t.unsafe_ptr()),
-            as_imm(states_t.unsafe_ptr()),
-            as_imm(asked_t.unsafe_ptr()),
+            imm_ptr[.float32](x),
+            imm_ptr[.float32](states),
+            imm_ptr[.float32](asked),
             imm_ptr[.float32](norm),
-            as_imm(bank_t.unsafe_ptr()),
+            imm_ptr[.float32](bank),
             imm_ptr[.float32](asked_bank),
             imm_ptr[.float32](down),
             imm_ptr[.float32](gain),
@@ -446,7 +437,7 @@ struct MixingStates:
         gain: Some[Tensor],
         forget: Some[Tensor],
     ) -> Int:
-        return FEW * _begun_size[DIM, RANK]() * 4
+        return _room[DIM, RANK, CONTROLLED]()
 
     @staticmethod
     def execute[Y: DType, DIM: Int, RANK: Int, CONTROLLED: Bool](
@@ -465,7 +456,6 @@ struct MixingStates:
         ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(output), TileTensorable)
         _mix[Y, DIM, RANK, CONTROLLED, 1](mut_ptr[Y](output), mut_ptr[Y](output), mut_ptr[Y](output), x, states, asked, norm, bank, asked_bank, down, gain, forget, with_x, epsilon, ws, ctx)
 
 
@@ -486,7 +476,7 @@ struct MixingStatesForThree:
         gain: Some[Tensor],
         forget: Some[Tensor],
     ) -> Int:
-        return 3 * FEW * _begun_size[DIM, RANK]() * 4
+        return 3 * _room[DIM, RANK, CONTROLLED]()
 
     @staticmethod
     def execute[Y: DType, DIM: Int, RANK: Int, CONTROLLED: Bool](
@@ -507,7 +497,4 @@ struct MixingStatesForThree:
         ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(a), TileTensorable)
-        comptime assert conforms_to(type_of(b), TileTensorable)
-        comptime assert conforms_to(type_of(c), TileTensorable)
         _mix[Y, DIM, RANK, CONTROLLED, 3](mut_ptr[Y](a), mut_ptr[Y](b), mut_ptr[Y](c), x, states, asked, norm, bank, asked_bank, down, gain, forget, with_x, epsilon, ws, ctx)

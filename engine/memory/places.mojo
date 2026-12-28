@@ -1,4 +1,5 @@
-"""Decides where a conversation can go on, and what must be saved for that. Only numbers here: conversations.mojo moves the data.
+"""Decides where a conversation can go on, and what must be saved for that. Only numbers here: vram.mojo moves the data,
+and what a return point has saved can be of any type (`Saved`).
 
 Layers that see only the last `window` tokens keep little more than those, in a circle (layers.mojo). To go back further, the engine
 leaves return points: the window before a position, saved to RAM just before new tokens would overwrite it.
@@ -10,8 +11,6 @@ tokens before the end, and leaves one.
 Programs begin every conversation with the same long instructions. Where those end shows only when a second conversation parts from the
 first: if there is no way back to that place, it is read once more, and gets a return point this time (`shared`).
 """
-
-from memory.layers import There
 
 comptime TAIL = 4  # tokens that start an answer and may be missing or different later, for layers of a fixed size
 comptime LEAST = 256  # a conversation that would lose fewer tokens than this is not worth a move
@@ -33,16 +32,16 @@ def back_to(first: Int, end: Int, position: Int, window: Int) -> Int:
     return at if first == 0 or at >= first + window else -1
 
 
-struct Point(Copyable, Movable):
-    """The layers that do not remember everything, from position `first` to `end`, in RAM. Copies share what is saved, and have the same
-    `number`."""
+struct Point[Saved: Copyable & Deinitable](Copyable, Movable):
+    """What the layers that do not remember everything know from position `first` to `end`. Copies share what is saved, and have
+    the same `number`."""
 
     var first: Int
     var end: Int
-    var saved: List[There]
+    var saved: Self.Saved
     var number: Int
 
-    def __init__(out self, first: Int, end: Int, var saved: List[There], number: Int):
+    def __init__(out self, first: Int, end: Int, var saved: Self.Saved, number: Int):
         self.first = first
         self.end = end
         self.saved = saved^
@@ -53,21 +52,19 @@ struct Point(Copyable, Movable):
         return back_to(self.first, self.end, position, window)
 
 
-struct Kept(Copyable, Movable):
+struct Kept[Saved: Copyable & Deinitable](Copyable, Movable):
     """A whole conversation in RAM. `saved` are the layers that see everything."""
 
     var tokens: List[Int]
     var asked: Int  # where its last question ended
-    var saved: List[There]
-    var points: List[Point]
-    var number: Int  # its own
+    var saved: Self.Saved
+    var points: List[Point[Self.Saved]]
 
-    def __init__(out self, var tokens: List[Int], asked: Int, var saved: List[There], var points: List[Point], number: Int = 0):
+    def __init__(out self, var tokens: List[Int], asked: Int, var saved: Self.Saved, var points: List[Point[Self.Saved]]):
         self.tokens = tokens^
         self.asked = asked
         self.saved = saved^
         self.points = points^
-        self.number = number
 
 
 struct Found(Copyable, Movable):
@@ -84,7 +81,7 @@ struct Found(Copyable, Movable):
         self.point = point
 
 
-struct Now(Copyable, Movable):
+struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
     """The conversation in VRAM."""
 
     # The model
@@ -98,7 +95,7 @@ struct Now(Copyable, Movable):
     var asked: Int  # where the last question ended
     var shared: Int  # where this conversation parts from another one, if that needs a return point; else 0
     var wishes: List[Int]  # positions worth going back to
-    var points: List[Point]  # its return points
+    var points: List[Point[Self.Saved]]  # its return points
 
     def __init__(out self, *, partly: Bool, fixed: Bool, window: Int, circle: Int):
         self.partly = partly
@@ -110,7 +107,7 @@ struct Now(Copyable, Movable):
         self.asked = 0
         self.shared = 0
         self.wishes = List[Int]()
-        self.points = List[Point]()
+        self.points = List[Point[Self.Saved]]()
 
     def clear(mut self):
         self.held.clear()
@@ -160,12 +157,12 @@ struct Now(Copyable, Movable):
 
     # A new question
 
-    def find(self, kept: List[Kept], ids: List[Int]) -> Found:
+    def find(self, kept: List[Kept[Self.Saved]], ids: List[Int]) -> Found:
         """How many tokens at the beginning of `ids` need no reading, and where they are."""
         var best = Found(0, -1, -1)
         var most = len(ids) - 1  # the last token is always read, as it gives the next one
 
-        def look(tokens: List[Int], points: List[Point], number: Int, in_vram: Bool) {mut best, imm}:
+        def look(tokens: List[Int], points: List[Point[Self.Saved]], number: Int, in_vram: Bool) {mut best, imm}:
             var same = min(common(tokens, ids), most)
             if same > best.tokens and (not self.partly or (in_vram and self.can_return_to(same))):
                 best = Found(same, number, -1)
@@ -208,10 +205,10 @@ struct Now(Copyable, Movable):
             self.oldest = 0
         if len(self.held) > start:
             self.held.shrink(start)
-        var points = List[Point]()
+        var points = List[Point[Self.Saved]]()
         for p in self.points:
             if start and p.back_to(start, self.window) >= 0:
-                points.append(Point(p.first, min(p.end, start), p.saved.copy(), p.number))
+                points.append(Point[Self.Saved](p.first, min(p.end, start), p.saved.copy(), p.number))
         self.points = points^
         var oldest = max(self.oldest, end - self.circle) if self.partly else 0
         var lost = List[Tuple[Int, Int]]()

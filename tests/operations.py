@@ -13,15 +13,15 @@ from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
+from max import functional as F
 from max.driver import CPU, Accelerator, Buffer, Usage
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import BufferType, DeviceRef, Graph, TensorType
+from max.graph import BufferType, DeviceRef, Graph, TensorType, TensorValue
 
 from models.agreed import AGREED
-from models.parts.layers import (
+from models.graph.operations import (
     BF,
-    CLAMPED,
     DELTA_HEAD,
     DELTA_HEADS,
     DELTA_IN,
@@ -29,29 +29,23 @@ from models.parts.layers import (
     DELTA_MEMORY,
     DELTA_MIXED,
     F32,
-    GELU,
     GPU,
     KERNELS,
-    MXFP4,
-    NVFP4,
-    Q4_0,
-    Q4_K,
-    Q8_0,
-    SILU,
-    SITU,
     U8,
     U16,
     attend,
+    cached_experts,
     choose,
     delta,
-    dense_4,
+    dense,
     hold,
     mix_states,
     mix_tokens,
-    moe_while_copying,
+    product,
     rope_frequencies,
     turn,
 )
+from models.graph.sizes import packed
 
 FP8 = DType.float8_e4m3fn
 I64 = DType.int64
@@ -77,7 +71,7 @@ def compiled(inputs, build):
     """The operations that `build` calls, as something to run."""
     with Graph("operations", input_types=inputs, custom_extensions=KERNELS) as graph:
         values = [v.buffer if isinstance(t, BufferType) else v.tensor for t, v in zip(inputs, graph.inputs)]
-        graph.output(*build(*values))
+        graph.output(*(TensorValue(y) for y in build(*values)))
     return session.load(graph)
 
 
@@ -142,9 +136,9 @@ def attention(name, d, heads, kv_heads, *, window=0, kv=BF, scaled=True, sinks=F
 
     def build(qkv, kv, start, extra, sinks_in, seen):
         how = {"bias": extra} if biased else {"norms": extra, "norm_values": norm_values}
-        q = turn(qkv.cast(BF), kv, start, heads, freq, window, size, **how)
+        q = turn(F.cast(qkv, BF), kv, start, heads, freq, window, size, **how)
         more = {"seen": seen} if chosen else {"sinks": sinks_in} if sinks else {}
-        return [attend(q, kv, start, window, scaled, **more).cast(F32)]
+        return [F.cast(attend(q, kv, start, window, scaled, **more), F32)]
 
     model, memory = compiled(given, build), empty(kv, [2, held, kv_heads, d])
     rest = put(extra), put((floor if sinks else np.zeros(heads)))
@@ -174,7 +168,7 @@ def attention(name, d, heads, kv_heads, *, window=0, kv=BF, scaled=True, sinks=F
     share_of /= share_of.sum(-1, keepdims=True)
     right = np.einsum("htp,phd->thd", share_of[..., :total], v)
     for (part, _), y in zip(pieces(sizes), ours):
-        check(f"{name}, {len(y)} at once", away(y, right[part]), most)
+        check(f"{name}, {len(y)} at once", away(y, right[part].reshape(y.shape)), most)
 
 
 def check_attention():
@@ -208,8 +202,8 @@ def attention_by_distance(name, *, window, sizes, reach=48, most=0.02):
     ]
 
     def build(raw, keys, values, kv, start, sinks, table, weights, limits):
-        q, asks = hold(raw.cast(BF), keys, values, kv, start, heads, away_, weights, limits, window)
-        return [attend(q, kv, start, window, sinks=sinks, asks=asks, table=table).cast(F32)]
+        q, asks = hold(F.cast(raw, BF), keys, values, kv, start, heads, away_, weights, limits, window)
+        return [F.cast(attend(q, kv, start, window, sinks=sinks, asks=asks, table=table), F32)]
 
     model, memory = compiled(given, build), empty(BF, [2, held, kv_heads, d])
     rest, ours = [put(a) for a in (table, weights, limits)], []
@@ -235,7 +229,7 @@ def attention_by_distance(name, *, window, sizes, reach=48, most=0.02):
     share_of /= share_of.sum(-1, keepdims=True)
     right = np.einsum("htp,phd->thd", share_of[..., :total], v)
     for (part, _), y in zip(pieces(sizes), ours):
-        check(f"{name}, {len(y)} at once", away(y, right[part]), most)
+        check(f"{name}, {len(y)} at once", away(y, right[part].reshape(y.shape)), most)
 
 
 def check_distance():
@@ -273,7 +267,7 @@ def check_mixing():
         def build(x, states, asked, norm, bank, *control):
             control = (bank, *control) if controlled else None
             made = mix_states(x, states, asked, norm, eps, with_x=with_x, control=control, asks=asks)
-            return [y.cast(F32) for y in made]
+            return [F.cast(y, F32) for y in made]
 
         rows = [0] * asks if same else range(asks)
         first = 1 if same else asks
@@ -316,7 +310,7 @@ def check_mixing():
 
         def build(x, memory, weight, start, more):
             size, more = (head, None) if moving else (0, more)
-            return [mix_tokens(x.cast(kind), memory, weight, start, at, size, more)]
+            return [mix_tokens(F.cast(x, kind), memory, weight, start, at, size, more)]
 
         model, more = compiled(given, build), chance.normal(size=(sum(sizes), dim))
         memory = put(np.full(past * (at + dim + 5), 9.0))  # of another conversation: it must not count
@@ -351,7 +345,7 @@ def check_choose():
         TensorType(I64, [1], GPU),
     ]
     model = compiled(
-        given, lambda x, memory, extra, start: [choose(x.cast(BF), memory, extra, freq, start, budget)]
+        given, lambda x, memory, extra, start: [choose(F.cast(x, BF), memory, extra, freq, start, budget)]
     )
     memory, extra = empty(BF, [2, held, 1, d]), put(np.append(weights, eps))
     ours = np.concatenate([back(model.execute(put(x[p]), memory, extra, at)[0]) for p, at in pieces(sizes)])
@@ -423,7 +417,7 @@ def check_delta():
     for sigmoid in False, True:
         right = rms(said, eps) * weights * (1 / (1 + np.exp(-gate)) if sigmoid else silu(gate))
         model = compiled(
-            given, lambda x, *a, sigmoid=sigmoid: [delta(x.cast(BF), *a, sigmoid=sigmoid).cast(F32)]
+            given, lambda x, *a, sigmoid=sigmoid: [F.cast(delta(F.cast(x, BF), *a, sigmoid=sigmoid), F32)]
         )
         # what an earlier conversation has left there must not matter at the beginning
         memory = put(np.full(DELTA_MEMORY, 7, np.float32))
@@ -437,11 +431,11 @@ def check_delta():
 
 
 def activated(act, gate, up):
-    if act == SILU:
+    if act == "silu":
         return gate / (1 + np.exp(-gate)) * up
-    if act == GELU:
+    if act == "gelu":
         return 0.5 * gate * (1 + np.tanh(np.sqrt(2 / np.pi) * (gate + 0.044715 * gate**3))) * up
-    if act == SITU:
+    if act == "situ":
         return 4 * np.tanh(gate / 4) / (1 + np.exp(-gate)) * 25 * np.tanh(up / 25)
     gate = np.minimum(gate, 7)
     return gate / (1 + np.exp(-1.702 * gate)) * (np.clip(up, -7, 7) + 1)
@@ -450,23 +444,23 @@ def activated(act, gate, up):
 def random_matrix(form, n, k):
     """Random weights of n rows as (their bytes with the scales, the same as numbers), from what kernels/products/weights.mojo says."""
     codes = chance.integers(0, 256, (n, k // 32, 16), np.uint8)
-    if form == Q8_0:
+    if form == "q8_0":
         number = chance.integers(-127, 128, (n, k), np.int8)
         scales = (chance.uniform(0.5, 1, (n, k // 32)) / 700).astype(np.float16)
         return number.tobytes() + scales.tobytes(), number * np.repeat(scales.astype(np.float64), 32, 1)
-    if form in (MXFP4, NVFP4):
+    if form in ("mxfp4", "nvfp4"):
         order = np.stack([codes & 15, codes >> 4], -1).reshape(n, k)
         sizes = np.array([0, 1, 2, 3, 4, 6, 8, 12])
         number = np.where(order < 8, 1, -1) * sizes[order & 7]
     else:
         number = np.concatenate([codes & 15, codes >> 4], -1).reshape(n, k).astype(np.int64)
-    if form == NVFP4:  # a byte of scale for every 16: 4 bits of exponent, 3 of fraction
+    if form == "nvfp4":  # a byte of scale for every 16: 4 bits of exponent, 3 of fraction
         scales = chance.integers(3 * 8, 5 * 8, (n, k // 16), np.uint8)
         by = np.ldexp(1 + (scales & 7) / 8, (scales >> 3).astype(int) - 8)
         return codes.tobytes() + scales.tobytes(), number * np.repeat(by, 16, 1)
-    if form != Q4_K:
+    if form != "q4_k":
         scales = (chance.uniform(0.5, 1, (n, k // 32)) / 40).astype(np.float16)
-        number = (number - 8 if form == Q4_0 else number) * np.repeat(scales.astype(np.float64), 32, 1)
+        number = (number - 8 if form == "q4_0" else number) * np.repeat(scales.astype(np.float64), 32, 1)
         return codes.tobytes() + scales.tobytes(), number
     # Q4_K: for every 256 weights two units, and for each of their 8 groups a scale and a "less" of 6 bits, packed as in GGUF
     units = (chance.uniform(0.5, 1, (n, k // 256, 2)) / [700, 90]).astype(np.float16)
@@ -514,8 +508,8 @@ class Slots:
 def experts(name, form, act, most, all_here=False):
     """`all_here`: every expert has a slot from the beginning, as the engine does it where they fit; then those in RAM must not be read."""
     layers, layer, slots, dim, ffn = 2, 1, 32 if all_here else 12, 512, 256
-    c = SimpleNamespace(experts=32, k=4, dim=dim, ffn=ffn)
-    shapes, per = ((2 * ffn, dim), (dim, ffn)), 17 if form == Q8_0 else 9
+    c = SimpleNamespace(experts=32, k=4)
+    shapes, per = ((2 * ffn, dim), (dim, ffn)), 17 if form == "q8_0" else 9
     hosts, plain = [], []
     for n, k in shapes:
         made = [random_matrix(form, n, k) for _ in range(c.experts)]
@@ -524,9 +518,9 @@ def experts(name, form, act, most, all_here=False):
             host.to_numpy()[i] = np.frombuffer(raw, np.uint8).reshape(n, -1)
         hosts.append(host)
         plain.append(np.stack([number for _, number in made]))
-    with_bias = form == MXFP4
+    with_bias = form == "mxfp4"
     biases = [chance.normal(size=(c.experts, n)) / 4 if with_bias else np.zeros((1, 1)) for n, _ in shapes]
-    if form == NVFP4:  # a number for each expert
+    if form == "nvfp4":  # a number for each expert
         biases = [chance.uniform(0.5, 2, (c.experts, 1)) for _ in shapes]
         plain = [p * b[..., None] for p, b in zip(plain, biases)]
     pools = [empty(U8, [slots, n, k * per // 16]) for n, k in shapes]
@@ -549,10 +543,8 @@ def experts(name, form, act, most, all_here=False):
     ]
 
     def build(x, weight, index, state, *rest):
-        two = rest[:2], rest[2:4], rest[4:]
-        return [
-            moe_while_copying(x.cast(BF), weight, index, layer, state, *two, c, act=act, form=form).cast(F32)
-        ]
+        two, how = (rest[:2], rest[2:4], rest[4:]), {"act": act, "form": form, "out": F32}
+        return [cached_experts(x, weight, index, state, layer, *two, **how)]
 
     model, should = compiled(given, build), Slots(slots, c.experts)
     standing = [state, *pools, *hosts, *(put(b) for b in biases)]
@@ -573,7 +565,7 @@ def experts(name, form, act, most, all_here=False):
     if all_here:
         check(f"{name}: none was copied", float(rows[:, 2 * 256 + 3].sum()), 1)
         return
-    n = 256  # kernels/experts/state.mojo: owners, worths, tokens, misses of the last call, needed, missed
+    n = 256  # shared/cache_state.mojo: owners, worths, tokens, misses of the last call, needed, missed
     ours = rows[layer]
     same = (ours[:slots] - 1 == should.owner).all()
     same &= (ours[2 * n], ours[2 * n + 2], ours[2 * n + 3]) == (should.tokens, should.needed, should.missed)
@@ -590,27 +582,42 @@ def experts(name, form, act, most, all_here=False):
 
 
 def check_experts():
-    experts("Q4_0 with GELU, as Gemma", Q4_0, GELU, 0.02)
-    experts("MXFP4, as gpt-oss", MXFP4, CLAMPED, 0.02)
-    experts("Q4_K with SiLU, as Qwen", Q4_K, SILU, 0.02)
-    experts("NVFP4 with SiTU, as Inkling", NVFP4, SITU, 0.02)
-    experts("8 bits with SiTU, as Inkling's last layers", Q8_0, SITU, 0.02)
-    experts("Q4_K, all in VRAM", Q4_K, SILU, 0.02, all_here=True)
+    experts("Q4_0 with GELU, as Gemma", "q4_0", "gelu", 0.02)
+    experts("MXFP4, as gpt-oss", "mxfp4", "clamped", 0.02)
+    experts("Q4_K with SiLU, as Qwen", "q4_k", "silu", 0.02)
+    experts("NVFP4 with SiTU, as Inkling", "nvfp4", "situ", 0.02)
+    experts("8 bits with SiTU, as Inkling's last layers", "q8_0", "situ", 0.02)
+    experts("Q4_K, all in VRAM", "q4_k", "silu", 0.02, all_here=True)
 
 
 def check_dense():
+    """The products that are not experts: `product.linear`, and `product.dense`."""
     dim, ffn = 512, 768
-    up, down = random_matrix(Q4_0, 2 * ffn, dim), random_matrix(Q4_0, dim, ffn)
-    shapes = [2 * ffn, dim * 9 // 16], [dim, ffn * 9 // 16]
-    given = [TensorType(F32, ["tokens", dim], GPU), *(TensorType(U8, s, GPU) for s in shapes)]
-    raw = [put(np.frombuffer(m[0], np.uint8).reshape(s)) for m, s in zip((up, down), shapes)]
-    for name, act in ("SiLU", SILU), ("GELU", GELU):
-        model = compiled(given, lambda x, a, b, act=act: [dense_4(x.cast(BF), a, b, act).cast(F32)])
+
+    def matrix(form, n, k):
+        raw, numbers = random_matrix(form, n, k)
+        return put(np.frombuffer(raw, np.uint8).reshape(packed(n, k, form))), numbers
+
+    for form in "q4_0", "q4_k", "q8_0":
+        given = [TensorType(F32, ["tokens", dim], GPU), TensorType(U8, packed(2 * ffn, dim, form), GPU)]
+        model = compiled(given, lambda x, a, form=form: [product(x, a, form, F32)])
+        there, numbers = matrix(form, 2 * ffn, dim)
         for tokens in 1, 2, 33, 200:
             x = chance.normal(size=(tokens, dim))
-            y = back(model.execute(put(x), *raw)[0])
+            y = back(model.execute(put(x), there)[0])
+            check(f"one matrix in {form}, {tokens} at once", away(y, x @ numbers.T), 0.02)
+    for form, act in ("q4_0", "silu"), ("q4_0", "gelu"), ("q8_0", "silu"):
+        up, down = matrix(form, 2 * ffn, dim), matrix(form, dim, ffn)
+        given = [
+            TensorType(F32, ["tokens", dim], GPU),
+            *(TensorType(U8, m[0].shape, GPU) for m in (up, down)),
+        ]
+        model = compiled(given, lambda x, a, b, act=act, form=form: [dense(x, a, b, act, form)])
+        for tokens in 1, 2, 33, 200:
+            x = chance.normal(size=(tokens, dim))
+            y = back(model.execute(put(x), up[0], down[0])[0])
             right = activated(act, *np.split(x @ up[1].T, 2, -1)) @ down[1].T
-            check(f"{name}, {tokens} at once", away(y, right), 0.02)
+            check(f"{act} in {form}, {tokens} at once", away(y, right), 0.02)
 
 
 CHECKS = {

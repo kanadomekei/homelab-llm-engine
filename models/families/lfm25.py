@@ -6,15 +6,16 @@ the two before it. That needs no operation of our own.
 """
 
 from max import functional as F
-from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
 from models.gguf.weights import Weights
-from models.parts.definition import Definition, Sizes, Stack
-from models.parts.layers import BF, F32, SILU, mix_with_last, rope_frequencies
-from models.parts.memories import ALL, FIXED, Memory
-from models.parts.modules import Attention, CachedExperts, Linear4, Linear8, norm
+from models.graph.definition import Definition
+from models.graph.memories import ALL, FIXED, Memory
+from models.graph.modules import Attention, CachedExperts, Linear, TopRouter, norm
+from models.graph.operations import BF, F32, mix_with_last, rope_frequencies
+from models.graph.sizes import Sizes
+from models.graph.whole import Stack
 
 
 class Config(Sizes):
@@ -38,56 +39,31 @@ class Config(Sizes):
             mixing if fixed else Memory(ALL, heads, d)
             for fixed, heads, d in zip(self.fixed, self.kv_heads, self.head_dim)
         ]
-        self.matrix = Linear4 if f.kind("blk.0.ffn_gate.weight") == "q4_0" else Linear8
+        self.form = (
+            "q4_0" if f.kind("blk.0.ffn_gate.weight") == "q4_0" else "q8_0"
+        )  # of all matrices but the experts'
         assert m("expert_gating_func") == 2, "the router should use a sigmoid"
-
-
-# What our parts do between their matrices
-
-
-@F.functional
-def mixing(three: TensorValue, weight: TensorValue, memory: BufferValue, start: TensorValue, past):
-    """`three`: for every token a gate for what goes in, a gate for what comes out, and the numbers themselves.
-
-    `memory` has the gated numbers of the `past` tokens before these.
-    """
-    gate_in, gate_out, x = ops.split(three.cast(F32), [int(three.shape[1]) // 3] * 3, axis=-1)
-    return (gate_out * mix_with_last(gate_in * x, weight, memory, start, past)).cast(BF)
-
-
-@F.functional
-def route(x: TensorValue, weight: TensorValue, bias: TensorValue, k):
-    """The `k` experts with the highest scores. The bias only helps to choose."""
-    chosen, index = ops.top_k(ops.sigmoid(x @ ops.transpose(weight, 0, 1)) + bias, k, axis=-1)
-    share = chosen - ops.gather(bias, index, axis=0)
-    return index, share / (ops.sum(share, axis=-1) + 1e-6)
 
 
 # The parts
 
 
 class Mixing(Module):
+    """Mixes each token with the ones before it. Its first matrix gives, for every token, a gate for what goes in, one for what comes out, and
+    the numbers themselves. The memory has the gated numbers of the `past` tokens before these."""
+
     def __init__(self, l, c):
         super().__init__()
-        self.l, self.past = l, c.past
-        self.three = c.matrix(3 * c.dim, c.dim, BF)
+        self.l, self.dim, self.past = l, c.dim, c.past
+        self.three = Linear(3 * c.dim, c.dim, BF, form=c.form)
         self.weight = Tensor.zeros([c.dim, c.past + 1], dtype=F32)
-        self.out = c.matrix(c.dim, c.dim, F32)
+        self.out = Linear(c.dim, c.dim, F32, form=c.form)
 
     def forward(self, x, conversation):
         memory = conversation.layers[self.l]
-        return self.out(mixing(self.three(x), self.weight, memory, conversation.start, self.past))
-
-
-class Router(Module):
-    def __init__(self, c):
-        super().__init__()
-        self.k = c.k
-        self.weight = Tensor.zeros([c.experts, c.dim], dtype=F32)
-        self.bias = Tensor.zeros([c.experts], dtype=F32)
-
-    def forward(self, x):
-        return route(x, self.weight, self.bias, self.k)
+        gate_in, gate_out, x = F.split(F.cast(self.three(x), F32), [self.dim] * 3, axis=-1)
+        mixed = mix_with_last(gate_in * x, self.weight, memory, conversation.start, self.past)
+        return self.out(gate_out * mixed)
 
 
 class Dense(Module):
@@ -96,8 +72,10 @@ class Dense(Module):
     def __init__(self, c):
         super().__init__()
         self.width = c.wide
-        self.gate_up = c.matrix(2 * c.wide, c.dim, BF)  # wide: in float32 it would take the most room of all
-        self.down = c.matrix(c.dim, c.wide, F32)
+        self.gate_up = Linear(
+            2 * c.wide, c.dim, BF, form=c.form
+        )  # wide: in float32 it would take the most room of all
+        self.down = Linear(c.dim, c.wide, F32, form=c.form)
 
     def forward(self, x, conversation):
         gate, up = F.split(self.gate_up(x), [self.width, self.width], axis=-1)
@@ -108,11 +86,11 @@ class Layer(Module):
     def __init__(self, l, c):
         super().__init__()
         self.first_norm, self.second_norm = norm(c), norm(c)
-        self.first = Mixing(l, c) if c.fixed[l] else Attention(l, c, matrix=c.matrix)
+        self.first = Mixing(l, c) if c.fixed[l] else Attention(l, c, form=c.form)
         if l < c.without:
             self.second = Dense(c)
         else:
-            self.second = CachedExperts(Router(c), l, c, SILU)
+            self.second = CachedExperts(TopRouter(c), l, c, "silu")
 
     def forward(self, x, conversation):
         x = x + self.first(self.first_norm(x), conversation)
@@ -128,7 +106,7 @@ class Lfm25(Definition):
 
     def weights(self):
         f, c, out = self.file, self.c, Weights(self.file)
-        matrix = out.as_it_is if c.matrix is Linear4 else out.matrix
+        matrix = out.as_it_is if c.form == "q4_0" else out.matrix
         out["model.last.weight"] = f.floats("token_embd_norm.weight")
         out.matrix("model.head", "token_embd.weight")
         for l in range(c.layers):

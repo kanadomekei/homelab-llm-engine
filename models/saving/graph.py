@@ -1,19 +1,17 @@
-"""Compiles a model and saves the graph, for which MAX's Python library has no public way."""
+"""Compiles a model's graph for the engine."""
 
-from max.engine import InferenceSession
+import re
+
+from models.graph.operations import KERNELS
 
 
-def save_graph(definition, weights, out):
-    """Compiles the model, which needs its weights in VRAM once. Empties `weights`."""
-    compiled, usual = [], InferenceSession.compile
+def save_graph(definition, path):
+    """The compiled graph as a file. Nothing of this needs the weights: the engine hands them over by their names.
 
-    def compile(self, *a, **k):  # a module does not hand out what it compiled: catch it on its way
-        compiled.append(usual(self, *a, **k))
-        return compiled[-1]
-
-    InferenceSession.compile = compile
-    try:
-        definition.compile(weights)
-    finally:
-        InferenceSession.compile = usual
-    compiled[-1].export_mef(out)
+    Returns the names of the weights, and of the operations of ours that are in it.
+    """
+    whole = definition.whole()
+    names = {name for name, _ in whole.parameters}
+    traced = definition.traced(whole)
+    definition.session.compile(traced.graph, custom_extensions=KERNELS).export_mef(path)
+    return names, set(re.findall(r'mo\.custom[^\n]*?symbol = "([^"]+)"', str(traced)))

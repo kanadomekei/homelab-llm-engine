@@ -33,8 +33,8 @@ def calls(text: String, tools: Value) raises -> List[Piece]:
         var all = parse(text)
         var name = all.get("name")
         var given = all.get("args")
-        if name.kind != TEXT or not name.text:
+        if name.kind != Kind.TEXT or not name.text:
             return []
-        return [Piece(CALL, name.text), Piece(ARGUMENTS, given.json() if given.kind == OBJECT else "{}")]
+        return [Piece(Says.CALL, name.text), Piece(Says.ARGUMENTS, given.json() if given.kind == Kind.OBJECT else "{}")]
     except:
         return []

@@ -2,27 +2,43 @@
 
 from std.memory import ArcPointer
 
-comptime NONE = 0
-comptime BOOL = 1
-comptime INT = 2
-comptime REAL = 3
-comptime TEXT = 4
-comptime LIST = 5
-comptime OBJECT = 6
-comptime MISSING = 7  # what an object has under a name that is not there
 comptime DEEPEST = 200  # lists in lists
+
+
+@fieldwise_init
+struct Kind(Equatable, TrivialRegisterPassable):
+    """What a value is."""
+
+    var number: Int
+
+    comptime NONE = Self(0)
+    comptime BOOL = Self(1)
+    comptime INT = Self(2)
+    comptime REAL = Self(3)
+    comptime TEXT = Self(4)
+    comptime LIST = Self(5)
+    comptime OBJECT = Self(6)
+    comptime MISSING = Self(7)  # what an object has under a name that is not there
+
+    def counts(self) -> Bool:
+        """Whether it is a number, as Python sees it."""
+        return self == Self.BOOL or self == Self.INT or self == Self.REAL
+
+    def holds(self) -> Bool:
+        """Whether there are other values in it."""
+        return self == Self.LIST or self == Self.OBJECT
 
 
 struct Value(Copyable, Equatable, Movable, Sized):
     """One value of any kind. Copies of a list or an object share its content."""
 
-    var kind: Int
-    var number: Int  # also 0 or 1 for BOOL
-    var text: String  # also a REAL as it was written, so that it is handed on unchanged
+    var kind: Kind
+    var number: Int  # also 0 or 1 for Kind.BOOL
+    var text: String  # also a Kind.REAL as it was written, so that it is handed on unchanged
     var items: ArcPointer[List[Value]]
     var keys: ArcPointer[List[String]]  # of an object, in their order
 
-    def __init__(out self, kind: Int = NONE, number: Int = 0, var text: String = ""):
+    def __init__(out self, kind: Kind = Kind.NONE, number: Int = 0, var text: String = ""):
         self.kind = kind
         self.number = number
         self.text = text^
@@ -31,25 +47,25 @@ struct Value(Copyable, Equatable, Movable, Sized):
 
     @staticmethod
     def of(var text: String) -> Value:
-        return Value(TEXT, 0, text^)
+        return Value(Kind.TEXT, 0, text^)
 
     @staticmethod
     def of(number: Int) -> Value:
-        return Value(INT, number)
+        return Value(Kind.INT, number)
 
     @staticmethod
     def of(yes: Bool) -> Value:
-        return Value(BOOL, Int(yes))
+        return Value(Kind.BOOL, Int(yes))
 
     @staticmethod
     def of(var items: List[Value]) -> Value:
-        var v = Value(LIST)
+        var v = Value(Kind.LIST)
         v.items[] = items^
         return v^
 
     @staticmethod
     def real(x: Float64) -> Value:
-        return Value(REAL, 0, String(x))
+        return Value(Kind.REAL, 0, String(x))
 
     # Looking inside
 
@@ -61,7 +77,7 @@ struct Value(Copyable, Equatable, Movable, Sized):
 
     def place(self, name: String) -> Int:
         """Where a key is, or -1."""
-        if self.kind == OBJECT:
+        if self.kind == Kind.OBJECT:
             ref keys = self.keys[]
             for i in range(len(keys)):
                 if keys[i] == name:
@@ -71,7 +87,7 @@ struct Value(Copyable, Equatable, Movable, Sized):
     def get(self, name: String) -> Value:
         """What stands under a key, or MISSING."""
         var i = self.place(name)
-        return self.items[][i].copy() if i >= 0 else Value(MISSING)
+        return self.items[][i].copy() if i >= 0 else Value(Kind.MISSING)
 
     def __getitem__(self, name: String) raises -> Value:
         var i = self.place(name)
@@ -84,18 +100,18 @@ struct Value(Copyable, Equatable, Movable, Sized):
 
     def exists(self) -> Bool:
         """Not null, and not missing."""
-        return self.kind != NONE and self.kind != MISSING
+        return self.kind != Kind.NONE and self.kind != Kind.MISSING
 
     def as_float(self) raises -> Float64:
-        return atof(self.text) if self.kind == REAL else Float64(self.number)
+        return atof(self.text) if self.kind == Kind.REAL else Float64(self.number)
 
     def true(self) -> Bool:
         """As Python sees it."""
-        if self.kind == TEXT:
+        if self.kind == Kind.TEXT:
             return self.text.byte_length() > 0
-        if self.kind == LIST or self.kind == OBJECT:
+        if self.kind.holds():
             return len(self.items[]) > 0
-        if self.kind == REAL:
+        if self.kind == Kind.REAL:
             try:
                 return atof(self.text) != 0
             except:
@@ -104,19 +120,19 @@ struct Value(Copyable, Equatable, Movable, Sized):
 
     def __eq__(self, other: Value) -> Bool:
         if self.kind != other.kind:
-            if self.kind in (BOOL, INT, REAL) and other.kind in (BOOL, INT, REAL):
+            if self.kind.counts() and other.kind.counts():
                 try:
                     return self.as_float() == other.as_float()
                 except:
                     return False
             return False
-        if self.kind == TEXT or self.kind == REAL:
+        if self.kind == Kind.TEXT or self.kind == Kind.REAL:
             return self.text == other.text
-        if self.kind == LIST or self.kind == OBJECT:
+        if self.kind.holds():
             if len(self) != len(other):
                 return False
             for i in range(len(self)):
-                if self.kind == OBJECT:
+                if self.kind == Kind.OBJECT:
                     if self.keys[][i] not in other or not (self.items[][i] == other.get(self.keys[][i])):
                         return False
                 elif not (self.items[][i] == other.items[][i]):
@@ -158,24 +174,24 @@ struct Value(Copyable, Equatable, Movable, Sized):
 
     def write_json(self, mut out: String):
         """As Python's json.dumps(value, ensure_ascii=False)."""
-        if self.kind == TEXT:
+        if self.kind == Kind.TEXT:
             quote(self.text, out)
-        elif self.kind == INT:
+        elif self.kind == Kind.INT:
             out += String(self.number)
-        elif self.kind == REAL:
+        elif self.kind == Kind.REAL:
             out += self.text
-        elif self.kind == BOOL:
+        elif self.kind == Kind.BOOL:
             out += "true" if self.number else "false"
-        elif self.kind == LIST or self.kind == OBJECT:
-            out += "[" if self.kind == LIST else "{"
+        elif self.kind.holds():
+            out += "[" if self.kind == Kind.LIST else "{"
             for i in range(len(self)):
                 if i:
                     out += ", "
-                if self.kind == OBJECT:
+                if self.kind == Kind.OBJECT:
                     quote(self.keys[][i], out)
                     out += ": "
                 self.items[][i].write_json(out)
-            out += "]" if self.kind == LIST else "}"
+            out += "]" if self.kind == Kind.LIST else "}"
         else:
             out += "null"
 
@@ -194,11 +210,11 @@ def numbers_of(v: Value) -> List[Int]:
 
 
 def new_object() -> Value:
-    return Value(OBJECT)
+    return Value(Kind.OBJECT)
 
 
 def new_list() -> Value:
-    return Value(LIST)
+    return Value(Kind.LIST)
 
 
 def quote(text: String, mut out: String):
@@ -343,7 +359,7 @@ struct Reader[origin: ImmOrigin]:
         if c == 34:
             return Value.of(self.string())
         if c == 123 or c == 91:
-            var v = Value(OBJECT if c == 123 else LIST)
+            var v = Value(Kind.OBJECT if c == 123 else Kind.LIST)
             var close = c + 2
             self.skip()
             if self.at < len(self.s) and self.s[self.at] == close:
@@ -407,7 +423,7 @@ struct Reader[origin: ImmOrigin]:
                 self.at += 1
             self.digits()
         var text = text_of(self.s[from_ : self.at])
-        return Value.of(atol(text)) if whole else Value(REAL, 0, text^)
+        return Value.of(atol(text)) if whole else Value(Kind.REAL, 0, text^)
 
     def hex(mut self) raises -> Int:
         var out = 0

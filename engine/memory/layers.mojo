@@ -11,14 +11,10 @@ window it holds the whole window before that position.
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 
 from base.system import NUMBER, Writer
+from shared.agreed import ALL, FIXED, WINDOW
 
 comptime Here = DeviceBuffer[DType.uint8]
 comptime There = HostBuffer[DType.uint8]
-
-
-comptime ALL = "all"  # the kinds, as models/parts/memories.py writes them
-comptime WINDOW = "window"
-comptime FIXED = "fixed"
 
 
 struct Memory(Copyable, Movable):

@@ -5,6 +5,7 @@ from std.sys import exit
 
 from memory.places import *
 
+comptime Nothing = List[Int]  # what a return point has saved: only its numbers matter here
 comptime QUESTIONS = 3000
 
 
@@ -19,14 +20,14 @@ struct Chance(Movable):
         return Int((self.at >> 33) % UInt64(n))
 
 
-def works(now: Now, first: Int, end: Int, at: Int) -> Bool:
+def works(now: Now[Nothing], first: Int, end: Int, at: Int) -> Bool:
     """Whether layers with a window can go on from `at`, if they know what is from `first` to `end`: they look at `window` positions."""
     if now.fixed:
         return at == end
     return at <= end and first <= max(at - now.window, 0)
 
 
-def best_place(now: Now, oldest: Int, held: List[Int], kept: List[Kept], ids: List[Int]) -> Int:
+def best_place(now: Now[Nothing], oldest: Int, held: List[Int], kept: List[Kept[Nothing]], ids: List[Int]) -> Int:
     """The most tokens that need no reading, by trying all."""
     var best = 0
     for i in range(-1, len(kept)):
@@ -41,9 +42,9 @@ def best_place(now: Now, oldest: Int, held: List[Int], kept: List[Kept], ids: Li
     return best
 
 
-def walk(name: String, var now: Now) raises -> Bool:
+def walk(name: String, var now: Now[Nothing]) raises -> Bool:
     var chance = Chance(1)
-    var kept = List[Kept]()
+    var kept = List[Kept[Nothing]]()
     var talks: List[List[Int]] = [[1, 2, 3]]
     var reused = 0
     var total = 0
@@ -73,8 +74,8 @@ def walk(name: String, var now: Now) raises -> Bool:
                 if p[0] < lowest or p[1] > len(now.held):
                     print("FAIL", name, "question", question, ": saves what is not there")
                     return False
-                mine.append(Point(p[0], p[1], [], 0))
-            kept.append(Kept(now.held.copy(), now.asked, [], mine^))
+                mine.append(Point[Nothing](p[0], p[1], [], 0))
+            kept.append(Kept[Nothing](now.held.copy(), now.asked, [], mine^))
             if len(kept) > 4:
                 _ = kept.pop(0)
         if found.kept >= 0:
@@ -100,7 +101,7 @@ def walk(name: String, var now: Now) raises -> Bool:
                 if p[0] < before or p[1] > at:
                     print("FAIL", name, "question", question, ": a return point is saved too late")
                     return False
-                now.points.append(Point(p[0], p[1], [], 0))
+                now.points.append(Point[Nothing](p[0], p[1], [], 0))
             for p in now.points:
                 if p.end > at:
                     print("FAIL", name, "question", question, ": a return point knows tokens that are no longer there")
@@ -129,8 +130,8 @@ def walk(name: String, var now: Now) raises -> Bool:
 
 
 def main() raises:
-    var good = walk("layers that remember everything", Now(partly=False, fixed=False, window=0, circle=0))
-    good = walk("layers with a window", Now(partly=True, fixed=False, window=64, circle=128)) and good
-    good = walk("layers of a fixed size", Now(partly=True, fixed=True, window=0, circle=0)) and good
+    var good = walk("layers that remember everything", Now[Nothing](partly=False, fixed=False, window=0, circle=0))
+    good = walk("layers with a window", Now[Nothing](partly=True, fixed=False, window=64, circle=128)) and good
+    good = walk("layers of a fixed size", Now[Nothing](partly=True, fixed=True, window=0, circle=0)) and good
     if not good:
         exit(1)

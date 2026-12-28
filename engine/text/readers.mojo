@@ -11,7 +11,7 @@ from text.tokenizer import Tokenizer
 
 struct AnswerReader(Movable):
     var family: Family
-    var kind: Int  # what is being written
+    var kind: Says  # what is being written
     var bytes: List[UInt8]  # of a character whose other tokens are still to come
     var types: Value  # of the tools' arguments: {tool: {argument: schema}}
     var inside: Optional[List[Int]]  # the tokens of a header, or of a call, that is being written
@@ -30,7 +30,7 @@ struct AnswerReader(Movable):
     def __init__(out self, tok: Tokenizer, prompt: List[Int], tools: Value) raises:
         """`prompt`: the tokens before the answer, which may end inside a thought. `tools`: those it can call."""
         self.family = tok.family.copy()
-        self.kind = ANSWER
+        self.kind = Says.ANSWER
         self.bytes = List[UInt8]()
         self.types = new_object()
         self.inside = None
@@ -66,15 +66,15 @@ struct AnswerReader(Movable):
 
     def has_called(self) -> Bool:
         """Whether a message that was a call is over, and no other has begun: the answer may end here."""
-        return self.between and self.kind == CALL
+        return self.between and self.kind == Says.CALL
 
     def answering(self) -> Bool:
         """Whether the next token belongs to the answer's text."""
-        return not self.inside and not self.between and self.kind == ANSWER
+        return not self.inside and not self.between and self.kind == Says.ANSWER
 
     def thinking(self) -> Bool:
         """Whether the next token belongs to a thought, if it does not end it."""
-        return not self.inside and self.kind == THINKING
+        return not self.inside and self.kind == Says.THINKING
 
     def add(mut self, tok: Tokenizer, token: Int) raises -> List[Piece]:
         if self.family.headers:
@@ -89,12 +89,12 @@ struct AnswerReader(Movable):
             var text_begins = self.between
             self.between = token == self.close or tok.decode_all([token]) == self.family.message
             if text_begins and not self.between:
-                self.kind = ANSWER
+                self.kind = Says.ANSWER
         elif self.between:
             return []
         if token == self.open or token == self.close or token == self.call:
             var left = self.end(tok)
-            self.kind = THINKING if token == self.open else ANSWER
+            self.kind = Says.THINKING if token == self.open else Says.ANSWER
             self.name = self.family.thought_begins if token == self.open else ""
             self.first = self.family.empty_lines
             self.lines = ""
@@ -131,12 +131,12 @@ struct AnswerReader(Movable):
         if self.first:
             text = without_lines(text, begin=True)
             self.first = not text
-        if self.kind == THINKING and self.family.empty_lines:
+        if self.kind == Says.THINKING and self.family.empty_lines:
             var all = self.lines + text
             var shown = without_lines(all, begin=False)
             self.lines = without(all, shown.byte_length())
             text = shown^
-        if self.kind == ARGUMENTS:  # what comes after the object is a slip
+        if self.kind == Says.ARGUMENTS:  # what comes after the object is a slip
             var inside = self.object.part(text)
             text = inside^
         if not text:
@@ -170,9 +170,9 @@ struct AnswerReader(Movable):
             self.kind = about[0]
             self.object = Object()
             if about[1] and not self.can_call:  # it takes the form it was asked for, or a word of it, for a tool
-                self.kind = ANSWER
+                self.kind = Says.ANSWER
             elif about[1]:
-                return [Piece(CALL, about[1])]
+                return [Piece(Says.CALL, about[1])]
         return []
 
     def made(mut self, tok: Tokenizer) raises -> List[Piece]:
@@ -180,5 +180,5 @@ struct AnswerReader(Movable):
         var text = tok.decode_all(self.inside.value())
         self.inside = None
         if self.family.message:
-            self.kind = CALL
+            self.kind = Says.CALL
         return self.family.calls(text, self.types)

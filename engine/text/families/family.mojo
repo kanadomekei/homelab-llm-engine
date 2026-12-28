@@ -2,7 +2,7 @@
 
 from base.json import Value
 from text.letters import Cutter, Letters
-from text.pieces import ANSWER, Piece
+from text.pieces import Says, Piece
 
 
 struct Family(Copyable, Movable):
@@ -19,7 +19,7 @@ struct Family(Copyable, Movable):
     var empty_lines: Bool  # those around the marks are not part of a text
     var message: String  # the mark that begins every part of an answer; what the part is, the next mark says. Or ""
     var headers: Bool  # its answers are messages with headers
-    var header: def(String) thin -> Tuple[Int, String]  # what a message with this header is, and the tool it calls, or ""
+    var header: def(String) thin -> Tuple[Says, String]  # what a message with this header is, and the tool it calls, or ""
 
     def __init__(
         out self,
@@ -35,7 +35,7 @@ struct Family(Copyable, Movable):
         empty_lines: Bool = False,
         var message: String = "",
         headers: Bool = False,
-        header: def(String) thin -> Tuple[Int, String] = no_header,
+        header: def(String) thin -> Tuple[Says, String] = no_header,
     ):
         self.thought = thought^
         self.end_thought = end_thought^
@@ -51,5 +51,5 @@ struct Family(Copyable, Movable):
         self.header = header
 
 
-def no_header(text: String) -> Tuple[Int, String]:
-    return (ANSWER, "")
+def no_header(text: String) -> Tuple[Says, String]:
+    return (Says.ANSWER, "")

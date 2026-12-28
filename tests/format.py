@@ -8,7 +8,7 @@ import io
 import json
 import sys
 
-from models.agreed import AGREED
+from models.agreed import AGREED, MOJO, in_mojo
 from models.saving.sources import ROOT, number_of, what_matters
 from tests.server import pretend_engine
 
@@ -23,6 +23,7 @@ def check(name, ok, seen=""):
 
 for text, number in AGREED["numbers_of"].items():
     check(f"the number of {text!r}", number_of(text.encode()) == number, number_of(text.encode()))
+check("what Mojo is told", MOJO.read_text() == in_mojo(), "pixi run agree")
 code = AGREED["code"]
 check("what matters in a program", what_matters(code["text"].encode()) == code["matters"].encode())
 

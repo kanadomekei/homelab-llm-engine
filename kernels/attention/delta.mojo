@@ -13,18 +13,19 @@ The formula is that of `torch_recurrent_gated_delta_rule` in Hugging Face Transf
 
 import extensibility
 import max.gpu.primitives.warp as warp
-from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from extensibility import Input, MutableInput, Output, Tensor
 from extensibility.workspace import Workspace
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import exp, log, sqrt
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, as_mut, imm_ptr, ws_mut
+from shared.agreed import DELTA_HEAD, DELTA_HEADS, DELTA_KEYS
+from ..pointers import as_imm, imm_ptr, mut_ptr, size, ws_mut
 
-comptime D = 128  # numbers in a head: a query, a key, a value, and a row of S
-comptime KEYS = 16  # heads with queries and keys of their own; the others use them in turn, 0 to 15 and again, as GGUF files order them
-comptime HEADS = 32
+comptime D = DELTA_HEAD  # numbers in a head: a query, a key, a value, and a row of S
+comptime KEYS = DELTA_KEYS  # heads with queries and keys of their own; the others use them in turn, 0 to 15 and again, as GGUF files order them
+comptime HEADS = DELTA_HEADS
 comptime THREADS = 128
 comptime SHARE = 4  # threads that share a row of S
 comptime PAST = 3  # each number is mixed with those of this many tokens before
@@ -201,7 +202,7 @@ struct DeltaStep:
         extra: Some[Tensor],
         start: Some[Tensor],
     ) -> Int:
-        return Int(x.shape()[0].value()) * READY * 4
+        return size[0](x) * READY * 4
 
     @staticmethod
     def execute[SIGMOID: Bool](
@@ -214,34 +215,23 @@ struct DeltaStep:
         ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(y), TileTensorable)
-        comptime assert conforms_to(type_of(x), TileTensorable)
-        comptime assert conforms_to(type_of(memory), TileTensorable)
-        comptime assert conforms_to(type_of(mix), TileTensorable)
-        comptime assert conforms_to(type_of(extra), TileTensorable)
-        comptime assert conforms_to(type_of(start), TileTensorable)
-        var y_t = y.to_tile_tensor[.bfloat16]()
-        var x_t = x.to_tile_tensor[.bfloat16]()
-        var memory_t = memory.to_tile_tensor[.float32]()
-        var mix_t = mix.to_tile_tensor[.float32]()
-        var extra_t = extra.to_tile_tensor[.float32]()
-        var tokens = Int(x_t.dim[0]())
-        var fits = Int(x_t.dim[1]()) == IN and Int(y_t.dim[1]()) == HEADS * D and Int(extra_t.dim[0]()) == EXTRA
-        fits = fits and Int(memory_t.dim[0]()) == STATE + PAST * MIXED and Int(mix_t.dim[0]()) == PAST + 1 and Int(mix_t.dim[1]()) == MIXED
+        var tokens = size[0](x)
+        var fits = size[1](x) == IN and size[1](y) == HEADS * D and size[0](extra) == EXTRA
+        fits = fits and size[0](memory) == STATE + PAST * MIXED and size[0](mix) == PAST + 1 and size[1](mix) == MIXED
         if not fits:
             raise Error("delta.step: shapes do not fit")
         var ready_p = ws_mut[.float32](ws, tokens * READY * 4)
-        var x_p = as_imm(x_t.unsafe_ptr())
-        var state_p = as_mut(memory_t.unsafe_ptr())
+        var x_p = imm_ptr[.bfloat16](x)
+        var state_p = mut_ptr[.float32](memory)
         var window_p = state_p.unsafe_offset(STATE)
-        var extra_p = as_imm(extra_t.unsafe_ptr())
+        var extra_p = imm_ptr[.float32](extra)
         var start_p = imm_ptr[.int64](start)
         comptime WARPS = THREADS // 32
         ctx.enqueue_function[_mix_kernel](
-            ready_p, x_p, window_p.as_imm(), as_imm(mix_t.unsafe_ptr()), extra_p, start_p, Int32(tokens),
+            ready_p, x_p, window_p.as_imm(), imm_ptr[.float32](mix), extra_p, start_p, Int32(tokens),
             grid_dim=(tokens * (MIXED // D + 1) + WARPS - 1) // WARPS, block_dim=THREADS)
         ctx.enqueue_function[_walk_kernel](
             ready_p, state_p, start_p, Int32(tokens), grid_dim=HEADS, block_dim=D * SHARE)
         ctx.enqueue_function[_end_kernel[SIGMOID]](
-            as_mut(y_t.unsafe_ptr()), ready_p.as_imm(), x_p, window_p, extra_p, start_p, Int32(tokens),
+            mut_ptr[.bfloat16](y), ready_p.as_imm(), x_p, window_p, extra_p, start_p, Int32(tokens),
             grid_dim=(MIXED // D + tokens * HEADS + WARPS - 1) // WARPS, block_dim=THREADS)

@@ -10,7 +10,7 @@ and each block's key where its last token is. So whatever keeps or returns a ran
 
 import extensibility
 import max.gpu.primitives.warp as warp
-from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
+from extensibility import Input, MutableInput, Output, Tensor
 from extensibility.workspace import Workspace
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
 from max.gpu.host import DeviceContext
@@ -19,7 +19,7 @@ from std.math import cos, sin, sqrt
 from std.memory import bitcast, unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from ..pointers import as_imm, as_mut, imm_ptr, ws_mut
+from ..pointers import as_imm, imm_ptr, mut_ptr, size, ws_mut
 
 comptime D = 128  # numbers in a short key or query
 comptime HEADS = 4  # queries of a token
@@ -173,7 +173,7 @@ struct AttentionChoose:
         speed: Some[Tensor],
         start: Some[Tensor],
     ) -> Int:
-        return Int(x.shape()[0].value()) * HEADS * D * 4
+        return size[0](x) * HEADS * D * 4
 
     @staticmethod
     def execute(
@@ -187,34 +187,23 @@ struct AttentionChoose:
         ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
-        comptime assert conforms_to(type_of(seen), TileTensorable)
-        comptime assert conforms_to(type_of(x), TileTensorable)
-        comptime assert conforms_to(type_of(memory), TileTensorable)
-        comptime assert conforms_to(type_of(extra), TileTensorable)
-        comptime assert conforms_to(type_of(speed), TileTensorable)
-        comptime assert conforms_to(type_of(start), TileTensorable)
-        var seen_t = seen.to_tile_tensor[.uint16]()
-        var x_t = x.to_tile_tensor[.bfloat16]()
-        var memory_t = memory.to_tile_tensor[.bfloat16]()
-        var extra_t = extra.to_tile_tensor[.float32]()
-        var speed_t = speed.to_tile_tensor[.float32]()
-        var tokens = Int(x_t.dim[0]())
-        var held = Int(memory_t.dim[1]())
-        var words = Int(seen_t.dim[1]())
-        var fits = Int(x_t.dim[1]()) == IN and Int(memory_t.dim[2]()) == 1 and Int(memory_t.dim[3]()) == D
-        fits = fits and Int(extra_t.dim[0]()) == EXTRA and Int(speed_t.dim[0]()) == TURNED // 2 and words * BITS * BLOCK >= held
+        var tokens = size[0](x)
+        var held = size[1](memory)
+        var words = size[1](seen)
+        var fits = size[1](x) == IN and size[2](memory) == 1 and size[3](memory) == D
+        fits = fits and size[0](extra) == EXTRA and size[0](speed) == TURNED // 2 and words * BITS * BLOCK >= held
         if not fits:
             raise Error("attention.choose: shapes do not fit")
         if held > MOST * BLOCK:
             raise Error("this model's conversations can have up to ", MOST * BLOCK, " tokens here")
         var asked_p = ws_mut[.float32](ws, tokens * HEADS * D * 4)
-        var memory_p = as_mut(memory_t.unsafe_ptr())
+        var memory_p = mut_ptr[.bfloat16](memory)
         var start_p = imm_ptr[.int64](start)
         ctx.enqueue_function[_keys_kernel](
-            asked_p, memory_p, as_imm(x_t.unsafe_ptr()),
-            as_imm(extra_t.unsafe_ptr()), as_imm(speed_t.unsafe_ptr()),
+            asked_p, memory_p, imm_ptr[.bfloat16](x),
+            imm_ptr[.float32](extra), imm_ptr[.float32](speed),
             start_p, Int32(tokens), Int32(held),
             grid_dim=(tokens * (HEADS + 1) + THREADS // 32 - 1) // (THREADS // 32), block_dim=THREADS)
         ctx.enqueue_function[_choose_kernel](
-            as_mut(seen_t.unsafe_ptr()), asked_p.as_imm(), memory_p.as_imm(), start_p,
+            mut_ptr[.uint16](seen), asked_p.as_imm(), memory_p.as_imm(), start_p,
             Int32(held), Int32(words), Int32(Int(budget)), grid_dim=tokens, block_dim=PICKERS)

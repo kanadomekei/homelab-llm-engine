@@ -2,7 +2,7 @@
 
 調べたこと、試したこと、測ったことを、その時のまま残している。今の説明は [design.md](../design.md)、[comparison.md](../comparison.md)、[next.md](../next.md)。
 
-**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。12-27に、もう一度整理した。
+**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。12-27と12-29に、もう一度整理した。
 
 | 記録の中の名前 | 今の場所 |
 |---|---|
@@ -16,8 +16,8 @@
 | `expert_cache.linear`、`expert_cache.dense` | `product.linear`、`product.dense` |
 | `engine/prepare.py` | `models/__main__.py` |
 | `engine/models/`、`models/gemma4.py` など | `models/families/` |
-| `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/parts/`、`models/gguf/` |
-| `models/shared/` の `model.py`、`gguf.py`、`tokens.py`、`agreed.py` | `models/parts/definition.py`、`models/gguf/`、`models/saving/tokens.py`、`models/agreed.py` |
+| `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/graph/`、`models/gguf/` |
+| `models/shared/` の `model.py`、`gguf.py`、`tokens.py`、`agreed.py` | `models/graph/`、`models/gguf/`、`models/saving/tokens.py`、`models/agreed.py` |
 | `engine/core/` | `engine/runtime/`、`memory/`、`base/`、`text/picking.mojo` |
 | `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `cli/src/http/front.rs`） |
 | `server/` | `cli/` |
@@ -29,11 +29,12 @@
 | `cli/src/engine.rs` | `cli/src/engine/` の `running.rs`、`process.rs`、`lines.rs` |
 | `cli/src/` の `chat.rs`、`terminal.rs`、`client.rs` | `cli/src/chat/` |
 | `cli/src/` の `cli.rs`、`models.rs`、`prepared.rs` | `cli/src/prepare/` |
-| `models/shared/borrowed.py`、`own.py` | `models/parts/definition.py`、`modules.py` |
+| `models/shared/borrowed.py`、`own.py` | `models/graph/` |
+| `models/parts/` の `definition.py`、`layers.py` など | `models/graph/` の `sizes.py`・`definition.py`・`whole.py`、`operations.py` など |
 | `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/new_model/`（`working.mojo` は `engine/runtime/measuring.mojo`） |
 | `benchmarks/` の `servers.py`、`servers_llama.py`、`llama_server.py` | `tools/measure/`（`llama_server.py` は `tools/`） |
 | `tests/test_*.mojo`、`tests/server.py`、`serving.py` など | `tests/engine/`、`tests/server/`（`server.py` は `api.py`） |
-| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/products/mixer.mojo`、`kernels/experts/state.mojo` |
+| `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/products/mixer.mojo`、`shared/cache_state.mojo` |
 | `./llm chat` など | `pixi run chat` など |
 | `run.sh`、Pythonの版のエンジン（`engine/*.py`）、OLMoE、`research/`、`support/`、`benchmarks/` と `tests/` のほかのPython | 今はない。Gitの履歴に残っている |
 
@@ -45,6 +46,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [cleaning.md](cleaning.md) | MojoとMAXの機能を活かす形に、GPUの処理・エンジン・モデルの定義を整理した。自動の融合も試した（2026-12-29） |
 | [structure.md](structure.md) | モデルとGPUを足しやすいように構造を見直した。形式の確認、GPUごとの準備、自動の測定（2026-12-28） |
 | [inkling.md](inkling.md) | 6つ目のモデル Inkling 2 Mini（2026-12-28） |
 | [max-next.md](max-next.md) | MAXの次の版（27.1の開発版）で試し、壊れた内部用の関数2つを置き換えた（2026-12-27） |

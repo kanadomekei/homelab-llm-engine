@@ -38,7 +38,7 @@ pub fn settings(root: &Path, args: &[String]) -> Result<Settings, Problem> {
             "--port" => port = value.parse().map_err(|_| "--port needs a number")?,
             "--idle" => idle = Some(value.parse().map_err(|_| "--idle needs a number of minutes")?),
             "--think-limit" => thought = Some(value.parse().map_err(|_| "--think-limit needs a number of tokens")?),
-            _ if ENGINE_SETTINGS.contains(&name.as_str()) => engine.extend([name.clone(), value.clone()]),
+            _ if ENGINE_SETTINGS.contains(name) => engine.extend([name.clone(), value.clone()]),
             _ => return Err(format!("{name} is not known: there are --port, --idle, --think-limit, {}", ENGINE_SETTINGS.join(", ")).into()),
         }
         rest = more;
