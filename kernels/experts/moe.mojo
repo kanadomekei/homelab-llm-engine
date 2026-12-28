@@ -21,7 +21,7 @@ from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, side_by_side, ws_mut
 from ..device import TILE, _product_tile
 from ..products.numbers import SILU, _rounded
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
-from ..products.weights import FormOf, Weights, _packed, _unpacked
+from ..products.weights import FormOf, Weights, _packed
 from .lookup import COPY_BLOCK, COPY_GRID, _resolve
 from .state import *
 
@@ -33,7 +33,7 @@ comptime Columns[MANY: Bool] = TILE if MANY else MOE_TILE  # how many output col
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
 @__name(t"expert_cache_moe_{STAGE}_{MANY}")
 def _moe_kernel[
-    dtype: DType, STAGE: Int, ACT: Int, MANY: Bool, Form: Weights, K: Int
+    dtype: DType, STAGE: Int, ACT: Int, MANY: Bool, Form: Weights, K: Int, DIM: Int, FFN: Int
 ](
     y: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     h: MutPointer[Scalar[dtype], MutUntrackedOrigin],
@@ -49,19 +49,15 @@ def _moe_kernel[
     order: ImmPointer[UInt32, ImmUntrackedOrigin],
     starts: ImmPointer[UInt32, ImmUntrackedOrigin],
     turns_arg: Int32,
-    dim_arg: Int32,
-    ffn_arg: Int32,
 ):
     """Runs one step of `expert_cache.moe`. The first blocks copy, so they start at once; the rest compute."""
     var turns = Int(turns_arg)
-    var dim = Int(dim_arg)
-    var ffn = Int(ffn_arg)
     var misses = Int(state[unsafe_offset=MISSES])
     var block = Int(block_idx.x)
     comptime if STAGE < 2:
         if block < MOE_COPY_BLOCKS:
             var pool = pool_a if STAGE == 0 else pool_b
-            var pieces = _packed((2 if STAGE == 0 else 1) * ffn * dim, Form.BITS) // 16
+            var pieces = _packed((2 if STAGE == 0 else 1) * FFN * DIM, Form.BITS) // 16
             var total = misses * pieces
             var piece = block * MOE_THREADS + Int(thread_idx.x)
             while piece < total:
@@ -76,13 +72,13 @@ def _moe_kernel[
         block -= MOE_COPY_BLOCKS
 
     # The blocks take turns at the slots in use; there are at most `turns` of them. `up` makes h from x with the first matrix; otherwise y from h with the second.
-    var up_blocks = turns * (2 * ffn // Columns[MANY])
+    var up_blocks = turns * (2 * FFN // Columns[MANY])
     var up = STAGE == 0 or (STAGE == 1 and block < up_blocks)
     comptime if STAGE == 1:
         if not up:
             block -= up_blocks
     # Many tokens: one expert after the other, so that the blocks at work share its weights and its rows in the GPU's cache.
-    var tiles = (2 * ffn if up else dim) // Columns[MANY]
+    var tiles = (2 * FFN if up else DIM) // Columns[MANY]
     var turn = block // tiles if MANY else block % turns
     var tile = block % tiles if MANY else block // turns
     if turn >= Int(state[unsafe_offset=USED]):
@@ -102,26 +98,26 @@ def _moe_kernel[
     var ready = unsafe_stack_allocation[MOE_MAX_FFN if FLOATS else 1, Float32, address_space=.shared]().unsafe_origin_cast[MutUntrackedOrigin]()
     if up:
         comptime if STAGE < 2:
-            var matrix = pool_a.as_imm().unsafe_offset(slot * _packed(2 * ffn * dim, Form.BITS))
-            var scales = matrix.unsafe_offset(2 * ffn * dim * Form.BITS // 8).unsafe_bitcast[Float16]()
-            var bias = bias_a.unsafe_offset(expert * 2 * ffn if Form.BIASED else expert if Form.TIMES else 0)
+            var matrix = pool_a.as_imm().unsafe_offset(slot * _packed(2 * FFN * DIM, Form.BITS))
+            var scales = matrix.unsafe_offset(2 * FFN * DIM * Form.BITS // 8).unsafe_bitcast[Float16]()
+            var bias = bias_a.unsafe_offset(expert * 2 * FFN if Form.BIASED else expert if Form.TIMES else 0)
             comptime if MANY:
-                _product_tile[Form, K, True, ACT](whole_h, whole_x, _rounded(dim), matrix, scales, start, rows, tile, 2 * ffn, dim, bias, order)
+                _product_tile[Form, K, True, ACT](whole_h, whole_x, _rounded(DIM), matrix, scales, start, rows, tile, 2 * FFN, DIM, bias, order)
             elif FLOATS:
-                _gemv_floats[Form, False, SHUFFLED=K](h, x, matrix, scales, start, rows, tile, 2 * ffn, dim, ready, order)
+                _gemv_floats[Form, False, SHUFFLED=K](h, x, matrix, scales, start, rows, tile, 2 * FFN, DIM, ready, order)
             else:
-                _gemv_whole[Form, K](h, whole_x, _rounded(dim), matrix, start, rows, tile, 2 * ffn, dim, bias, order)
+                _gemv_whole[Form, K](h, whole_x, _rounded(DIM), matrix, start, rows, tile, 2 * FFN, DIM, bias, order)
     else:
         comptime if STAGE > 0:
-            var matrix = pool_b.as_imm().unsafe_offset(slot * _packed(dim * ffn, Form.BITS))
-            var scales = matrix.unsafe_offset(dim * ffn * Form.BITS // 8).unsafe_bitcast[Float16]()
-            var bias = bias_b.unsafe_offset(expert * dim if Form.BIASED else expert if Form.TIMES else 0)
+            var matrix = pool_b.as_imm().unsafe_offset(slot * _packed(DIM * FFN, Form.BITS))
+            var scales = matrix.unsafe_offset(DIM * FFN * Form.BITS // 8).unsafe_bitcast[Float16]()
+            var bias = bias_b.unsafe_offset(expert * DIM if Form.BIASED else expert if Form.TIMES else 0)
             comptime if MANY:
-                _product_tile[Form](y, whole_h.as_imm(), _rounded(ffn), matrix, scales, start, rows, tile, dim, ffn, bias, order)
+                _product_tile[Form](y, whole_h.as_imm(), _rounded(FFN), matrix, scales, start, rows, tile, DIM, FFN, bias, order)
             elif FLOATS:
-                _gemv_floats[Form, True, ACT](y, h.as_imm(), matrix, scales, start, rows, tile, dim, ffn, ready, order)
+                _gemv_floats[Form, True, ACT](y, h.as_imm(), matrix, scales, start, rows, tile, DIM, FFN, ready, order)
             else:
-                _gemv_whole[Form](y, whole_h.as_imm(), _rounded(ffn), matrix, start, rows, tile, dim, ffn, bias, order)
+                _gemv_whole[Form](y, whole_h.as_imm(), _rounded(FFN), matrix, start, rows, tile, DIM, FFN, bias, order)
 
 
 def _check_pool(pool: Some[Tensor], host: Some[Tensor], num_slots: Int, num_experts: Int) raises:
@@ -153,11 +149,12 @@ struct ExpertCacheMoe:
     `bias_a` and `bias_b` are [experts, output rows], for the forms that have biases, or [experts, 1], for those with TIMES. They are
     not read otherwise.
     ACT is the activation, as in products/numbers.mojo, and FORM the form of the weights, as in products/weights.mojo.
+    DIM and FFN are the sizes of an expert: known when the graph is made, so that each model gets kernels for its own, which is faster.
     The last dimension of the pools and hosts is in bytes, scales included: k * 9 / 16, or k * 17 / 16 with 8 bits.
     """
 
     @staticmethod
-    def workspace_size[ACT: Int, FORM: Int, K: Int](
+    def workspace_size[ACT: Int, FORM: Int, K: Int, DIM: Int, FFN: Int](
         x: Some[Tensor],
         order: Some[Tensor],
         starts: Some[Tensor],
@@ -171,13 +168,10 @@ struct ExpertCacheMoe:
     ) -> Int:
         var tokens = Int(x.shape()[0].value())
         var rows = Int(order.shape()[0].value())
-        comptime Form: Weights = FormOf[FORM]
-        var dim = _unpacked(Int(pool_a.shape()[2].value()), Form.BITS)
-        var ffn = _unpacked(Int(pool_b.shape()[2].value()), Form.BITS)
-        return _pieces[type_of(x).dtype](tokens, rows, dim, ffn)[2]
+        return _pieces[type_of(x).dtype](tokens, rows, DIM, FFN)[2]
 
     @staticmethod
-    def execute[ACT: Int, FORM: Int, K: Int](
+    def execute[ACT: Int, FORM: Int, K: Int, DIM: Int, FFN: Int](
         y: Some[Output & Tensor],
         x: Some[Input & Tensor],
         order: Some[Input & Tensor],
@@ -209,22 +203,18 @@ struct ExpertCacheMoe:
         var pa = pool_a.to_tile_tensor[.uint8]()
         var pb = pool_b.to_tile_tensor[.uint8]()
         var num_slots = Int(pa.dim[0]())
-        var dim = _unpacked(Int(pa.dim[2]()), Form.BITS)
-        var ffn = _unpacked(Int(pb.dim[2]()), Form.BITS)
         var num_experts = Int(host_a.to_tile_tensor[.uint8]().dim[0]())
         _check_pool(pool_a, host_a, num_slots, num_experts)
         _check_pool(pool_b, host_b, num_slots, num_experts)
-        if Int(pa.dim[1]()) != 2 * ffn or Int(pb.dim[1]()) != dim:
-            raise Error("expert_cache: the pools must be [slots, 2 * ffn, dim] and [slots, dim, ffn]")
-        if dim % Form.BLOCK != 0 or ffn % Form.BLOCK != 0:
-            raise Error("expert_cache: with this form of weights dim and ffn must be multiples of ", Form.BLOCK)
-        if Form.FLOATS and ffn > MOE_MAX_FFN:
-            raise Error("expert_cache: ffn must be at most ", MOE_MAX_FFN)
+        if Int(pa.dim[1]()) != 2 * FFN or Int(pa.dim[2]()) != _packed(DIM, Form.BITS) or Int(pb.dim[1]()) != DIM or Int(pb.dim[2]()) != _packed(FFN, Form.BITS):
+            raise Error("expert_cache: the pools must be [slots, 2 * FFN, DIM] and [slots, DIM, FFN]")
+        comptime assert DIM % Form.BLOCK == 0 and FFN % Form.BLOCK == 0, "expert_cache: this form of weights needs other sizes"
+        comptime assert not Form.FLOATS or FFN <= MOE_MAX_FFN, "expert_cache: FFN is too large"
         var ba = bias_a.to_tile_tensor[.float32]()
         var bb = bias_b.to_tile_tensor[.float32]()
         comptime if Form.BIASED:
-            if Int(ba.dim[0]()) != num_experts or Int(ba.dim[1]()) != 2 * ffn or Int(bb.dim[0]()) != num_experts or Int(bb.dim[1]()) != dim:
-                raise Error("expert_cache: the biases must be [experts, 2 * ffn] and [experts, dim]")
+            if Int(ba.dim[0]()) != num_experts or Int(ba.dim[1]()) != 2 * FFN or Int(bb.dim[0]()) != num_experts or Int(bb.dim[1]()) != DIM:
+                raise Error("expert_cache: the biases must be [experts, 2 * FFN] and [experts, DIM]")
         comptime if Form.TIMES:
             if Int(ba.dim[0]()) != num_experts or Int(ba.dim[1]()) != 1 or Int(bb.dim[0]()) != num_experts or Int(bb.dim[1]()) != 1:
                 raise Error("expert_cache: there must be one number for each expert")
@@ -243,17 +233,17 @@ struct ExpertCacheMoe:
         var turns = min(num_slots, most)
         if rows != tokens * K:
             raise Error("expert_cache: `order` must have K rows for each token")
-        var off_wx, off_wh, total = _pieces[D](tokens, rows, dim, ffn)
+        var off_wx, off_wh, total = _pieces[D](tokens, rows, DIM, FFN)
         var h_p = ws_mut[D](ws, total, 0)
         var whole_x_p = ws_mut[.uint8](ws, total, off_wx)
         var whole_h_p = ws_mut[.uint8](ws, total, off_wh)
 
         def send[MANY: Bool]() raises {imm}:
-            var up_blocks = turns * (2 * ffn // Columns[MANY])
-            var down_blocks = turns * (dim // Columns[MANY])
+            var up_blocks = turns * (2 * FFN // Columns[MANY])
+            var down_blocks = turns * (DIM // Columns[MANY])
             comptime for STAGE in range(3):
                 comptime if not Form.FLOATS and not MANY and STAGE > 0:  # what the step before made becomes the second matrix's input; without new experts the last step made nothing
-                    _round[True, ACT](whole_h_p, h_p.as_imm(), new, rows, ffn, _rounded(ffn), STAGE == 2, ctx)
+                    _round[True, ACT, FFN](whole_h_p, h_p.as_imm(), new, rows, STAGE == 2, ctx)
                 var host = imm_ptr[.uint8](host_a)
                 comptime if STAGE == 1:
                     host = imm_ptr[.uint8](host_b)
@@ -262,7 +252,7 @@ struct ExpertCacheMoe:
                     grid += down_blocks
                 comptime if STAGE == 2:
                     grid = down_blocks
-                ctx.enqueue_function[_moe_kernel[D, STAGE, ACT, MANY, Form, K]](
+                ctx.enqueue_function[_moe_kernel[D, STAGE, ACT, MANY, Form, K, DIM, FFN]](
                     mut_ptr[D](y),
                     h_p,
                     imm_ptr[D](x),
@@ -277,16 +267,14 @@ struct ExpertCacheMoe:
                     as_imm(order_t.unsafe_ptr()),
                     as_imm(starts_t.unsafe_ptr()),
                     Int32(turns),
-                    Int32(dim),
-                    Int32(ffn),
                     grid_dim=grid,
                     block_dim=MOE_THREADS,
                 )
 
         if most > FEW or not Form.FLOATS:
-            _round[False, SILU](whole_x_p, x.to_tile_tensor[D]().unsafe_ptr().as_imm(), new, tokens, dim, _rounded(dim), False, ctx)
+            _round[False, SILU, DIM](whole_x_p, x.to_tile_tensor[D]().unsafe_ptr().as_imm(), new, tokens, False, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
-            _resolve(starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, num_experts, num_slots, ctx, turn)
+            _resolve(starts_t.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), state_row, num_experts, num_slots, tokens, ctx, turn)
             if most <= FEW:
                 send[False]()
             else:

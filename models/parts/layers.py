@@ -43,14 +43,20 @@ def number(value, dtype=DType.uint32):
 def linear_8(x, whole, scale):
     """The product of x and a matrix with 8-bit weights and one scale for every 32 of them."""
     out = [TensorType(BF, [x.shape[0], whole.shape[0]], GPU)]
-    return custom("product.linear", device=GPU, values=[x, whole, scale], out_types=out)[0].tensor
+    sizes = {"N": int(whole.shape[0]), "K": int(x.shape[1])}
+    return custom("product.linear", device=GPU, values=[x, whole, scale], parameters=sizes, out_types=out)[
+        0
+    ].tensor
 
 
 def linear_4(x, packed):
     """The same with 4-bit weights and their scales in one matrix (gguf.pack)."""
     unused = ops.constant(np.zeros((1, 1), np.float16), F16, device=GPU)
     out = [TensorType(BF, [x.shape[0], packed.shape[0]], GPU)]
-    return custom("product.linear", device=GPU, values=[x, packed, unused], out_types=out)[0].tensor
+    sizes = {"N": int(packed.shape[0]), "K": int(x.shape[1])}
+    return custom("product.linear", device=GPU, values=[x, packed, unused], parameters=sizes, out_types=out)[
+        0
+    ].tensor
 
 
 def dense_4(x, gate_up, down, act):
@@ -60,7 +66,7 @@ def dense_4(x, gate_up, down, act):
         "product.dense",
         device=GPU,
         values=[x, gate_up, down],
-        parameters={"ACT": act},
+        parameters={"ACT": act, "DIM": dim, "FFN": int(down.shape[1]) // 9 * 16},
         out_types=[TensorType(BF, [n, dim], GPU)],
     )[0].tensor
 
@@ -73,23 +79,37 @@ def nothing():
     return ops.constant(np.zeros((1, 1), np.float32), F32, device=GPU)
 
 
-def mix_states(x, states, asked, norm, eps, *, row=0, with_x=True, control=None, out=BF):
-    """For every token a mixture of its `states` [tokens, states, dim] and, `with_x`, of x: each by how much it is like row `row` of `asked`.
-    Then a norm with the weights `norm`.
+def mix_states(x, states, asked, norm, eps, *, with_x=True, control=None, out=BF, asks=1):
+    """For every token a mixture of its `states` [tokens, states, dim] and, `with_x`, of x: each by how much it is like `asked` [1, dim].
+    Then a norm with the weights `norm` [1, dim].
 
     `control`: (bank, asked_bank [1, dim], down, gain, forget), what to mix in of another pass's states. See kernels/mixing/states.mojo.
+    With `asks` 3 it gives three mixtures, for which `control` has three of everything but the bank, one above the other. `asked` and
+    `norm` have three rows or, if they are the same for all, one.
     """
     none = nothing()
     bank, asked_bank, down, gain, forget = control or [none] * 5
-    rank = int(down.shape[0]) if control else 1
-    settings = [number(row), number(int(with_x)), number(eps, F32)]
-    return custom(
-        "mixing.states",
+    rank = int(down.shape[0]) // asks if control else 1
+    made = custom(
+        {1: "mixing.states", 3: "mixing.states_for_three"}[asks],
         device=GPU,
-        values=[x, states, asked, norm, bank, asked_bank, down, gain, forget, *settings],
+        values=[
+            x,
+            states,
+            asked,
+            norm,
+            bank,
+            asked_bank,
+            down,
+            gain,
+            forget,
+            number(int(with_x)),
+            number(eps, F32),
+        ],
         parameters={"Y": out, "DIM": int(x.shape[1]), "RANK": rank, "CONTROLLED": bool(control)},
-        out_types=[TensorType(out, x.shape, GPU)],
-    )[0].tensor
+        out_types=[TensorType(out, x.shape, GPU)] * asks,
+    )
+    return [one.tensor for one in made]
 
 
 def mix_tokens(x, memory, weight, start, at, head=0, added=None):
@@ -278,7 +298,7 @@ def moe_while_copying(x, weight, index, l, state, pools, hosts, biases, c, act=S
         "expert_cache.moe",
         device=GPU,
         values=[x, order, starts, state, *pools, *hosts, *biases, number(l)],
-        parameters={"ACT": act, "FORM": form, "K": c.k},
+        parameters={"ACT": act, "FORM": form, "K": c.k, "DIM": c.dim, "FFN": int(pools[0].shape[1]) // 2},
         out_types=[TensorType(BF, [rows, c.dim], GPU)],
     )[0].tensor
     return custom(

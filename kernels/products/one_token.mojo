@@ -111,36 +111,33 @@ def _gemv_floats[
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
 @__name(t"product_round_{SWIGLU}")
 def _round_kernel[
-    dtype: DType, SWIGLU: Bool, ACT: Int
+    dtype: DType, SWIGLU: Bool, ACT: Int, K: Int
 ](
     dst: MutPointer[UInt8, MutUntrackedOrigin],
     src: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
     wanted: ImmPointer[Int32, ImmUntrackedOrigin],
     rows: Int32,
-    k_arg: Int32,
-    stride: Int32,
     asks: Int32,
 ):
-    """Rounds the rows of `src` to 8-bit whole numbers for `_gemv_whole`. With SWIGLU it first computes the second matrix's input.
+    """Rounds the rows of `src`, K numbers each, to 8-bit whole numbers for `_gemv_whole`. With SWIGLU it first computes the second matrix's input.
 
     Each thread takes 32 values. If `asks` is 1, there is nothing to do when the number at `wanted` is 0. Otherwise it is not read.
     """
     if asks == 1 and wanted[unsafe_offset=0] == 0:
         return
-    var k = Int(k_arg)
     var i = Int(block_idx.x) * MOE_THREADS + Int(thread_idx.x)
-    var row = i // (k // 32)
-    var part = i % (k // 32)
+    var row = i // (K // 32)
+    var part = i % (K // 32)
     if row >= Int(rows):
         return
     var x = SIMD[DType.float32, 32](0)
     comptime for j in range(4):
-        var at = src.unsafe_offset(row * (2 * k if SWIGLU else k) + part * 32 + j * 8)
+        var at = src.unsafe_offset(row * (2 * K if SWIGLU else K) + part * 32 + j * 8)
         var a = at.unsafe_load[width=8, alignment=16]().cast[DType.float32]()
         comptime if SWIGLU:
-            a = _swiglu[ACT](a, at.unsafe_offset(k).unsafe_load[width=8, alignment=16]().cast[DType.float32]())
+            a = _swiglu[ACT](a, at.unsafe_offset(K).unsafe_load[width=8, alignment=16]().cast[DType.float32]())
         x = x.insert[offset=8 * j](a)
-    _write_rounded(dst.unsafe_offset(row * Int(stride)), k, part, x)
+    _write_rounded(dst.unsafe_offset(row * _rounded(K)), K, part, x)
 
 
 @always_inline
@@ -223,20 +220,18 @@ def _gemv_whole[
 
 
 def _round[
-    dtype: DType, //, SWIGLU: Bool, ACT: Int
+    dtype: DType, //, SWIGLU: Bool, ACT: Int, K: Int
 ](
     dst: MutPointer[UInt8, _],
     src: ImmPointer[Scalar[dtype], _],
     wanted: ImmPointer[Int32, _],
     rows: Int,
-    k: Int,
-    stride: Int,
     asks: Bool,
     ctx: DeviceContext,
 ) raises:
-    ctx.enqueue_function[_round_kernel[dtype, SWIGLU, ACT]](
+    ctx.enqueue_function[_round_kernel[dtype, SWIGLU, ACT, K]](
         as_mut(dst),
         as_imm(src),
         as_imm(wanted),
-        Int32(rows), Int32(k), Int32(stride), Int32(Int(asks)),
-        grid_dim=(rows * (k // 32) + MOE_THREADS - 1) // MOE_THREADS, block_dim=MOE_THREADS)
+        Int32(rows), Int32(Int(asks)),
+        grid_dim=(rows * (K // 32) + MOE_THREADS - 1) // MOE_THREADS, block_dim=MOE_THREADS)

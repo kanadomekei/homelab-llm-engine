@@ -162,8 +162,8 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
     comptime Form: Weights = FormOf[what]
     comptime TOKENS = 35
     comptime ROWS = TOKENS * K  # two whole tiles and a part of one
-    var n = 256
-    var k = 768
+    comptime n = 256
+    comptime k = 768
     var chance = Chance()
     var w = weights[what](chance, n, k)
     var x = List[Float32]()
@@ -183,7 +183,7 @@ def check[what: Int](ctx: DeviceContext, name: String) raises -> Bool:
     var gb = on_gpu(ctx, bias)
     var go = on_gpu(ctx, order)
     var gwhole = ctx.enqueue_create_buffer[DType.uint8](TOKENS * _rounded(k))
-    _round[False, SILU](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, k, _rounded(k), False, ctx)
+    _round[False, SILU, k](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, False, ctx)
     var whole = back(ctx, gwhole)
 
     # What should come out: from the rounded input, and for one token's floats from the input itself

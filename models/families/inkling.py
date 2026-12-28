@@ -24,7 +24,7 @@ from models.parts.memories import ALL, FIXED, WINDOW, Memory
 from models.parts.modules import CachedExperts, Linear8, norm
 
 EPS = 1e-6  # of the norms without weights
-CONTROLS = "q", "k", "v", "ffn"
+ASKED = "q", "k", "v"
 ASKS = 16  # numbers that say how much a distance counts
 
 
@@ -85,13 +85,15 @@ def mix(
     asked: TensorValue,
     norm: TensorValue,
     eps,
-    row,
     with_x,
     out,
+    asks,
     *control: TensorValue,
 ):
-    """`control`: the bank, what is asked of it, and a `Control`'s matrices, for the row of `asked` that belongs to it."""
-    return mix_states(x, states, asked, norm, eps, row=row, with_x=with_x, control=control or None, out=out)
+    """`asks`: how many mixtures. `control`: the bank, and what a `Control` has."""
+    return tuple(
+        mix_states(x, states, asked, norm, eps, with_x=with_x, control=control or None, out=out, asks=asks)
+    )
 
 
 @F.functional
@@ -133,29 +135,20 @@ def attention(
 
 
 class Control(Module):
-    """How much of the message from the time before a part takes, and how much of its own it forgets for that."""
+    """How much of the message from the time before a layer of the core takes, and how much of its own it forgets for that: for as many
+    questions as `asks`, one above the other."""
 
-    def __init__(self, c):
+    def __init__(self, c, asks):
         super().__init__()
         rank = c.m("loop.gate_rank")
-        self.down = Tensor.zeros([rank, 2 * c.dim], dtype=F32)
-        self.gain = Tensor.zeros([c.dim, rank], dtype=F32)
-        self.forget = Tensor.zeros([c.dim, rank], dtype=F32)
+        self.asked = Tensor.zeros([asks, c.dim], dtype=F32)
+        self.down = Tensor.zeros([asks * rank, 2 * c.dim], dtype=F32)
+        self.gain = Tensor.zeros([asks * c.dim, rank], dtype=F32)
+        self.forget = Tensor.zeros([asks * c.dim, rank], dtype=F32)
 
-
-class Controls(Module):
-    """What a layer of the core takes from the time before."""
-
-    def __init__(self, c):
-        super().__init__()
-        self.asked = Tensor.zeros([len(CONTROLS), c.dim], dtype=F32)
-        self.q, self.k, self.v, self.ffn = (Control(c) for _ in CONTROLS)
-
-    def of(self, name, bank):
+    def of(self, bank):
         """For `mix_states`."""
-        one = getattr(self, name)
-        at = CONTROLS.index(name)
-        return bank, self.asked[at : at + 1], one.down, one.gain, one.forget
+        return bank, self.asked, self.down, self.gain, self.forget
 
 
 class Attention(Module):
@@ -188,16 +181,17 @@ class Layer(Module):
     def __init__(self, l, c):
         super().__init__()
         self.l, self.c = l, c
-        self.asked = Tensor.zeros([1 if c.near[l] else 3, c.dim], dtype=F32) if l else None
-        self.q_norm = norm(c)
-        self.k_norm, self.v_norm = (None, None) if c.near[l] else (norm(c), norm(c))
+        kinds = 1 if c.near[l] else len(ASKED)  # else queries, keys and values begin with the same
+        self.asked = Tensor.zeros([kinds, c.dim], dtype=F32) if l else None
+        self.norms = Tensor.zeros([kinds, c.dim], dtype=F32) if l else norm(c)
         self.attention = Attention(l, c)
         self.attention_mix = Tensor.zeros([c.dim, c.past + 1], dtype=F32)
         self.experts_asked = Tensor.zeros([1, c.dim], dtype=F32)
-        self.experts_norm = norm(c)
+        self.experts_norm = Tensor.zeros([1, c.dim], dtype=F32)
         self.experts = CachedExperts(Router(c), l, c, SITU, BF)
         self.experts_mix = Tensor.zeros([c.dim, c.past + 1], dtype=F32)
-        self.controls = Controls(c) if l in c.core else None
+        core = l in c.core
+        self.control, self.experts_control = (Control(c, len(ASKED)), Control(c, 1)) if core else (None, None)
 
     def forward(self, x, visit, blocks, bank, conversation):
         """`blocks`: the beginnings of the blocks so far, evened; the last one is x if this layer begins one. `bank`: of the time before, or None."""
@@ -207,22 +201,21 @@ class Layer(Module):
         places = [sum(sizes[:i]) for i in range(len(sizes))]
         memory = conversation.layers[len(c.visits) + visit]
 
-        def ask(name, x, asked, norm, row=0, with_x=True, out=BF):
-            control = self.controls.of(name, bank) if bank is not None else ()
-            return mix(x, blocks, asked, norm.weight, c.eps, row, with_x, out, *control)
+        def ask(x, asked, norms, control, asks=1, with_x=True, out=BF):
+            more = control.of(bank) if bank is not None else ()
+            return mix(x, blocks, asked, norms, c.eps, with_x, out, asks, *more)
 
         if self.asked is None:
-            q = k = v = self.q_norm(x)
+            q = k = v = self.norms(x)
+        elif near and bank is None:
+            q = k = v = ask(x, self.asked, self.norms, None, with_x=not begins)[0]
         else:
-            q = ask("q", x, self.asked, self.q_norm, 0, not begins)
-            k = v = q
-            if not near or bank is not None:  # else all three are the same
-                k = ask("k", x, self.asked, self.k_norm or self.q_norm, 0 if near else 1, not begins)
-                v = ask("v", x, self.asked, self.v_norm or self.q_norm, 0 if near else 2, not begins)
+            q, k, v = ask(x, self.asked, self.norms, self.control, len(ASKED), not begins)
         y = self.attention(q, k, v, memory, places, conversation.layers[visit], start)
         y = convolve(y, memory, self.attention_mix, start, places[2], 0, *([] if begins else [x]))
         # in float32: many experts are almost equally good, and a coarse number would change which are chosen
-        z = self.experts(ask("ffn", y, self.experts_asked, self.experts_norm, out=F32), conversation)
+        z = ask(y, self.experts_asked, self.experts_norm, self.experts_control, out=F32)[0]
+        z = self.experts(z, conversation)
         return convolve(z, memory, self.experts_mix, start, places[3], 0, y)
 
 
@@ -253,7 +246,7 @@ class Loop(Stack):
                 blocks = together(*starts)
             x = self.layers[l](x, visit, blocks, bank, conversation)
         states = together(*(wanted(s) for s in starts))
-        logits = self.head(mix(wanted(x), states, self.asked, self.last.weight, c.eps, 0, True, BF))
+        logits = self.head(mix(wanted(x), states, self.asked, self.last.weight, c.eps, True, BF, 1)[0])
         return F.tanh(logits[:, : c.vocab] / c.most) * c.most
 
 
@@ -291,9 +284,9 @@ class Inkling(Definition):
             far = not c.near[l]
             if l:
                 out[name + "asked"] = f.floats(blk + "attn_res_query.weight").reshape(-1, c.dim)
-            for ours in "qkv" if far else "q":
-                theirs = f"attn_{ours}_inp_norm.weight" if far else "attn_norm.weight"
-                out[f"{name}{ours}_norm.weight"] = f.floats(blk + theirs)
+            norms = [f"attn_{k}_inp_norm.weight" for k in ASKED] if far else ["attn_norm.weight"]
+            norms = np.stack([f.floats(blk + n) for n in norms])
+            out[name + ("norms" if l else "norms.weight")] = norms if l else norms[0]
             files = [f"{blk}attn_{k}.weight" for k in ("q", "rel", "gate", "sink_proj")]
             out.matrix(name + "attention.mixed", *files, fill=64)
             for ours, k in ("key", "k"), ("value", "v"):
@@ -309,7 +302,7 @@ class Inkling(Definition):
             out.matrix(name + "attention.out", blk + "attn_output.weight")
             mixing("attention_mix", "attn_post_conv.weight")
             out[name + "experts_asked"] = f.floats(blk + "ffn_res_query.weight").reshape(1, -1)
-            out[name + "experts_norm.weight"] = f.floats(blk + "ffn_norm.weight")
+            out[name + "experts_norm"] = f.floats(blk + "ffn_norm.weight").reshape(1, -1)
             out[name + "experts.router.weight"] = f.floats(blk + "ffn_gate_inp.weight")
             out[name + "experts.router.bias"] = f.floats(blk + "exp_probs_b.bias")
             if c.forms[l] == "nvfp4":
@@ -318,8 +311,10 @@ class Inkling(Definition):
             mixing("experts_mix", "ffn_post_conv.weight")
             out[name + "experts_mix"] *= np.float32(c.share_scale)
             if l in c.core:
-                out[name + "controls.asked"] = f.floats(blk + "loop_msg_query.weight")
-                for k in CONTROLS:
+                asked = f.floats(blk + "loop_msg_query.weight")  # the experts' is the last
+                for ours, kinds in ("control", ASKED), ("experts_control", ["ffn"]):
+                    out[f"{name}{ours}.asked"] = asked[:3] if kinds == ASKED else asked[3:]
                     for part in "down", "gain", "forget":
-                        out[f"{name}controls.{k}.{part}"] = f.floats(f"{blk}loop_{k}_ctrl_{part}.weight")
+                        files = [f.floats(f"{blk}loop_{k}_ctrl_{part}.weight") for k in kinds]
+                        out[f"{name}{ours}.{part}"] = np.concatenate(files)
         return out
