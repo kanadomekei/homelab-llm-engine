@@ -8,8 +8,8 @@ import io
 import json
 import sys
 
-from models.shared.agreed import AGREED
-from models.shared.sources import ROOT, number_of, what_matters
+from models.agreed import AGREED
+from models.saving.sources import ROOT, number_of, what_matters
 from tests.server import pretend_engine
 
 failed = 0

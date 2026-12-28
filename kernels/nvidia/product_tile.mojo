@@ -1,6 +1,6 @@
 """Matrix products for many tokens on the GPU's matrix units (Tensor Cores), in 8-bit whole numbers.
 
-One instruction multiplies 16 rows of 32 numbers by 8 columns of 32: 4,096 pairs for a warp, where `dp4a` in one_token.mojo does 128.
+One instruction multiplies 16 rows of 32 numbers by 8 columns of 32: 4,096 pairs for a warp, where `dp4a` in ../products/one_token.mojo does 128.
 Our weights and rounded inputs have one scale for every 32 numbers, so each instruction covers exactly one scale on either side.
 A block makes TILE rows by TILE columns of the result. It reads every weight once for all its rows, so memory is no longer what it waits for.
 
@@ -14,9 +14,9 @@ from max.gpu.compute.mma import ld_matrix
 from max.gpu.sync import barrier
 from std.memory import unsafe_stack_allocation
 
-from .arch import mma_s8
-from .numbers import _rounded, _swiglu, _write_rounded
-from .weights import Group, Scales, Weights
+from .instructions import mma_s8
+from ..products.numbers import _rounded, _swiglu, _write_rounded
+from ..products.weights import Group, Scales, Weights
 
 comptime TILE_ROWS = 64  # rows (tokens) and columns of a block's piece of the result
 comptime TILE = 64
@@ -54,7 +54,7 @@ def _product_tile[
 ):
     """Computes TILE output columns of `weights` ([n, k], in the given Form) times the `rows` tokens from `start`.
 
-    `src` comes from `_round_kernel` in one_token.mojo, `stride` bytes a row. `k` is a multiple of 64, with Q4_K of 256.
+    `src` comes from `_round_kernel` in ../products/one_token.mojo, `stride` bytes a row. `k` is a multiple of 64, with Q4_K of 256.
     `bias` holds a number to add to each output column, if Form is BIASED, or the one that multiplies them, if it is TIMES. It is not
     read otherwise.
     With SHUFFLED, row i of the result belongs to row `order[i] / SHUFFLED` of `src`. Otherwise `order` is not read.

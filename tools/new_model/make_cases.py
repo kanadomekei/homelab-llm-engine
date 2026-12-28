@@ -16,8 +16,8 @@ import jinja2.ext
 import jinja2.sandbox
 from tokenizers import Tokenizer
 
-from models.shared.gguf import Part
-from models.shared.tokens import family
+from models.gguf.file import Part
+from models.saving.tokens import family
 
 CASES = Path(__file__).resolve().parents[2] / "tests/cases"
 SOURCE = CASES / "Qwen3.6-35B-A3B-Q4_K_M.json"

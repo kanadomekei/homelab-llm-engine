@@ -9,7 +9,8 @@ from max.graph import BufferValue, TensorValue
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.shared.layers import (
+from models.parts.definition import Sizes
+from models.parts.layers import (
     BF,
     DELTA_HEAD,
     DELTA_HEADS,
@@ -18,14 +19,12 @@ from models.shared.layers import (
     DELTA_MEMORY,
     DELTA_MIXED,
     F32,
-    Q4_K,
     SILU,
     delta,
     rope_frequencies,
 )
-from models.shared.memories import ALL, FIXED, Memory
-from models.shared.model import Sizes
-from models.shared.modules import CachedExperts, Linear8
+from models.parts.memories import ALL, FIXED, Memory
+from models.parts.modules import CachedExperts, Linear8
 
 
 class Config(Sizes):
@@ -117,7 +116,7 @@ class Experts(Module):
 
     def __init__(self, l, c):
         super().__init__()
-        self.cached = CachedExperts(Router(c), l, c, SILU, Q4_K)
+        self.cached = CachedExperts(Router(c), l, c, SILU)
         self.width = c.shared
         self.shared_gate = Tensor.zeros([c.dim, 1], dtype=F32)
         self.shared_gate_up = Linear8(2 * c.shared, c.dim, F32)

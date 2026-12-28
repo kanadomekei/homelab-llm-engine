@@ -12,7 +12,7 @@ comptime CHUNK = 512
 
 
 def main() raises:
-    var about = Model(String(argv()[1]), String(argv()[2]))
+    var about = Prepared(String(argv()[1]), String(argv()[2]))
     about.chunk = CHUNK
     var e = Engine(about^, Settings(7200, keep=1 << 30))
     var texts = Texts(String(argv()[3]))

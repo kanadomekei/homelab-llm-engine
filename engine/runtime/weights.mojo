@@ -1,4 +1,5 @@
-"""4- and 8-bit weights, from the forms they have in GGUF files to the ones that our GPU operations read, or to plain numbers."""
+"""4- to 8-bit weights, from the forms they have in GGUF files to the ones that our GPU operations read, or to plain numbers.
+format/weights.json lists them."""
 
 from std.math import ldexp, round
 from std.memory import bitcast
@@ -33,6 +34,21 @@ def block(kind: Int) raises -> Tuple[Int, Int]:
         return (32, 17)
     if kind == NVFP4:
         return (64, 36)
+    raise Error("weights of GGUF type ", kind, " are not known here")
+
+
+def expert_form(kind: Int) raises -> String:
+    """The form in which the kernels get experts of this one: what `pack` makes of it. As in format/weights.json."""
+    if kind == Q4_0:
+        return "q4_0"
+    if kind == Q4_K:
+        return "q4_k"
+    if kind == MXFP4:
+        return "mxfp4"
+    if kind == NVFP4:
+        return "nvfp4"
+    if kind == Q8_0 or kind == Q5_K or kind == Q6_K or kind == IQ4_NL:
+        return "q8_0"
     raise Error("weights of GGUF type ", kind, " are not known here")
 
 
@@ -88,18 +104,20 @@ def pack(kind: Int, source: Int, blocks: Int, to: Int, first: Int, all: Int) -> 
             put(to + 32 * (first + i), at(b + 2).unsafe_load[width=32, alignment=1](0))
             put(to + 32 * all + 2 * (first + i), at(b).unsafe_load[width=2, alignment=1](0))
         return True
-    if kind == Q5_K:  # to 8 bits, as Q8_0
-        var numbers = List[Float32](length=256, fill=0)
+    if kind == Q5_K or kind == Q6_K or kind == IQ4_NL:  # to 8 bits, as Q8_0
+        var groups = 1 if kind == IQ4_NL else 8  # of 32 weights in a block
+        var bytes = 176 if kind == Q5_K else 210 if kind == Q6_K else 18
+        var numbers = List[Float32](length=32 * groups, fill=0)
         for i in range(blocks):
-            unpack(kind, source + 176 * i, 1, Int(numbers.unsafe_ptr()), 1)
-            for part in range(8):
+            unpack(kind, source + bytes * i, 1, Int(numbers.unsafe_ptr()), 1)
+            for part in range(groups):
                 var x = numbers.unsafe_ptr().unsafe_offset(32 * part).unsafe_load[width=32]()
                 var scale = (abs(x).reduce_max() / 127).cast[DType.float16]()
                 var by = 1 / scale.cast[DType.float32]() if scale > 0 else Float32(0)
                 var whole = round(x * by).clamp(-127, 127).cast[DType.int8]()
                 var bits = bitcast[DType.uint16](scale)
-                put(to + 32 * (8 * (first + i) + part), bitcast[DType.uint8, 32](whole))
-                put(to + 256 * all + 2 * (8 * (first + i) + part), SIMD[DType.uint8, 2](UInt8(bits & 255), UInt8(bits >> 8)))
+                put(to + 32 * (groups * (first + i) + part), bitcast[DType.uint8, 32](whole))
+                put(to + 32 * groups * all + 2 * (groups * (first + i) + part), SIMD[DType.uint8, 2](UInt8(bits & 255), UInt8(bits >> 8)))
         return True
     if kind != MXFP4:
         return False

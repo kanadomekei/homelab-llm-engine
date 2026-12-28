@@ -1,4 +1,4 @@
-"""Attention over the memory of a conversation, as operations of a MAX graph. How it is computed is in tiles.mojo.
+"""Attention over the memory of a conversation, as operations of a MAX graph. How it is computed is in ../nvidia/attention_tile.mojo.
 
 It reads the memory in place and only the positions in use. The standard ops first copy the whole memory, then score every
 position and hide the unused ones.
@@ -12,7 +12,7 @@ from max.gpu.host import DeviceContext
 from std.utils import StaticTuple
 
 from ..pointers import as_imm, imm_ptr, mut_ptr, ws_mut
-from .tiles import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from ..device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
 
 
 def _pieces_bytes[HEAD: Int](q: Some[Tensor], kv: Some[Tensor]) -> Int:

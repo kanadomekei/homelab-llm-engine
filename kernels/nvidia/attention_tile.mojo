@@ -15,6 +15,7 @@ from max.gpu.compute.mma import ld_matrix, mma
 from max.gpu.sync import barrier
 from std.math import exp, sqrt
 from std.memory import unsafe_stack_allocation
+from std.sys.info import is_nvidia_gpu
 from std.utils import StaticTuple
 
 comptime HIDDEN = Float32(-1e30)  # the score of a position that a token must not see
@@ -94,6 +95,7 @@ def _kernel[
     With CHOSEN, `seen` has `words` numbers for each token, with a bit for every 4 positions: whether the token sees them. That needs `window` 0.
     `held` positions fit in `kv`; position p is at p modulo `held`.
     """
+    comptime assert is_nvidia_gpu(), "there is no attention for this maker's GPUs yet: see kernels/device.mojo"
     comptime ROWS = MANY_ROWS if MANY else 16
     comptime WARP_ROWS = MANY_WARP_ROWS if MANY else 16
     comptime EIGHTS = WARP_ROWS // 8  # a thread holds one row of every eight

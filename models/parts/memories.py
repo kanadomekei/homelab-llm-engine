@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from max.dtype import DType
 
-from models.shared.agreed import AGREED
+from models.agreed import AGREED
 
 # keys and values for every position; for the last ones only, in a circle; so many numbers, which every token changes
 ALL, WINDOW, FIXED = AGREED["memories"]

@@ -3,7 +3,7 @@
 from max.algorithm import sync_parallelize
 
 from base.system import File, NUMBER, Room
-from runtime.model import Model, Pairs, Tensor
+from runtime.prepared import Pairs, Prepared, Tensor
 from runtime.weights import unpack
 
 comptime READERS = 8  # threads that read n-gram rows from disk in parallel
@@ -19,7 +19,7 @@ struct Words(Movable):
     var file: Optional[File]  # with the pairs' table
     var room: Room  # for the rows on their way from it
 
-    def __init__(out self, about: Model) raises:
+    def __init__(out self, about: Prepared) raises:
         self.table = about.words.copy()
         self.scale = about.words_scale
         self.dim = about.dim

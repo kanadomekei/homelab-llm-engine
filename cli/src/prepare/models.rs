@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::prepared;
+use super::{gguf, prepared};
 use crate::Problem;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,12 +94,17 @@ pub fn list_models(root: &Path, folders: &[String]) -> Result<(), Problem> {
     }
     let all = all_gguf(root)?;
     let (ready, others): (Vec<_>, Vec<_>) = all.iter().partition(|m| prepared::ready(root, &m.name).is_some());
-    for (word, models) in [("ready", ready), ("", others)] {
-        for m in models {
-            println!("{word:5}  {}", m.name);
-        }
+    for m in ready {
+        println!("ready  {}", m.name);
     }
-    println!("(\"ready\": prepared, starts at once. Of the others, those of the families that README.md names can be prepared.)");
+    let (usable, unusable): (Vec<_>, Vec<_>) = others.into_iter().map(|m| (m, gguf::problem(&m.file))).partition(|(_, problem)| problem.is_none());
+    for (m, _) in usable {
+        println!("new    {}", m.name);
+    }
+    for (m, problem) in unusable {
+        println!("-      {}: {}", m.name, problem.unwrap_or_default());
+    }
+    println!("(\"ready\": prepared, starts at once. \"new\": will be prepared the first time, which takes a minute or two. \"-\": cannot be used.)");
     Ok(())
 }
 

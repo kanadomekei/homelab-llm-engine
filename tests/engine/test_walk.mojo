@@ -44,7 +44,7 @@ def in_the_same_pieces(mut e: Engine, t: Talk, places: List[Int]) raises -> Foll
 def main() raises:
     var steps = atol(argv()[5]) if len(argv()) > 5 else 40
     var chance = Chance(atol(argv()[6]) if len(argv()) > 6 else 1)
-    var about = Model(String(argv()[1]), String(argv()[2]))
+    var about = Prepared(String(argv()[1]), String(argv()[2]))
     var folder = String(argv()[4])
     var identity = about.identity
     var e = Engine(about^, Settings(12000, keep=400 << 20, saved=folder))  # so little that conversations are forgotten, too

@@ -1,6 +1,6 @@
 """What all models have in common: their sizes, the way through their layers, and how they become a graph with the weights of a GGUF file.
 
-A family adds to `Model`: a `Config` with its sizes, its layers (`stack`), and its name for every weight (`weights`).
+A family adds to `Definition`: a `Config` with its sizes, its layers (`stack`), and its name for every weight (`weights`).
 """
 
 import mmap
@@ -16,9 +16,10 @@ from max.nn.sequential import ModuleList
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 
-from models.shared.gguf import GGUF, pack
-from models.shared.layers import F32, GPU, KERNELS, U8
-from models.shared.modules import Linear8, expert_shapes
+from models.agreed import FAMILIES, FORMS
+from models.gguf.file import GGUF
+from models.parts.layers import F32, GPU, KERNELS, U8
+from models.parts.modules import Linear8, expert_shapes
 
 CHUNK = 2048  # the most tokens read at once, and so many positions more than its window has a circle
 
@@ -30,7 +31,7 @@ class Sizes:
     window = 0  # so many tokens the layers with a window see
     without = 0  # so many layers at the beginning have no experts
     beside = 0  # numbers that come with every token, after its row of the word table
-    in_8_bits = ()  # layers whose experts have 8 bits and not 4
+    forms = {}  # that of the experts' weights in each layer that has some, as the kernels read it (`Definition.forms`)
     fp8_kv = False  # conversations are kept in 8 bits (e4m3fn), which takes half the VRAM
 
     def __init__(self, f, layers=None):
@@ -42,9 +43,16 @@ class Sizes:
         self.vocab = len(f.meta["tokenizer.ggml.tokens"])
         self.eps = m("attention.layer_norm_rms_epsilon")
         self.heads = m("attention.head_count")
-        self.experts = m("expert_count")
-        self.k = m("expert_used_count")  # by each token
-        self.ffn = m("expert_feed_forward_length")
+        self.experts = f.meta.get(f"{self.kind}.expert_count", 0)
+        if self.experts:
+            self.k = m("expert_used_count")  # by each token
+            self.ffn = m("expert_feed_forward_length")
+        else:
+            self.without = self.layers
+            if not FAMILIES[self.kind].get("without_experts"):
+                raise SystemExit(
+                    f"this model has no experts: for {self.kind} there is no definition without them yet"
+                )
 
 
 class Conversation:
@@ -85,30 +93,36 @@ def last_rows(x, offsets, n):
 class Whole(Module):
     """A model with every memory it needs as an input. Returns the logits and the likeliest token(s)."""
 
-    def __init__(self, model, c):
+    def __init__(self, model, c, names):
+        """`names`: of what `forward` gets, in that order (`Definition.inputs`)."""
         super().__init__()
-        self.model = model
-        self.memories, self.without = len(c.memories), c.without
+        self.model, self.names = model, names
+        self.memories, self.with_experts = len(c.memories), range(c.without, c.layers)
 
-    def forward(self, rows, offsets, start, return_n_logits, *rest):
-        n = self.memories
-        memories, (state, one, *experts) = rest[:n], rest[n:]
-        places = {self.without + i // 4: experts[i : i + 4] for i in range(0, len(experts), 4)}
-        conversation = Conversation(memories, start, state, one, places)
+    def forward(self, *inputs):
+        given = dict(zip(self.names, inputs, strict=True))
+        memories = [given[f"memory.{i}"] for i in range(self.memories)]
+        places = {l: [given[name] for name in expert_inputs(l)] for l in self.with_experts}
+        conversation = Conversation(memories, given["start"], given.get("cache"), given.get("one"), places)
 
         def wanted(x):
-            return F.functional(last_rows)(x, offsets, return_n_logits)
+            return F.functional(last_rows)(x, given["ends"], given["wanted"])
 
-        logits = self.model(rows, conversation, wanted)
+        logits = self.model(given["rows"], conversation, wanted)
         return logits, F.argmax(logits, axis=-1).reshape([-1])
 
 
-class Model:
+def expert_inputs(l):
+    """The names of the graph's inputs for the experts of layer `l`: both matrices' slots in VRAM, then all experts in RAM."""
+    return [f"{where}.{l}.{matrix}" for where in ("slots", "experts") for matrix in "ab"]
+
+
+class Definition:
+    """One model, put together from a GGUF file. A family's class says how."""
+
     Config = Sizes
-    working = None  # bytes of VRAM for each token that is read at once, as measured
     fp8_kv = False
     words_scale = 1  # what the word table's rows are multiplied by
-    pack = staticmethod(pack)  # the experts' weights from the file's layout to the kernels'
 
     # What stays open in a prepared graph has a name here instead of a number.
     slots = "slots"  # experts of each layer in VRAM
@@ -134,10 +148,6 @@ class Model:
         name = "blk.{}.ffn_{}_exps.weight".format
         return [name(l, "gate"), name(l, "up")], [name(l, "down")]
 
-    def pack_expert(self, raw, kind):
-        """The rows of an expert's matrix from the file's layout, `kind`, to the kernels'."""
-        return self.pack(raw)
-
     def pairs(self, tensor):
         """How the engine finds the numbers that come with every token (`beside`), if there are any. `tensor` says where one is."""
         return None
@@ -151,11 +161,28 @@ class Model:
         self.file = GGUF(path)
         self.c = self.Config(self.file, layers)
         self.c.fp8_kv = self.fp8_kv
+        self.c.forms = self.forms()
+
+    def forms(self):
+        """The form in which the kernels read the experts of each layer. It follows from the file's, if the family's layers can work with
+        that: some forms come with numbers beside the weights, for which the layers must have a place."""
+        usable = FAMILIES[self.c.kind]["experts"]
+        out = {}
+        for l in range(self.c.without, self.c.layers):
+            kinds = {self.file.kind(n) for names in self.expert_files(l) for n in names}
+            read = {FORMS[kind].get("experts") for kind in kinds}
+            if len(read) != 1 or not read <= set(usable):
+                raise SystemExit(
+                    f"the experts of layer {l} are in {' and '.join(sorted(kinds))}. {self.c.kind} can have them in one of: "
+                    + ", ".join(k for k, form in FORMS.items() if form.get("experts") in usable)
+                )
+            out[l] = read.pop()
+        return out
 
     def build(self):
         mesh = DeviceMesh((self.dev,), (1,), ("tp",))  # the GPU, as MAX's parts want it
         with F.lazy(), default_dtype(F32), default_device(mesh):
-            return Whole(self.stack(), self.c)
+            return Whole(self.stack(), self.c, [*self.inputs()])
 
     def compile(self, weights):
         """Builds the model with all its weights in it, except the experts and the word table. Empties `weights`.
@@ -175,33 +202,31 @@ class Model:
             there[...] = a
             given[name], at = Buffer.from_numpy(there), at + pages(a)
         compiled = whole.compile(
-            *self.types(), weights=given, session=self.session, custom_extensions=KERNELS
+            *self.inputs().values(), weights=given, session=self.session, custom_extensions=KERNELS
         )
         self.dev.synchronize()
         room.madvise(mmap.MADV_DONTNEED)
         self.model = compiled.engine_model
 
-    def types(self):
-        """The graph's inputs, in the order `Whole` takes them."""
-        c = self.c
-
-        def memory(m):
-            return BufferType(*m.described(c, self.length, CHUNK), GPU)
-
-        def experts(l):
-            shapes = expert_shapes(c, l)
-            yield from (BufferType(U8, [self.slots, *s], GPU) for s in shapes)
-            yield from (TensorType(U8, [c.experts, *s], DeviceRef.CPU()) for s in shapes)
-
-        return [
-            TensorType(F32, ["tokens", c.dim + c.beside], GPU),
-            TensorType(DType.uint32, [2], GPU),
-            TensorType(DType.int64, [1], GPU),
-            TensorType(
-                DType.int64, [1], DeviceRef.CPU()
+    def inputs(self):
+        """What a step of the graph is given, {name: type}. The engine finds the names in model.json (engine/runtime/engine.mojo)."""
+        c, cpu = self.c, DeviceRef.CPU()
+        out = {
+            "rows": TensorType(F32, ["tokens", c.dim + c.beside], GPU),
+            "ends": TensorType(DType.uint32, [2], GPU),
+            "start": TensorType(DType.int64, [1], GPU),
+            "wanted": TensorType(
+                DType.int64, [1], cpu
             ),  # for how many of the last tokens the logits are wanted
-            *map(memory, c.memories),
-            BufferType(DType.int32, [c.layers, self.state], GPU),
-            TensorType(F32, [1, 1], GPU),
-            *(place for l in range(c.without, c.layers) for place in experts(l)),
-        ]
+        }
+        for i, m in enumerate(c.memories):
+            out[f"memory.{i}"] = BufferType(*m.described(c, self.length, CHUNK), GPU)
+        if c.without < c.layers:
+            out["cache"] = BufferType(DType.int32, [c.layers, self.state], GPU)
+            out["one"] = TensorType(F32, [1, 1], GPU)
+        for l in range(c.without, c.layers):
+            shapes = expert_shapes(c, l)
+            types = [BufferType(U8, [self.slots, *s], GPU) for s in shapes]
+            types += [TensorType(U8, [c.experts, *s], cpu) for s in shapes]
+            out |= zip(expert_inputs(l), types)
+        return out

@@ -1,11 +1,15 @@
 """What models/ has written about a model: its sizes, and where everything is."""
 
+from std.os.path import exists
+
 from base.json import *
 from base.system import *
+from device.nvidia import Gpu
 from memory.layers import ALL, Memory
 from runtime.weights import block
 
-comptime VERSION = 7  # of the prepared files: format/shared.json
+comptime MEASURED = "/measured.json"
+comptime VERSION = 8  # of the prepared files: format/shared.json
 
 
 struct Tensor(Copyable, Movable):
@@ -51,6 +55,10 @@ struct Pairs(Copyable, Movable):
         return len(self.firsts) * self.table.columns
 
 
+def texts_of(v: Value) raises -> List[String]:
+    return [one.text for one in v.items[]]
+
+
 def digits5(n: Int) -> String:
     var s = String(n)
     var pad = String()
@@ -81,7 +89,7 @@ def hash_of(text: String) -> Int:
     return Int(h >> 1)
 
 
-struct Model(Movable):
+struct Prepared(Movable):
     var folder: String
     var identity: Int  # another one if what the model computes, or how it is kept, may be another: old conversations do not fit then
     var paths: List[String]  # the model's own file, or its parts
@@ -93,10 +101,13 @@ struct Model(Movable):
     var experts: Int
     var window: Int
     var memories: List[Memory]  # first one for each layer
-    var working: Int  # bytes of VRAM for each token that is read at once
+    var working: Int  # bytes of VRAM for each token that is read at once, as measured (runtime/measuring.mojo); 0 if that is still to do
     var words: Tensor
     var words_scale: Float32
     var pairs: Optional[Pairs]
+    var inputs: List[String]  # what the graph is given, in its order (runtime/runner.mojo)
+    var first_with_experts: Int  # the layer
+    var expert_forms: List[String]  # for each layer that has experts: as the kernels read them
     var expert_shapes: List[List[List[Int]]]  # for each layer that has experts: an expert's two matrices, in bytes
     var expert_files: List[List[List[Tensor]]]  # for each layer that has experts, and matrix: what lies one above the other
     var weight_names: List[String]
@@ -116,6 +127,8 @@ struct Model(Movable):
             raise Error(folder, "/model.json is broken, prepare the model again: ", problem)
         if v["version"].number != VERSION:
             raise Error("the model was prepared by another version of the engine: prepare it again")
+        if v["gpu"].text != Gpu().kind():
+            raise Error("the model was prepared for another GPU, ", v["gpu"].text, ": prepare it again")
         self.identity = hash_of(v["identity"].text)
         var file_sizes = numbers_of(v["file_sizes"])
         var paths = parts_of(path, len(file_sizes))
@@ -145,7 +158,12 @@ struct Model(Movable):
                 self.expert_files.append(both^)
         for both in v["expert_shapes"].items[]:
             self.expert_shapes.append([numbers_of(both[0]), numbers_of(both[1])])
-        self.working = v["working"].number
+        self.inputs = texts_of(v["inputs"])
+        self.expert_forms = texts_of(v["expert_forms"])
+        self.first_with_experts = self.layers - len(self.expert_forms)
+        self.working = 0
+        if exists(folder + MEASURED):
+            self.working = parse(read_text(folder + MEASURED))["working"].number
         self.words = Tensor(v["words"])
         self.words_scale = Float32(v["words_scale"].as_float())
         if v["pairs"].kind == OBJECT:

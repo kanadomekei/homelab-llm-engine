@@ -17,11 +17,11 @@ from max.nn import Module
 from max.tensor import Tensor
 
 from models.families.lfm25 import Router
-from models.shared.gguf import Weights, pack_8, pack_nv
-from models.shared.layers import BF, F32, NVFP4, Q8_0, SITU, attend, hold, mix_states, mix_tokens, with_gate
-from models.shared.memories import ALL, FIXED, WINDOW, Memory
-from models.shared.model import Model, Sizes, Stack
-from models.shared.modules import CachedExperts, Linear8, norm
+from models.gguf.weights import Weights
+from models.parts.definition import Definition, Sizes, Stack
+from models.parts.layers import BF, F32, SITU, attend, hold, mix_states, mix_tokens, with_gate
+from models.parts.memories import ALL, FIXED, WINDOW, Memory
+from models.parts.modules import CachedExperts, Linear8, norm
 
 EPS = 1e-6  # of the norms without weights
 CONTROLS = "q", "k", "v", "ffn"
@@ -53,7 +53,6 @@ class Config(Sizes):
         ]
         self.growth = m("attention.log_scale_alpha")
         self.share_scale, self.most = m("expert_weights_scale"), m("final_logit_softcapping")
-        self.in_8_bits = {l for l in range(self.layers) if f.kind(f"blk.{l}.ffn_down_exps.weight") != "nvfp4"}
         assert (m("activation.situ_beta"), m("activation.situ_linear_beta")) == (4, 25), "see _swiglu"
         assert m("attention.relative_length") == ASKS
         keys = [Memory(WINDOW if self.near[l] else ALL, self.kv_heads[l], self.head_dim) for l in self.visits]
@@ -196,7 +195,7 @@ class Layer(Module):
         self.attention_mix = Tensor.zeros([c.dim, c.past + 1], dtype=F32)
         self.experts_asked = Tensor.zeros([1, c.dim], dtype=F32)
         self.experts_norm = norm(c)
-        self.experts = CachedExperts(Router(c), l, c, SITU, Q8_0 if l in c.in_8_bits else NVFP4, BF)
+        self.experts = CachedExperts(Router(c), l, c, SITU, BF)
         self.experts_mix = Tensor.zeros([c.dim, c.past + 1], dtype=F32)
         self.controls = Controls(c) if l in c.core else None
 
@@ -263,12 +262,8 @@ def filled(rows):
     return -(-rows // 64) * 64
 
 
-class Inkling(Model):
+class Inkling(Definition):
     Config = Config
-    working = 390_000
-
-    def pack_expert(self, raw, kind):
-        return pack_nv(raw) if kind == "nvfp4" else pack_8(raw, kind)
 
     def expert_files(self, l):
         name = "blk.{}.ffn_{}_exps.weight".format
@@ -317,7 +312,7 @@ class Inkling(Model):
             out[name + "experts_norm.weight"] = f.floats(blk + "ffn_norm.weight")
             out[name + "experts.router.weight"] = f.floats(blk + "ffn_gate_inp.weight")
             out[name + "experts.router.bias"] = f.floats(blk + "exp_probs_b.bias")
-            if l not in c.in_8_bits:
+            if c.forms[l] == "nvfp4":
                 for ours, theirs in ("gate_up_scale", "gate_up"), ("down_scale", "down"):
                     out[f"{name}experts.{ours}"] = f.floats(f"{blk}ffn_{theirs}_exps.scale").reshape(-1, 1)
             mixing("experts_mix", "ffn_post_conv.weight")

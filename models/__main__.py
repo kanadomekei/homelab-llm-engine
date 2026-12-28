@@ -16,20 +16,26 @@ the last three and ready.json are made again, and the rest stays.
 """
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
 
 import numpy as np
-from max.engine import InferenceSession
 
-from models import model_class
-from models.shared.agreed import AGREED
-from models.shared.gguf import GGUF, TYPES
-from models.shared.model import CHUNK
-from models.shared.modules import expert_shapes
-from models.shared.sources import model_sources, number_of, text_sources, tools
-from models.shared.tokens import save_chat, save_tokens
+os.environ.setdefault(
+    "CUDA_DEVICE_ORDER", "PCI_BUS_ID"
+)  # as the engine counts GPUs (engine/device/), before MAX looks for them
+
+from models import definition_of
+from models.agreed import AGREED, FORMS
+from models.gguf.file import GGUF
+from models.parts.definition import CHUNK
+from models.parts.layers import used
+from models.parts.modules import expert_shapes
+from models.saving.graph import save_graph
+from models.saving.sources import model_sources, number_of, text_sources, tools
+from models.saving.tokens import save_chat, save_tokens
 
 VERSION = AGREED["prepared"]  # of these files
 TEXT_FILES = "tokens.bin", "tokens.json", "chat.json"
@@ -49,25 +55,6 @@ class Pieces:
         self.file.write(memoryview(a).cast("B") if a.size else b"")
 
 
-# The graph
-
-
-def save_graph(e, weights, out):
-    """Compiles the model, which needs its weights in VRAM once."""
-    compiled, usual = [], InferenceSession.compile
-
-    def compile(self, *a, **k):  # a module does not hand out what it compiled: catch it on its way
-        compiled.append(usual(self, *a, **k))
-        return compiled[-1]
-
-    InferenceSession.compile = compile
-    try:
-        e.compile(weights)
-    finally:
-        InferenceSession.compile = usual
-    compiled[-1].export_mef(out)
-
-
 # All together
 
 
@@ -81,6 +68,10 @@ def put_in_place(new, out, files):
     """Moves the finished files to where the engine looks for them. While they are moved, the folder counts as not complete."""
     out.mkdir(parents=True, exist_ok=True)
     (out / "ready.json").unlink(missing_ok=True)
+    if (
+        "graph.mef" in files
+    ):  # another graph may need another part of the GPU's memory: the CLI has that measured next
+        (out / "measured.json").unlink(missing_ok=True)
     for name in (*files, "ready.json"):
         (new / name).rename(out / name)
     new.rmdir()
@@ -102,7 +93,7 @@ def main(path, out, *settings):
         put_in_place(new, out, TEXT_FILES)
         print(f"ready: {out}", flush=True)
         return
-    e = model_class(path)()
+    e = definition_of(path)()
     e.fp8_kv = bool(settings)
     e.open(path)
     f, c = e.file, e.c
@@ -125,10 +116,11 @@ def main(path, out, *settings):
     pairs = e.pairs(tensor)  # its table stays on the disk
     on_disk = 0
     if pairs:
-        _, block, size = TYPES[pairs["table"]["kind"]]
-        on_disk = pairs["table"]["rows"] * pairs["table"]["columns"] // block * size
+        table, form = pairs["table"], FORMS[f.kind("per_layer_token_embd.weight")]
+        on_disk = table["rows"] * table["columns"] // form["weights"] * form["bytes"]
     about |= {
         "version": VERSION,
+        "gpu": e.dev.architecture_name,  # the graph is compiled for it
         "file_sizes": sizes,
         "chunk": CHUNK,
         "layers": c.layers,
@@ -138,10 +130,11 @@ def main(path, out, *settings):
         "window": c.window,
         # [keys and values, positions, heads, numbers of a head], or how many numbers
         "memories": [memory.about(c, CHUNK) for memory in c.memories],
-        "working": e.working,
         "words": tensor("token_embd.weight"),
         "words_scale": float(e.words_scale),
         "pairs": pairs,
+        "inputs": [*e.inputs()],  # what a step of the graph is given, in this order
+        "expert_forms": [c.forms[l] for l in range(c.without, c.layers)],
         "expert_shapes": [[list(s) for s in expert_shapes(c, l)] for l in range(c.without, c.layers)],
         "expert_files": [
             [[tensor(n) for n in names] for names in e.expert_files(l)] for l in range(c.layers)
@@ -151,7 +144,7 @@ def main(path, out, *settings):
         "version": VERSION,
         "ram": round((sum(sizes) - on_disk) / 1e9),  # GB that can come to lie there
         "fp8_kv": e.fp8_kv,
-        "sources": {"model": model_sources(), "text": text_sources()},
+        "sources": {"model": model_sources(used), "text": text_sources()},
         "tools": tools(),
     }
     # a change in these makes this another model: conversations on the SSD belong to one of them

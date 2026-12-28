@@ -1,97 +1,20 @@
-"""Reads tensors from a GGUF file with NumPy. Only the forms of weights that our models' files have."""
+"""The forms that weights have in GGUF files, as NumPy arrays: to plain numbers, and to what our GPU operations read (`PACK`).
 
-import re
-import struct
+format/weights.json lists them, for the engine too (engine/runtime/weights.mojo).
+"""
 
 import numpy as np
 
-KINDS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
-TYPES = {
-    0: ("f32", 1, 4),
-    1: ("f16", 1, 2),
-    2: ("q4_0", 32, 18),
-    8: ("q8_0", 32, 34),
-    12: ("q4_k", 256, 144),
-    13: ("q5_k", 256, 176),
-    14: ("q6_k", 256, 210),
-    20: ("iq4_nl", 32, 18),
-    30: ("bf16", 1, 2),
-    39: ("mxfp4", 32, 17),
-    40: ("nvfp4", 64, 36),
-}  # name, values and bytes per block
+from models.agreed import FORMS
+
+BY_NUMBER = {about["gguf"]: name for name, about in FORMS.items()}
 
 
-class Part:
-    """One file: what it says about the model, and where its tensors are."""
-
-    def __init__(self, path):
-        self.meta, self.at = {}, {}
-        with open(path, "rb") as f:
-            one = lambda k: struct.unpack("<" + k, f.read(struct.calcsize(k)))[0]
-            text = lambda: f.read(one("Q")).decode("utf-8", "replace")
-
-            def value(k):
-                if k == 8:
-                    return text()
-                if k != 9:
-                    return one(KINDS[k])
-                k, n = one("I"), one("Q")
-                return [value(k) for _ in range(n)]
-
-            assert f.read(4) == b"GGUF" and one("I") == 3, "not a GGUF version 3 file"
-            tensors, pairs = one("Q"), one("Q")
-            for _ in range(pairs):
-                name = text()
-                self.meta[name] = value(one("I"))
-            for _ in range(tensors):
-                name = text()
-                shape = [one("Q") for _ in range(one("I"))][::-1]
-                while len(shape) > 1 and shape[0] == 1:  # some writers fill up to four dimensions
-                    shape.pop(0)
-                self.at[name] = shape, one("I"), one("Q")  # rows first, as in NumPy
-            step = self.meta.get("general.alignment", 32)
-            base = -(-f.tell() // step) * step
-        self.path, self.base = path, base
-        self.data = np.memmap(path, np.uint8, "r", offset=base) if tensors else None
-
-
-def parts_of(path):
-    """All files of a model, of which `path` is the first: large ones come as NAME-00001-of-00003.gguf and so on."""
-    found = re.fullmatch(r"(.*)-00001-of-(\d{5})\.gguf", str(path))
-    if not found:
-        return [str(path)]
-    return [f"{found[1]}-{i + 1:05}-of-{found[2]}.gguf" for i in range(int(found[2]))]
-
-
-class GGUF:
-    def __init__(self, path):
-        self.parts = [Part(p) for p in parts_of(path)]
-        self.meta = self.parts[0].meta
-        self.at = {name: (*at, p) for p in self.parts for name, at in p.at.items()}
-
-    def place(self, name):
-        """The number of the file that has this tensor, and its first byte there."""
-        *_, at, part = self.at[name]
-        return self.parts.index(part), part.base + at
-
-    def raw(self, name):
-        """The bytes of one tensor, [..., rows, bytes per row], and its type name."""
-        shape, kind, at, part = self.at[name]
-        kind, block, size = TYPES[kind]
-        row = shape[-1] // block * size
-        size = int(np.prod(shape[:-1], dtype=np.int64)) * row
-        return part.data[at : at + size].reshape(*shape[:-1], row), kind
-
-    def kind(self, name):
-        """The name of its form."""
-        return TYPES[self.at[name][1]][0]
-
-    def floats(self, name):
-        raw, kind = self.raw(name)
-        raw = np.array(raw)
-        if kind == "f32":
-            return raw.view(np.float32)
-        return UNPACK[kind](raw)
+def form_of(number):
+    """The name of a form by GGUF's number of it."""
+    if number not in BY_NUMBER:
+        raise SystemExit(f"weights of GGUF type {number} are not known here (format/weights.json)")
+    return BY_NUMBER[number]
 
 
 def split(raw):
@@ -198,7 +121,15 @@ def pack_nv(raw, into=None):
     return into
 
 
-def pack_8(raw, kind):
+def rounded_8(x):
+    """Numbers as 8-bit weights, and a scale for every 32."""
+    x = x.reshape(len(x), -1, 32)
+    scale = (np.abs(x).max(-1, keepdims=True) / 127).astype(np.float16)
+    whole = np.divide(x, scale, out=np.zeros_like(x), where=scale > 0)
+    return np.clip(np.rint(whole), -127, 127).astype(np.int8).reshape(len(x), -1), scale[..., 0]
+
+
+def pack_8(raw, kind="q8_0"):
     """`pack` for one matrix in 8 bits, or in another form that is brought to 8 bits: all weights, then all scales."""
     parts = split_8(raw) if kind == "q8_0" else rounded_8(UNPACK[kind](raw))
     return np.concatenate([np.ascontiguousarray(p).reshape(-1).view(np.uint8) for p in parts])
@@ -266,66 +197,10 @@ UNPACK = {
     "q6_k": unpack_q6,
     "nvfp4": unpack_nv,
 }  # to float32
+PACK = {"q4_0": pack, "q4_k": pack_k, "mxfp4": pack_mx, "nvfp4": pack_nv}
 
 
-def stacked(f, *names):
-    """Matrices one above the other, as what a Linear4 (Q4_0) or a Linear8 (Q8_0) needs."""
-    raw = np.concatenate([np.array(f.raw(n)[0]) for n in names])
-    if f.kind(names[0]) == "q4_0":
-        return {"weight": pack(raw)}
-    weight, scale = split_8(raw)
-    return {"weight": weight, "scale": scale}
-
-
-def rounded_8(x):
-    """Numbers as 8-bit weights, and a scale for every 32."""
-    x = x.reshape(len(x), -1, 32)
-    scale = (np.abs(x).max(-1, keepdims=True) / 127).astype(np.float16)
-    whole = np.divide(x, scale, out=np.zeros_like(x), where=scale > 0)
-    return np.clip(np.rint(whole), -127, 127).astype(np.int8).reshape(len(x), -1), scale[..., 0]
-
-
-def to_8(f, name, rows=8192):
-    """A matrix in any form as what a Linear8 needs. From fewer bits, rounding again changes next to nothing."""
-    raw, kind = f.raw(name)
-    if kind == "q8_0":
-        return stacked(f, name)
-    weights, scales = [], []
-    for i in range(0, len(raw), rows):
-        w, s = rounded_8(UNPACK[kind](np.array(raw[i : i + rows])))
-        weights.append(w)
-        scales.append(s)
-    return {"weight": np.concatenate(weights), "scale": np.concatenate(scales)}
-
-
-class Weights(dict):
-    """A model's weights, by MAX's names. Those of a matrix are its name with .weight, and .scale if it is in 8 bits."""
-
-    def __init__(self, file):
-        super().__init__()
-        self.file = file
-
-    def floats(self, name, blk, files):
-        """The small ones of a layer: {what follows on `name`: what follows on `blk` in the file}."""
-        self.update({name + ours: self.file.floats(blk + theirs) for ours, theirs in files.items()})
-
-    def matrix(self, name, *files, order=None, fill=1, times=None):
-        """8-bit matrices, one above the other. `order`: of the rows. `fill`: their number becomes a multiple of it, with rows of zeros.
-        `times`: what each of the matrices is multiplied by.
-        """
-        parts = [to_8(self.file, n) for n in files]
-        for part, by in zip(parts, times or ()):
-            part["scale"] = (part["scale"] * by).astype(np.float16)
-        for k in "weight", "scale":
-            a = np.concatenate([p[k] for p in parts])
-            a = np.pad(a, ((0, -len(a) % fill), (0, 0)))
-            self[f"{name}.{k}"] = a if order is None else a[order]
-
-    def as_it_is(self, name, *files):
-        """The same in the form that the file has: Q4_0 or 8 bits."""
-        self.update({f"{name}.{k}": a for k, a in stacked(self.file, *files).items()})
-
-    def norms(self, name, *files, eps, order=slice(None)):
-        """The weights of the queries' and of the keys' norm, and epsilon, in one row. `order`: of each one's numbers."""
-        both = [self.file.floats(n)[order] for n in files]
-        self[name] = np.append(np.concatenate(both), eps).astype(np.float32)
+def pack_expert(raw, kind):
+    """The rows of an expert's matrix as `expert_cache.moe` reads them, in the form that format/weights.json names. The engine does the
+    same (engine/runtime/weights.mojo)."""
+    return PACK[kind](raw) if kind in PACK else pack_8(raw, kind)

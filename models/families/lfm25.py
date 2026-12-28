@@ -1,4 +1,4 @@
-"""LFM2.5-24B-A2B from a GGUF file whose experts are all in Q4_0 or all in Q4_K, and whose other matrices are all in Q4_0 or in 8 bits.
+"""LFM2.5-24B-A2B from a GGUF file. Matrices other than the experts' are computed in Q4_0 if all are in that form, else in 8 bits.
 
 MAX's library has only the smaller LFM2 models without experts, in its old style, so the layers are put together here from MAX's parts,
 as Hugging Face's transformers does it (Apache 2.0, models/lfm2_moe). Three of four layers have no attention: they mix each token with
@@ -10,14 +10,11 @@ from max.graph import BufferValue, TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.shared.gguf import Weights, pack, pack_k
-from models.shared.layers import BF, F32, Q4_0, Q4_K, SILU, mix_with_last, rope_frequencies
-from models.shared.memories import ALL, FIXED, Memory
-from models.shared.model import Model, Sizes, Stack
-from models.shared.modules import Attention, CachedExperts, Linear4, Linear8, norm
-
-EXPERTS = {"q4_0": Q4_0, "q4_k": Q4_K}  # the forms that a file can have
-MATRICES = {"q4_0": Linear4, "q8_0": Linear8}
+from models.gguf.weights import Weights
+from models.parts.definition import Definition, Sizes, Stack
+from models.parts.layers import BF, F32, SILU, mix_with_last, rope_frequencies
+from models.parts.memories import ALL, FIXED, Memory
+from models.parts.modules import Attention, CachedExperts, Linear4, Linear8, norm
 
 
 class Config(Sizes):
@@ -41,8 +38,7 @@ class Config(Sizes):
             mixing if fixed else Memory(ALL, heads, d)
             for fixed, heads, d in zip(self.fixed, self.kv_heads, self.head_dim)
         ]
-        self.form = EXPERTS[f.kind(f"blk.{self.without}.ffn_gate_exps.weight")]
-        self.matrix = MATRICES[f.kind("blk.0.ffn_gate.weight")]
+        self.matrix = Linear4 if f.kind("blk.0.ffn_gate.weight") == "q4_0" else Linear8
         assert m("expert_gating_func") == 2, "the router should use a sigmoid"
 
 
@@ -116,20 +112,15 @@ class Layer(Module):
         if l < c.without:
             self.second = Dense(c)
         else:
-            self.second = CachedExperts(Router(c), l, c, SILU, c.form)
+            self.second = CachedExperts(Router(c), l, c, SILU)
 
     def forward(self, x, conversation):
         x = x + self.first(self.first_norm(x), conversation)
         return x + self.second(self.second_norm(x), conversation)
 
 
-class Lfm25(Model):
+class Lfm25(Definition):
     Config = Config
-    working = 435_000
-
-    def open(self, path, layers=None):
-        super().open(path, layers)
-        self.pack = pack_k if self.c.form == Q4_K else pack
 
     def stack(self):
         c = self.c
@@ -137,6 +128,7 @@ class Lfm25(Model):
 
     def weights(self):
         f, c, out = self.file, self.c, Weights(self.file)
+        matrix = out.as_it_is if c.matrix is Linear4 else out.matrix
         out["model.last.weight"] = f.floats("token_embd_norm.weight")
         out.matrix("model.head", "token_embd.weight")
         for l in range(c.layers):
@@ -144,16 +136,16 @@ class Lfm25(Model):
             out[name + "first_norm.weight"] = f.floats(blk + "attn_norm.weight")
             out[name + "second_norm.weight"] = f.floats(blk + "ffn_norm.weight")
             if c.fixed[l]:
-                out.as_it_is(name + "first.three", blk + "shortconv.in_proj.weight")
-                out.as_it_is(name + "first.out", blk + "shortconv.out_proj.weight")
+                matrix(name + "first.three", blk + "shortconv.in_proj.weight")
+                matrix(name + "first.out", blk + "shortconv.out_proj.weight")
                 out[name + "first.weight"] = f.floats(blk + "shortconv.conv.weight")
             else:
-                out.as_it_is(name + "first.mixed", *(f"{blk}attn_{m}.weight" for m in "qkv"))
-                out.as_it_is(name + "first.out", blk + "attn_output.weight")
+                matrix(name + "first.mixed", *(f"{blk}attn_{m}.weight" for m in "qkv"))
+                matrix(name + "first.out", blk + "attn_output.weight")
                 out.norms(name + "first.norms", *(f"{blk}attn_{m}_norm.weight" for m in "qk"), eps=c.eps)
             if l < c.without:
-                out.as_it_is(name + "second.gate_up", blk + "ffn_gate.weight", blk + "ffn_up.weight")
-                out.as_it_is(name + "second.down", blk + "ffn_down.weight")
+                matrix(name + "second.gate_up", blk + "ffn_gate.weight", blk + "ffn_up.weight")
+                matrix(name + "second.down", blk + "ffn_down.weight")
             else:
                 out[name + "second.router.weight"] = f.floats(blk + "ffn_gate_inp.weight")
                 out[name + "second.router.bias"] = f.floats(blk + "exp_probs_b.bias")

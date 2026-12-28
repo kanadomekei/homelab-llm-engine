@@ -1,0 +1,13 @@
+{
+  "f32": {"gguf": 0, "weights": 1, "bytes": 4},
+  "f16": {"gguf": 1, "weights": 1, "bytes": 2},
+  "q4_0": {"gguf": 2, "weights": 32, "bytes": 18, "experts": "q4_0"},
+  "q8_0": {"gguf": 8, "weights": 32, "bytes": 34, "experts": "q8_0"},
+  "q4_k": {"gguf": 12, "weights": 256, "bytes": 144, "experts": "q4_k"},
+  "q5_k": {"gguf": 13, "weights": 256, "bytes": 176, "experts": "q8_0"},
+  "q6_k": {"gguf": 14, "weights": 256, "bytes": 210, "experts": "q8_0"},
+  "iq4_nl": {"gguf": 20, "weights": 32, "bytes": 18, "experts": "q8_0"},
+  "bf16": {"gguf": 30, "weights": 1, "bytes": 2},
+  "mxfp4": {"gguf": 39, "weights": 32, "bytes": 17, "experts": "mxfp4"},
+  "nvfp4": {"gguf": 40, "weights": 64, "bytes": 36, "experts": "nvfp4"}
+}

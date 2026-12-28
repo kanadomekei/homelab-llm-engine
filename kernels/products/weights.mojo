@@ -1,6 +1,6 @@
 """The forms of weights. All that the products know about a form is in its struct here, so a new one needs a struct and a place in `FormOf`.
 
-Every 32 weights are a group with a scale of its own. In 4 bits 16 weights take 9 bytes, laid out by models/shared/gguf.py: a matrix is
+Every 32 weights are a group with a scale of its own. In 4 bits 16 weights take 9 bytes, laid out by models/gguf/forms.py: a matrix is
 [n, k / 2] bytes of weights, then the scales. `scales` points there.
 
 GGUF's Q2_K, Q3_K and Q6_K have a scale for every 16 weights. For them the products must change too: one instruction takes 32 at once.
@@ -10,9 +10,9 @@ And the experts' pools are made for 9 bytes for 16 weights (`_packed`).
 from std.math import round
 from std.memory import bitcast
 
-from .arch import prmt_mxfp4
+from .bytes import four_bytes
 
-# The numbers by which models/shared/layers.py names the 4-bit forms.
+# The numbers by which models/parts/layers.py names the 4-bit forms.
 comptime Q4_0 = 0
 comptime MXFP4 = 1
 comptime Q4_K = 2
@@ -296,11 +296,11 @@ def _small_float(byte: UInt32) -> Float32:
 def _look_up(codes: UInt32, low: UInt32 = 0x03020100, high: UInt32 = 0x0C080604) -> SIMD[DType.uint32, 2]:
     """The four MXFP4 weights in the lower 16 bits as bytes: those above 0, and those below without their sign. The rest is 0.
 
-    `prmt` looks four codes up in a table of 8 bytes at once. A code's highest bit, here the sign, makes it give the table
+    `four_bytes` looks four codes up in a table of 8 bytes at once. A code's highest bit, here the sign, makes it give the table
     byte's own sign instead, which is 0 for all of these. `low` and `high` are the table: what 0, 1, 2, 3, 4, 6, 8 and 12 become.
     """
-    var plus = prmt_mxfp4(low, high, codes)
-    var minus = prmt_mxfp4(low, high, codes ^ 0x8888)
+    var plus = four_bytes(low, high, codes)
+    var minus = four_bytes(low, high, codes ^ 0x8888)
     return SIMD[DType.uint32, 2](plus, minus)
 
 

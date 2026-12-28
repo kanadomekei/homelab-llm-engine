@@ -7,7 +7,7 @@ from std.memory import ArcPointer
 
 from base.system import *
 from runtime.max_c import *
-from runtime.model import Model
+from runtime.prepared import Prepared
 
 comptime RECORDED = [1, 2, 4, 8]  # so many tokens are read by replaying a recorded step
 comptime LARGEST = 8  # of them
@@ -38,12 +38,7 @@ struct Recorded(Movable):
         r.gpu.synchronize()
         _ = ends^
         self.inputs = Inputs(r.max)
-        self.inputs.lend(r.max, Int(self.row.unsafe_ptr()), [n, r.width], F32)
-        self.inputs.lend(r.max, Int(self.ends.unsafe_ptr()), [2], U32)
-        self.inputs.lend(r.max, Int(self.start.unsafe_ptr()), [1], I64)
-        self.inputs.lend(r.max, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
-        for x in r.staying:
-            self.inputs.lend(r.max, x.address, x.shape.copy(), x.dtype, x.on_host)
+        r.lend(self.inputs, n, Int(self.row.unsafe_ptr()), Int(self.ends.unsafe_ptr()), Int(self.start.unsafe_ptr()), Int(self.return_n.unsafe_ptr()))
         self.given = self.inputs.tensors(r.max)
         var key: List[UInt64] = [UInt64(n)]
         var count: List[Int] = [0]
@@ -67,7 +62,8 @@ struct Runner(Movable):
     var gpu: DeviceContext[]
     var graph: Int
     var weights: Mapped
-    var staying: List[Lent]  # the inputs that are the same in every step; whoever has them adds them
+    var names: List[String]  # of the graph's inputs, in its order
+    var staying: Dict[String, Lent]  # those that are the same in every step; whoever has them adds them
     var recorded: List[Optional[ArcPointer[Recorded]]]
     var rows: HostBuffer[DType.float32]  # on their way to VRAM
     var start: HostBuffer[DType.int64]
@@ -77,7 +73,7 @@ struct Runner(Movable):
     var made: Int  # tokens of `token`
     var rows_here: Int  # of `logits`
 
-    def __init__(out self, about: Model) raises:
+    def __init__(out self, about: Prepared) raises:
         """After budget.fit, which tells MAX how much of the VRAM is its own."""
         self.width = about.row_width()
         self.vocab = about.vocab
@@ -99,12 +95,31 @@ struct Runner(Movable):
         self.graph = self.max.open(about.folder + "/graph.mef", about.weight_names, addresses)
         _ = addresses^
         print(t"graph and weights ready in {tenths(seconds() - t)} s")
-        self.staying = List[Lent]()
+        self.names = about.inputs.copy()
+        self.staying = Dict[String, Lent]()
         self.recorded = List[Optional[ArcPointer[Recorded]]](length=len(materialize[RECORDED]()), fill=None)
 
     def row_address(self) -> Int:
         """Where the rows of the next step's tokens belong."""
         return Int(self.rows.unsafe_ptr())
+
+    def lend(self, mut to: Inputs, n: Int, rows: Int, ends: Int, start: Int, wanted: Int) raises:
+        """All that the graph asks for, by the names that `Definition.inputs` in models/ gives them: the addresses of what belongs to this
+        step of `n` tokens, and what stays."""
+        for name in self.names:
+            if name == "rows":
+                to.lend(self.max, rows, [n, self.width], F32)
+            elif name == "ends":
+                to.lend(self.max, ends, [2], U32)
+            elif name == "start":
+                to.lend(self.max, start, [1], I64)
+            elif name == "wanted":
+                to.lend(self.max, wanted, [1], I64, on_host=True)
+            elif name in self.staying:
+                ref x = self.staying[name]
+                to.lend(self.max, x.address, x.shape.copy(), x.dtype, x.on_host)
+            else:
+                raise Error("the graph asks for ", name, ", which this engine does not know: prepare the model again")
 
     def step(mut self, n: Int, start: Int, logits: Bool, each: Bool) raises:
         """Reads the `n` tokens whose rows are there, the first of which is at position `start`. Brings back the logits if they are wanted,
@@ -121,13 +136,8 @@ struct Runner(Movable):
         self.gpu.synchronize()
         var ends: List[UInt32] = [0, UInt32(n)]
         var inputs = Inputs(m)
-        inputs.lend(m, Int(self.rows.unsafe_ptr()), [n, self.width], F32)
-        inputs.lend(m, Int(ends.unsafe_ptr()), [2], U32)
-        inputs.lend(m, Int(self.start.unsafe_ptr()), [1], I64)
         self.return_n[0] = Int64(1)
-        inputs.lend(m, Int(self.return_n.unsafe_ptr()), [1], I64, on_host=True)
-        for x in self.staying:
-            inputs.lend(m, x.address, x.shape.copy(), x.dtype, x.on_host)
+        self.lend(inputs, n, Int(self.rows.unsafe_ptr()), Int(ends.unsafe_ptr()), Int(self.start.unsafe_ptr()), Int(self.return_n.unsafe_ptr()))
         var out = m.lib.call["M_executeModelSync", Int](m.ctx, self.graph, inputs.map, m.status)
         _ = ends^
         m.check("reading")

@@ -37,7 +37,7 @@ impl Template {
         Ok(Template::new(&about).map_err(|e| format!("the model's chat template cannot be used: {e}"))?)
     }
 
-    /// `about`: see `save_chat` in models/shared/tokens.py.
+    /// `about`: see `save_chat` in models/saving/tokens.py.
     pub fn new(about: &Value) -> Result<Template, Error> {
         let mut environment = Environment::new();
         environment.set_syntax(SyntaxConfig::builder().trim_blocks(true).lstrip_blocks(true).build()?);

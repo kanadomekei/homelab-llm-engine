@@ -1,5 +1,7 @@
 //! Compiles the engine when needed, prepares models, and starts the engine with one.
 
+pub mod gguf;
+pub mod gpu;
 pub mod models;
 pub mod prepared;
 
@@ -59,21 +61,53 @@ pub fn prepare(root: &Path, args: &[String]) -> Result<i32, Problem> {
         _ => return Err("usage: pixi run prepare MODEL [--fp8-kv on|off]".into()),
     };
     let model = models::find_file(root, name)?;
-    match prepared::ready(root, &model.name) {
-        // this takes seconds, all of it a minute or two
-        Some(ready) if ready.old(root) == ["text"] && fp8_kv.is_none_or(|wanted| wanted == ready.fp8_kv) => make(root, &model, Some("--only-text")),
-        _ => make_ready(root, &model, fp8_kv),
+    let before = prepared::fp8_kv(root, &model.name);
+    let fp8_kv = fp8_kv.unwrap_or(before);
+    let folder = prepared::folder_with(root, &model.name, fp8_kv);
+    if let Some(ready) = prepared::ready_in(root, &folder).filter(|r| r.measured) {
+        let old = ready.old(root);
+        if old == ["text"] {
+            // this takes seconds, all of it a minute or two
+            let code = make(root, &model, &folder, Some("--only-text"))?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+        if old == ["text"] || (old.is_empty() && fp8_kv != before) {
+            prepared::choose(root, &model.name, &folder)?;
+            return Ok(0);
+        }
     }
+    make_ready(root, &model, fp8_kv)
 }
 
-fn make_ready(root: &Path, model: &Model, fp8_kv: Option<bool>) -> Result<i32, Problem> {
-    let fp8_kv = fp8_kv.unwrap_or_else(|| prepared::any(root, &model.name).is_some_and(|r| r.fp8_kv));
+/// All steps: the check of the file, what models/ does, and the measurement of what a step needs of the GPU's memory.
+fn make_ready(root: &Path, model: &Model, fp8_kv: bool) -> Result<i32, Problem> {
+    if let Some(problem) = gguf::problem(&model.file) {
+        return Err(format!("{} cannot be prepared: {problem}", model.name).into());
+    }
+    let folder = prepared::folder_with(root, &model.name, fp8_kv);
     eprintln!("preparing {}, once{}", model.name, if fp8_kv { " (conversations in 8 bits)" } else { "" });
-    make(root, model, fp8_kv.then_some("--fp8-kv"))
+    if !prepared::ready_in(root, &folder).is_some_and(|r| !r.measured && r.old(root).is_empty()) {
+        let code = make(root, model, &folder, fp8_kv.then_some("--fp8-kv"))?;
+        if code != 0 {
+            return Ok(code);
+        }
+    } // else only the measurement is left, which was interrupted the last time
+    let ready = prepared::ready_in(root, &folder).ok_or("the model is not ready, although it was prepared")?;
+    eprintln!("measuring how much of the GPU's memory it needs");
+    let command = words([&engine(root)?, &model.file, &"--prepared", &folder, &"--measure", &"on"]);
+    let from_env = Limits::from_env()?;
+    let code = limited::run(&command, &Limits { memory: from_env.memory.or(Some(ready.engine_ram())), stdin: false, ..from_env })?;
+    if code == 0 {
+        prepared::choose(root, &model.name, &folder)?;
+    }
+    Ok(code)
 }
 
-fn make(root: &Path, model: &Model, setting: Option<&str>) -> Result<i32, Problem> {
-    let mut command = words([&"python", &"-u", &"-m", &"models", &model.file, &prepared::folder(root, &model.name)]);
+fn make(root: &Path, model: &Model, folder: &Path, setting: Option<&str>) -> Result<i32, Problem> {
+    let _ = fs::create_dir_all(root.join("data/prepared").join(&model.name));
+    let mut command = words([&"python", &"-u", &"-m", &"models", &model.file, &folder]);
     command.extend(setting.map(OsString::from));
     let from_env = Limits::from_env()?;
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(14)), stdin: false, ..from_env })
@@ -96,7 +130,7 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
         }
         Some(_) => {}
         None => {
-            let code = make_ready(root, &model, None)?;
+            let code = make_ready(root, &model, prepared::fp8_kv(root, &model.name))?;
             if code != 0 {
                 return Err(format!("preparing {} failed with status {code}", model.name).into());
             }
@@ -110,7 +144,8 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
 pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let [name, rest @ ..] = args else { return Err("usage: llm-cli engine MODEL [settings]".into()) };
     let start = get_ready(root, name)?;
-    let mut command = words([&start.bin, &start.model.file, &"--data", &root.join("data")]);
+    let mut command =
+        words([&start.bin, &start.model.file, &"--prepared", &prepared::folder(root, &start.model.name), &"--data", &root.join("data")]);
     command.extend(rest.iter().map(OsString::from));
     let from_env = Limits::from_env()?;
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(start.ram)), ..from_env })

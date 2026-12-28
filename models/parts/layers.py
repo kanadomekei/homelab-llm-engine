@@ -6,7 +6,7 @@ import numpy as np
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType, ops
 
-from models.shared.agreed import AGREED, numbered
+from models.agreed import AGREED, numbered
 
 ROOT = Path(__file__).resolve().parents[2]
 KERNELS = [ROOT / "kernels"]  # the custom GPU operations a graph must list
@@ -15,6 +15,21 @@ I8, U8, U16 = DType.int8, DType.uint8, DType.uint16
 GPU = DeviceRef.GPU()
 SILU, GELU, CLAMPED, SITU = numbered("activations")  # an expert's
 Q4_0, MXFP4, Q4_K, NVFP4, Q8_0 = numbered("weights")  # the forms of the experts' weights
+
+
+used = set()  # the names of our operations that a graph has got so far
+
+
+def custom(name, **about):
+    """One of the operations in kernels/."""
+    used.add(name)
+    return ops.custom(name, **about)
+
+
+def changing(name, **about):
+    """The same for one that also changes what it is given."""
+    used.add(name)
+    return ops.inplace_custom(name, **about)
 
 
 def number(value, dtype=DType.uint32):
@@ -28,20 +43,20 @@ def number(value, dtype=DType.uint32):
 def linear_8(x, whole, scale):
     """The product of x and a matrix with 8-bit weights and one scale for every 32 of them."""
     out = [TensorType(BF, [x.shape[0], whole.shape[0]], GPU)]
-    return ops.custom("product.linear", device=GPU, values=[x, whole, scale], out_types=out)[0].tensor
+    return custom("product.linear", device=GPU, values=[x, whole, scale], out_types=out)[0].tensor
 
 
 def linear_4(x, packed):
     """The same with 4-bit weights and their scales in one matrix (gguf.pack)."""
     unused = ops.constant(np.zeros((1, 1), np.float16), F16, device=GPU)
     out = [TensorType(BF, [x.shape[0], packed.shape[0]], GPU)]
-    return ops.custom("product.linear", device=GPU, values=[x, packed, unused], out_types=out)[0].tensor
+    return custom("product.linear", device=GPU, values=[x, packed, unused], out_types=out)[0].tensor
 
 
 def dense_4(x, gate_up, down, act):
     """An MLP with a gate, with packed 4-bit weights: `gate_up` holds the gate's matrix above the other one."""
     n, dim = x.shape[0], int(x.shape[1])
-    return ops.custom(
+    return custom(
         "product.dense",
         device=GPU,
         values=[x, gate_up, down],
@@ -68,7 +83,7 @@ def mix_states(x, states, asked, norm, eps, *, row=0, with_x=True, control=None,
     bank, asked_bank, down, gain, forget = control or [none] * 5
     rank = int(down.shape[0]) if control else 1
     settings = [number(row), number(int(with_x)), number(eps, F32)]
-    return ops.custom(
+    return custom(
         "mixing.states",
         device=GPU,
         values=[x, states, asked, norm, bank, asked_bank, down, gain, forget, *settings],
@@ -85,7 +100,7 @@ def mix_tokens(x, memory, weight, start, at, head=0, added=None):
     dim, past = int(weight.shape[0]), int(weight.shape[1]) - 1
     first = ops.reshape(start.to(GPU), [1])
     more = nothing() if added is None else added
-    return ops.inplace_custom(
+    return changing(
         "mixing.tokens",
         device=GPU,
         values=[x, memory, weight, first, more, number(at), number(head or 1)],
@@ -110,7 +125,7 @@ def turn(qkv, kv, start, heads, freq, window=0, size=1, bias=None, norms=None, n
     d = 2 * len(freq)
     extra = bias if bias is not None else norms
     speed = ops.constant(np.append(freq, size).astype(np.float32), F32, device=GPU)
-    return ops.inplace_custom(
+    return changing(
         "attention.turn",
         device=GPU,
         values=[qkv, kv, extra, speed, ops.reshape(start.to(GPU), [1]), number(int(window > 0))],
@@ -129,7 +144,7 @@ def hold(mixed, keys, values, kv, start, heads, away, weights, limits, window=0)
     heads, away]. `mixed`: the queries, what they ask, and perhaps more. `weights` and `limits`: see kernels/attention/hold.mojo.
     """
     n, d = mixed.shape[0], int(kv.shape[3])
-    made = ops.inplace_custom(
+    made = changing(
         "attention.hold",
         device=GPU,
         values=[
@@ -147,7 +162,7 @@ def choose(x, memory, extra, freq, start, budget):
     """Which blocks of earlier positions each new token looks at, for `attend`. See kernels/attention/chosen.mojo."""
     n, positions = x.shape[0], memory.shape[1]
     speed = ops.constant(np.asarray(freq, np.float32), F32, device=GPU)
-    return ops.inplace_custom(
+    return changing(
         "attention.choose",
         device=GPU,
         values=[x, memory, extra, speed, ops.reshape(start.to(GPU), [1]), number(budget)],
@@ -171,7 +186,7 @@ def attend(q, kv, start, window=0, scaled=True, sinks=None, seen=None, asks=None
         name, more = "attention.step_with_sinks", [sinks, *more]
     if seen is not None:
         name, more = "attention.step_over_chosen", [seen]
-    return ops.inplace_custom(
+    return changing(
         name,
         device=GPU,
         values=[q, kv, ops.reshape(start.to(GPU), [1]), *more],
@@ -215,7 +230,7 @@ DELTA_MEMORY = (
 def delta(x, memory, mix, extra, start, sigmoid=False):
     """Linear attention, from the product with the layer's first matrix to the input of its last one. See kernels/attention/delta.mojo."""
     n = x.shape[0]
-    return ops.inplace_custom(
+    return changing(
         "delta.step",
         device=GPU,
         values=[x, memory, mix, extra, ops.reshape(start.to(GPU), [1])],
@@ -227,7 +242,7 @@ def delta(x, memory, mix, extra, start, sigmoid=False):
 def mixer_up_mix(normed, down, weight, scale, rows):
     """Fused Mixer epilogue: silu(down / rows) -> up projection -> sigmoid -> weighted mean over `rows`."""
     n, dim = normed.shape[0], int(normed.shape[1]) // rows
-    return ops.custom(
+    return custom(
         "mixer.up_mix",
         device=GPU,
         values=[normed, down, weight, scale],
@@ -246,7 +261,7 @@ def by_expert(index, experts):
     """
     rows = index.shape[0]
     out = [TensorType(DType.uint32, [n], GPU) for n in (rows, experts + 1, rows)]
-    made = ops.custom("expert_cache.order", device=GPU, values=[index.cast(DType.int32)], out_types=out)
+    made = custom("expert_cache.order", device=GPU, values=[index.cast(DType.int32)], out_types=out)
     return [one.tensor for one in made]
 
 
@@ -259,14 +274,14 @@ def moe_while_copying(x, weight, index, l, state, pools, hosts, biases, c, act=S
     """
     order, starts, restore = by_expert(ops.reshape(index, [-1]), c.experts)
     rows = order.shape[0]
-    y = ops.inplace_custom(
+    y = changing(
         "expert_cache.moe",
         device=GPU,
         values=[x, order, starts, state, *pools, *hosts, *biases, number(l)],
         parameters={"ACT": act, "FORM": form, "K": c.k},
         out_types=[TensorType(BF, [rows, c.dim], GPU)],
     )[0].tensor
-    return ops.custom(
+    return custom(
         "expert_cache.join",
         device=GPU,
         values=[y, restore, weight],

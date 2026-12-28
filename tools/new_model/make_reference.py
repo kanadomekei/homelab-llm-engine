@@ -14,13 +14,15 @@ import json
 import sys
 from pathlib import Path
 
+from models.gguf.file import GGUF
 from tools.llama_server import LlamaServer, find_model, limits, room_for
 
 ROOT = Path(__file__).resolve().parents[2]
 EVERY = 4  # one of so many steps is read again
 LIKELY = -7.0  # as in test_answers.mojo
 
-ARGS = "-ngl all -cmoe --moe-cache-mib 3713 -lm none -b 2048 -ub 2048 --ctx-size 4096 --parallel 1 --jinja --no-webui"
+ARGS = "-ngl all -lm none -b 2048 -ub 2048 --ctx-size 4096 --parallel 1 --jinja --no-webui"
+EXPERTS = " -cmoe --moe-cache-mib 3713"  # refused for a model without experts
 
 
 def old_version(name):
@@ -88,8 +90,11 @@ def main():
     gguf, again = find_model(sys.argv[1]), sys.argv[2:] == ["again"]
     out = ROOT / "data/cases" / gguf.stem
     out.mkdir(parents=True, exist_ok=True)
+    meta = GGUF(gguf).meta
+    experts = meta.get(meta["general.architecture"] + ".expert_count", 0)
+    args = ARGS + (EXPERTS if experts else "")
     with LlamaServer(
-        gguf, ARGS.split(), limits(6, room_for(gguf)), name="llama-reference", port=18098
+        gguf, args.split(), limits(6, room_for(gguf)), name="llama-reference", port=18098
     ) as server:
         short = json.loads((ROOT / "tools/new_model/prompts.json").read_text())
         for name, prompts, new in ("answers", short, 128), ("answers_long", long_prompts(server), 64):

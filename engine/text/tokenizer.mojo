@@ -1,4 +1,4 @@
-"""Text to tokens and back. What it needs comes from models/shared/tokens.py."""
+"""Text to tokens and back. What it needs comes from models/saving/tokens.py."""
 
 from std.collections import Dict
 

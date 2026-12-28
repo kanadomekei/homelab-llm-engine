@@ -1,0 +1,8 @@
+{
+  "gemma4": {"definition": "gemma4.Gemma4", "experts": ["q4_0", "q4_k", "q8_0"], "without_experts": true},
+  "gpt-oss": {"definition": "gpt_oss.GptOss", "experts": ["mxfp4"]},
+  "qwen35moe": {"definition": "qwen36.Qwen36", "experts": ["q4_0", "q4_k", "q8_0"]},
+  "qwen4exp": {"definition": "qwen4.Qwen4", "experts": ["q4_0", "q4_k", "q8_0"]},
+  "lfm2moe": {"definition": "lfm25.Lfm25", "experts": ["q4_0", "q4_k", "q8_0"]},
+  "inkling2_loop": {"definition": "inkling.Inkling", "experts": ["nvfp4", "q8_0"]}
+}

@@ -9,12 +9,15 @@
 | `engine/cpu/` | `engine/` |
 | `engine/gpu/` | `kernels/` の中の `experts/`、`products/`、`attention/` |
 | `experts.mojo`、`lookup.mojo`、`state.mojo`、`join.mojo` | `experts/`（`experts.mojo` は `moe.mojo`） |
-| `product.mojo`、`tiles.mojo` | `products/one_token.mojo`、`many_tokens.mojo` |
-| `attention.mojo`、`attention_tiles.mojo` | `attention/step.mojo`、`tiles.mojo` |
+| `product.mojo`、`tiles.mojo`（`products/many_tokens.mojo`） | `products/one_token.mojo`、`nvidia/product_tile.mojo` |
+| `attention.mojo`、`attention_tiles.mojo`（`attention/tiles.mojo`） | `attention/step.mojo`、`nvidia/attention_tile.mojo` |
+| `products/arch.mojo` | `nvidia/instructions.mojo`、`products/bytes.mojo` |
+| `engine/runtime/model.mojo` | `engine/runtime/prepared.mojo` |
 | `expert_cache.linear`、`expert_cache.dense` | `product.linear`、`product.dense` |
 | `engine/prepare.py` | `models/__main__.py` |
 | `engine/models/`、`models/gemma4.py` など | `models/families/` |
-| `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/shared/` |
+| `engine/borrowed.py`、`modules.py`、`layers.py`、`gguf.py` | `models/parts/`、`models/gguf/` |
+| `models/shared/` の `model.py`、`gguf.py`、`tokens.py`、`agreed.py` | `models/parts/definition.py`、`models/gguf/`、`models/saving/tokens.py`、`models/agreed.py` |
 | `engine/core/` | `engine/runtime/`、`memory/`、`base/`、`text/picking.mojo` |
 | `engine/front/server.mojo` | `engine/front/service.mojo`（HTTPは `cli/src/http/front.rs`） |
 | `server/` | `cli/` |
@@ -26,8 +29,8 @@
 | `cli/src/engine.rs` | `cli/src/engine/` の `running.rs`、`process.rs`、`lines.rs` |
 | `cli/src/` の `chat.rs`、`terminal.rs`、`client.rs` | `cli/src/chat/` |
 | `cli/src/` の `cli.rs`、`models.rs`、`prepared.rs` | `cli/src/prepare/` |
-| `models/shared/borrowed.py`、`own.py` | `models/shared/model.py`、`modules.py` |
-| `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/new_model/` |
+| `models/shared/borrowed.py`、`own.py` | `models/parts/definition.py`、`modules.py` |
+| `tests/` の `make_*.py`、`layers.py`、`plain/`、`working.mojo` | `tools/new_model/`（`working.mojo` は `engine/runtime/measuring.mojo`） |
 | `benchmarks/` の `servers.py`、`servers_llama.py`、`llama_server.py` | `tools/measure/`（`llama_server.py` は `tools/`） |
 | `tests/test_*.mojo`、`tests/server.py`、`serving.py` など | `tests/engine/`、`tests/server/`（`server.py` は `api.py`） |
 | `kernels/delta.mojo`、`kernels/mixer.mojo`、`kernels/experts/state.mojo` | `kernels/attention/delta.mojo`、`kernels/products/mixer.mojo`、`kernels/experts/state.mojo` |
@@ -42,6 +45,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [structure.md](structure.md) | モデルとGPUを足しやすいように構造を見直した。形式の確認、GPUごとの準備、自動の測定（2026-12-28） |
 | [inkling.md](inkling.md) | 6つ目のモデル Inkling 2 Mini（2026-12-28） |
 | [max-next.md](max-next.md) | MAXの次の版（27.1の開発版）で試し、壊れた内部用の関数2つを置き換えた（2026-12-27） |
 | [review.md](review.md) | コード全体を見直し、不具合4件を直し、置き場所と約束を整理した（2026-12-27） |
