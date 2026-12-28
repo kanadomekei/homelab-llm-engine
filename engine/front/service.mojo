@@ -27,6 +27,8 @@ A question has
     tools, begin                 the tools' descriptions, and the names of those of which the answer must call one; or null
     form                         null, or what the answer must look like: {} for any JSON object, or with a "schema"
     most                         tokens to write, or null
+    thought                      tokens to think before the engine ends the thought and lets the model answer, or null for no limit. It is
+                                 never more than three quarters of what can be written
     temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
 
 Questions wait for each other. There is one thread: it looks between two tokens whether something has come, which takes far less than a token.
@@ -193,7 +195,7 @@ struct Service(Movable):
         ref q = job.question
         self.pipe.send(job.number, "begin", new_object())
         var form = Form(q.form.value()) if q.form else Optional[Form]()
-        var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy())
+        var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy(), q.thought)
         var before = Counters()  # when the first token was there
 
         def send(pieces: List[Piece]) {imm}:

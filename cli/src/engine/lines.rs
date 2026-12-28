@@ -127,6 +127,7 @@ mod tests {
             let mut body = example.clone();
             body["messages"] = json!([{"role": "user", "content": "Hi"}]);
             body["max_tokens"] = example["most"].clone();
+            body["thinking_token_budget"] = example["thought"].clone();
             body["tool_choice"] = if example["begin"].is_null() { Value::Null } else { "required".into() };
             if example["form"].is_object() {
                 body["response_format"] = json!({"type": "json_schema", "json_schema": example["form"]});

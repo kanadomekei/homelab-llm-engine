@@ -7,6 +7,7 @@ from std.sys import argv, exit
 
 from base.json import *
 from front.question import Question
+from text.limit import ENOUGH, ThoughtLimit
 from text.pieces import *
 from text.readers import *
 from base.system import read_text, seconds
@@ -38,6 +39,42 @@ struct Tally(Movable):
 
 def bool_of(form: Optional[Value]) -> Bool:
     return Bool(form)
+
+
+def with_limit(tok: Tokenizer, most: Int, tools: Value, thought: String, after: List[String]) raises -> Tuple[String, String, Int]:
+    """What becomes of a model that thinks this, and says one of `after` each time that its thought is ended: all thoughts, the answer,
+    and how many tokens it could think."""
+    var headers = tok.family.headers
+    var begin = tok.encode("<|channel|>analysis<|message|>" if headers else tok.family.thought[0] + tok.family.thought_begins)
+    var r = AnswerReader(tok, List[Int]() if headers else begin.copy(), tools)
+    r.can_call = tools.true()
+    var limit = ThoughtLimit(most)
+    if headers:
+        for id in begin:
+            _ = r.add(tok, id)
+            limit.note(tok, r)
+    var before = limit.thought
+    var todo = tok.encode(thought)
+    var out: List[String] = ["", ""]
+    var free = 0
+    var times = 0
+    while True:
+        var token = limit.next()
+        if limit.times > times:
+            todo = tok.encode(after[times])
+            times += 1
+        elif token < 0 and times == 0:
+            free += 1
+        if token < 0:
+            if len(todo) == 0:
+                break
+            token = todo.pop(0)
+        for p in r.add(tok, token):
+            out[p.kind] += p.text
+        limit.note(tok, r)
+    for p in r.end(tok):
+        out[p.kind] += p.text
+    return (out[0], out[1], free + before)
 
 
 def main() raises:
@@ -97,9 +134,9 @@ def main() raises:
             ref q = made.value()
             var same = q.ids == tok.encode("Hi") and bool_of(q.form) == v["form"].exists() and len(q.openings) == len(v["begin"])
             if v["most"].exists():
-                same = same and q.most == 5 and q.temperature == 0.5 and q.top_k == 20 and q.top_p == 0.9 and q.min_p == 0.1 and q.seed == 3
+                same = same and q.most == 5 and q.temperature == 0.5 and q.top_k == 20 and q.top_p == 0.9 and q.min_p == 0.1 and q.seed == 3 and q.thought == 3
             else:
-                same = same and q.most == 1000 - len(q.ids) and q.temperature == tok.usual["temperature"].as_float() and q.seed == -1
+                same = same and q.most == 1000 - len(q.ids) and q.temperature == tok.usual["temperature"].as_float() and q.seed == -1 and q.thought == -1
             asked.add(same, String(line))
     wrong += asked.end() + Int(asked.all == 0)
 
@@ -152,6 +189,25 @@ def main() raises:
         var one = Tally("a call without tools is the answer")
         one.add(said == String(ANSWER, "{} "), said)
         wrong += one.end()
+
+    var limits = Tally("thoughts that become too long")
+    var words = "One two three four five six seven eight nine ten."
+    var none = with_limit(tok, -1, Value(), words, [])
+    limits.add(none[0] == words and none[1] == "", "without a limit: " + none[0] + "|" + none[1])
+    none = with_limit(tok, 1000, Value(), words, [])
+    limits.add(none[0] == words and none[1] == "", "a short one: " + none[0] + "|" + none[1])
+    var cut = with_limit(tok, 5, Value(), words, ["Yes."])
+    var enough = String(ENOUGH.strip())
+    limits.add(cut[0].startswith("One two") and String(cut[0].strip()).endswith(enough) and "ten" not in cut[0] and cut[1] == "Yes." and cut[2] <= 6, String(cut[0], "|", cut[1], "|", cut[2]))
+    cut = with_limit(tok, 2, Value(), "天🌧️🌧️🌧️🌧️", ["Yes."])
+    limits.add("�" not in cut[0] and enough in cut[0] and cut[1] == "Yes.", String("letters of several tokens: ", cut[0], "|", cut[1]))
+    if tok.family.headers:  # with tools it writes its next header itself, but may think only once
+        var tools = parse('[{"type": "function", "function": {"name": "weather"}}]')
+        cut = with_limit(tok, 5, tools, words, ["<|channel|>analysis<|message|>Still", "Yes."])
+        limits.add(cut[1] == "Yes." and cut[0].count(enough) == 1, String("another thought: ", cut[0], "|", cut[1]))
+        cut = with_limit(tok, 5, tools, words, ["<|channel|>final<|message|>Yes."])
+        limits.add(cut[1] == "Yes.", String("its own header: ", cut[0], "|", cut[1]))
+    wrong += limits.end()
 
     var begins = Tally("calls on demand")
     some = cases["begin"]

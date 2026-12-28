@@ -9,6 +9,7 @@ from text.pieces import *
 def lfm() -> Family:
     return Family(
         thought=("<think>", "</think>"),
+        end_thought=("</think>", "</think>"),
         call=("<|tool_call_start|>", "<|tool_call_end|>"),
         cut=cut,
         begin_call=begin_call,

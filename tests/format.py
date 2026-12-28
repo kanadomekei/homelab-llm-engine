@@ -37,7 +37,7 @@ fail = json.dumps([{"role": "user", "content": "too long"}])
 said = io.StringIO()
 with contextlib.redirect_stdout(said):
     for prompt in messages, fail:
-        pretend_engine.answer("7", {"prompt": prompt, "least": 1})
+        pretend_engine.answer("7", {"prompt": prompt, "least": 1, "thought": None})
 for line in {line.split(" ")[1]: line for line in said.getvalue().splitlines()}.values():
     _, kind, content = line.split(" ", 2)
     content, example = json.loads(content), examples[kind]

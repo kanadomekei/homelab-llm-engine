@@ -22,6 +22,7 @@ struct Question(Copyable, Movable):
     var ids: List[Int]
     var tools: Value
     var most: Int  # tokens to write
+    var thought: Int  # of these, at most so many for thinking; -1 for any number
     var temperature: Float64
     var top_k: Int
     var top_p: Float64
@@ -52,6 +53,9 @@ struct Question(Copyable, Movable):
         if room < max(asked.get("least").number, 1):
             raise Refusal(String("the conversation has ", len(self.ids), " tokens, and there is room for ", length), "context_length_exceeded")
         self.most = min(asked.get("most").number, room) if asked.get("most").exists() else room
+        self.thought = -1
+        if asked.get("thought").exists():  # and some of the room stays for the answer
+            self.thought = min(asked.get("thought").number, self.most * 3 // 4)
         var u = tok.usual.copy()
 
         def chosen(name: String) raises {imm} -> Float64:

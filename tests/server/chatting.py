@@ -138,6 +138,13 @@ with tempfile.TemporaryDirectory() as folder:
         check("settings for an engine that cannot be", out.returncode == 1 and "GPU" in out.stderr, out)
         out = subprocess.run(command, env=env | {"ENGINE_API_KEY": "x"}, capture_output=True, text=True)
         check("a wrong key", out.returncode == 1 and "API key" in out.stderr, out)
+        out = subprocess.run(
+            [*command[:3], "think", *command[5:], "--think-limit", "x"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        check("a limit that is no number", out.returncode == 1 and "--think-limit" in out.stderr, out)
         command = [CLI, "chat", "model-a", "--port", str(PORT)]
         lines = "one\n/think on\ntwo"
         out = subprocess.run(command, env=env, input=lines, capture_output=True, text=True).stdout

@@ -21,6 +21,7 @@ pub struct Settings {
     only: Option<models::Model>,
     port: u16,
     idle: Option<Duration>, // None: the engine stays
+    thought: Option<u64>,
     engine: Vec<String>,
 }
 
@@ -30,20 +31,21 @@ pub fn settings(root: &Path, args: &[String]) -> Result<Settings, Problem> {
         [name, rest @ ..] if !name.starts_with("--") => (Some(name), rest),
         _ => (None, args),
     };
-    let (mut port, mut idle, mut engine) = (PORT, name.is_none().then_some(10.0), vec![]);
+    let (mut port, mut idle, mut thought, mut engine) = (PORT, name.is_none().then_some(10.0), None, vec![]);
     while let [name, more @ ..] = rest {
         let [value, more @ ..] = more else { return Err(format!("{name} has no value after it").into()) };
         match name.as_str() {
             "--port" => port = value.parse().map_err(|_| "--port needs a number")?,
             "--idle" => idle = Some(value.parse().map_err(|_| "--idle needs a number of minutes")?),
+            "--think-limit" => thought = Some(value.parse().map_err(|_| "--think-limit needs a number of tokens")?),
             _ if ENGINE_SETTINGS.contains(&name.as_str()) => engine.extend([name.clone(), value.clone()]),
-            _ => return Err(format!("{name} is not known: there are --port, --idle, {}", ENGINE_SETTINGS.join(", ")).into()),
+            _ => return Err(format!("{name} is not known: there are --port, --idle, --think-limit, {}", ENGINE_SETTINGS.join(", ")).into()),
         }
         rest = more;
     }
     let minutes = |m: f64| Duration::try_from_secs_f64(m * 60.0).map_err(|_| "--idle needs a number of minutes");
     let only = name.map(|name| models::find_file(root, name)).transpose()?;
-    Ok(Settings { root: root.into(), only, port, idle: idle.map(minutes).transpose()?, engine })
+    Ok(Settings { root: root.into(), only, port, idle: idle.map(minutes).transpose()?, thought, engine })
 }
 
 /// Answers requests from this PC until it is told to end.
@@ -54,7 +56,7 @@ pub async fn serve(s: Settings) -> Result<i32, Problem> {
         Some(only) => vec![only.clone()],
         None => models::ready(&s.root)?,
     };
-    let front = Rc::new(front::Front::new(s.root, key.clone(), s.only.clone(), s.engine));
+    let front = Rc::new(front::Front::new(s.root, key.clone(), s.only.clone(), s.thought, s.engine));
     if let Some(idle) = s.idle {
         tokio::task::spawn_local(front.engine.clone().stop_when_idle(idle));
     }

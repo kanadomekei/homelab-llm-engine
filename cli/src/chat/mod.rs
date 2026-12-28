@@ -27,11 +27,12 @@ struct Arguments {
     port: u16,
     temperature: Option<f64>,
     think: Option<bool>,
+    thought: Option<u64>, // tokens to think at most
     engine: Vec<String>,
 }
 
 fn arguments(args: &[String]) -> Result<Arguments, Problem> {
-    let mut out = Arguments { words: vec![], port: PORT, temperature: None, think: None, engine: vec![] };
+    let mut out = Arguments { words: vec![], port: PORT, temperature: None, think: None, thought: None, engine: vec![] };
     let mut args = args.iter();
     while let Some(name) = args.next() {
         if !name.starts_with("--") {
@@ -44,8 +45,13 @@ fn arguments(args: &[String]) -> Result<Arguments, Problem> {
             ("--temperature", _) => out.temperature = Some(value.parse().map_err(|_| "--temperature needs a number")?),
             ("--think", "on" | "off") => out.think = Some(value == "on"),
             ("--think", _) => return Err("--think needs on or off".into()),
+            ("--think-limit", _) => out.thought = Some(value.parse().map_err(|_| "--think-limit needs a number of tokens")?),
             _ if ENGINE_SETTINGS.contains(&name.as_str()) => out.engine.extend([name.clone(), value.clone()]),
-            _ => return Err(format!("{name} is not known: there are --port, --temperature, --think, {}", ENGINE_SETTINGS.join(", ")).into()),
+            _ => {
+                return Err(
+                    format!("{name} is not known: there are --port, --temperature, --think, --think-limit, {}", ENGINE_SETTINGS.join(", ")).into()
+                );
+            }
         }
     }
     Ok(out)
@@ -84,19 +90,20 @@ struct Chat {
     messages: Vec<Value>,
     temperature: Option<f64>, // None: what the model's makers say
     think: Option<bool>,
+    thought: Option<u64>,
 }
 
 pub async fn chat(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let args = arguments(args)?;
     let [name] = &args.words[..] else {
-        return Err("usage: pixi run chat MODEL [--think on|off] [--temperature T] [--port N] [settings of the engine]".into());
+        return Err("usage: pixi run chat MODEL [--think on|off] [--think-limit N] [--temperature T] [--port N] [settings of the engine]".into());
     };
     let client = Client::new(root, name, args.port, args.engine).await?;
     println!("{HELP}");
     if let Some(think) = args.think {
         println!("{}", about_thinking(&client.about.thinking, think));
     }
-    let chat = Chat { client, terminal: Terminal::new(), messages: vec![], temperature: args.temperature, think: args.think };
+    let chat = Chat { client, terminal: Terminal::new(), messages: vec![], temperature: args.temperature, think: args.think, thought: args.thought };
     let Chat { client, terminal, .. } = chat.talk().await?;
     drop(terminal);
     client.end().await;
@@ -154,7 +161,7 @@ impl Chat {
 
     /// Waits for the answer's beginning. None: there will be none, and why has been said.
     async fn begin(&mut self) -> Option<Reply> {
-        let question = json!({"messages": self.messages, "effort": effort_of(self.think), "temperature": self.temperature, "forget": true});
+        let question = json!({"messages": self.messages, "effort": effort_of(self.think), "thought": self.thought, "temperature": self.temperature, "forget": true});
         let mut begins = std::pin::pin!(self.client.ask(&question));
         let begun = loop {
             tokio::select! {
@@ -248,19 +255,21 @@ fn summary(end: Option<&End>, stopped: bool) -> String {
 pub async fn say(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let args = arguments(args)?;
     let [name, texts @ ..] = &args.words[..] else {
-        return Err("usage: pixi run say MODEL TEXT... [--think on|off] [--temperature T] [--port N] [settings of the engine]".into());
+        return Err(
+            "usage: pixi run say MODEL TEXT... [--think on|off] [--think-limit N] [--temperature T] [--port N] [settings of the engine]".into()
+        );
     };
     let client = Client::new(root, name, args.port, args.engine).await?;
-    let result = say_all(&client, texts, args.temperature.unwrap_or(0.0), effort_of(args.think)).await;
+    let result = say_all(&client, texts, args.temperature.unwrap_or(0.0), effort_of(args.think), args.thought).await;
     client.end().await;
     result.map(|()| 0)
 }
 
-async fn say_all(client: &Client, texts: &[String], temperature: f64, effort: &str) -> Result<(), Problem> {
+async fn say_all(client: &Client, texts: &[String], temperature: f64, effort: &str, thought: Option<u64>) -> Result<(), Problem> {
     let mut messages = vec![];
     for text in texts {
         messages.push(message("user", text));
-        let question = json!({"messages": messages, "effort": effort, "temperature": temperature, "most": 1000});
+        let question = json!({"messages": messages, "effort": effort, "thought": thought, "temperature": temperature, "most": 1000});
         let (mut reply, _) = client.ask(&question).await.map_err(|why| why.message)?;
         let mut shown = String::new();
         let end = loop {
@@ -291,10 +300,10 @@ mod tests {
     #[test]
     fn what_stands_after_the_command() {
         let read = |line: &str| arguments(&line.split(' ').map(String::from).collect::<Vec<_>>());
-        let a = read("gemma --length 4096 hello --think off --temperature 0.5").ok().unwrap();
+        let a = read("gemma --length 4096 hello --think off --think-limit 900 --temperature 0.5").ok().unwrap();
         assert_eq!((a.words, a.engine), (vec!["gemma".into(), "hello".into()], vec!["--length".into(), "4096".into()]));
-        assert_eq!((a.port, a.temperature, effort_of(a.think)), (PORT, Some(0.5), "none"));
-        for wrong in ["gemma --think maybe", "gemma --port", "gemma --port x", "gemma --nothing 1"] {
+        assert_eq!((a.port, a.temperature, effort_of(a.think), a.thought), (PORT, Some(0.5), "none", Some(900)));
+        for wrong in ["gemma --think maybe", "gemma --think-limit -1", "gemma --port", "gemma --port x", "gemma --nothing 1"] {
             assert!(read(wrong).is_err(), "{wrong}");
         }
     }

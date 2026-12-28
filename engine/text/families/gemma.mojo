@@ -11,6 +11,7 @@ comptime QUOTE = '<|"|>'
 def gemma() -> Family:
     return Family(
         thought=("<|channel>", "<channel|>"),
+        end_thought=("<channel|>", "<channel|>"),
         call=("<|tool_call>", "<tool_call|>"),
         cut=cut,
         begin_call=begin_call,

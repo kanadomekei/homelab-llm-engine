@@ -30,6 +30,7 @@ impl Asked {
         let (tools, begin) = tools(body)?;
         let form = form(body)?;
         let most = number(body, "max_completion_tokens", 1.0, 1e9)?.or(number(body, "max_tokens", 1.0, 1e9)?);
+        let thought = number(body, "thinking_token_budget", 0.0, 1e9)?.or(number(body, "thinking_budget_tokens", 0.0, 1e9)?);
         let question = json!({
             "messages": messages,
             "tools": tools,
@@ -37,6 +38,7 @@ impl Asked {
             "form": form,
             "effort": effort(body)?,
             "most": most.map(|n| n as u64),
+            "thought": thought.map(|n| n as u64),
             "temperature": number(body, "temperature", 0.0, 2.0)?,
             "top_k": number(body, "top_k", 0.0, 1e6)?.map(|k| k as u64),
             "top_p": number(body, "top_p", 0.0, 1.0)?,
@@ -382,6 +384,7 @@ mod tests {
             (json!({"n": 2}), "one answer"),
             (json!({"temperature": 9}), "temperature must be a number from 0 to 2"),
             (json!({"max_tokens": "many"}), "max_tokens"),
+            (json!({"thinking_token_budget": -1}), "thinking_token_budget"),
             (json!({"functions": [1]}), "old form"),
             (json!({"tools": tools, "tool_choice": {"function": {"name": "other"}}}), "'other'"),
             (json!({"response_format": {"type": "xml"}}), "response_format"),
@@ -403,6 +406,7 @@ mod tests {
         assert_eq!((&q["most"], &q["seed"], &q["temperature"], &q["effort"]), (&json!(5), &json!(3), &Value::Null, &json!("high")));
         assert_eq!(q["begin"], json!(["b"]));
         assert_eq!(asked(json!({"chat_template_kwargs": {"enable_thinking": false}})).unwrap().question["effort"], "none");
+        assert_eq!(asked(json!({"thinking_budget_tokens": 7})).unwrap().question["thought"], 7);
         // a model has learned the order of the keys, and a number stays as it was written
         let body =
             serde_json::from_str(r#"{"messages": [{"role": "user"}], "tools": [{"function": {"name": "b", "parameters": {"z": 1.50, "a": 1}}}]}"#);
