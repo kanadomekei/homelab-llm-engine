@@ -6,6 +6,7 @@ from std.time import perf_counter_ns
 from base.json import Value
 
 comptime WIDE = 16  # numbers looked at together
+comptime STEPS = 1024  # that `nearest` tells apart
 comptime Logits = Span[Float32, MutUntrackedOrigin]
 
 
@@ -49,12 +50,31 @@ def in_order(logits: Logits, var tokens: List[Int], most: Int) -> List[Int]:
     return tokens^
 
 
+def nearest(logits: Logits, tokens: List[Int], best: Float32, depth: Float32, n: Int) -> List[Int]:
+    """Of these tokens, none of which is more than `depth` below `best`, the `n` likeliest and few others: counted, not sorted."""
+    var steps = List[Int](length=STEPS + 1, fill=0)
+
+    def step(token: Int) {imm} -> Int:
+        return min(Int((best - logits[token]) * (STEPS / depth)), STEPS)
+
+    for token in tokens:
+        steps[step(token)] += 1
+    var last = 0
+    var found = steps[0]
+    while found < n and last < STEPS:
+        last += 1
+        found += steps[last]
+    return [token for token in tokens if step(token) <= last]
+
+
 def likeliest(logits: Logits, n: Int) -> List[Int]:
     """The `n` likeliest tokens, the likeliest first."""
     var best = highest(logits)
-    for depth in [1, 2, 4, 6, 8, 12, 16, 32]:  # sorting them all would take longer than the GPU's work for a token
+    for depth in [1, 2, 4, 6, 8, 12, 16, 32, 1024]:  # sorting them all would take longer than the GPU's work for a token
         var near = above(logits, best - Float32(depth))
         if len(near) >= n:
+            if len(near) > 4 * n:  # between two depths there can be nearly all
+                near = nearest(logits, near, best, Float32(depth), n)
             return in_order(logits, near^, n)
     var all = List[Int](capacity=len(logits))
     for i in range(len(logits)):

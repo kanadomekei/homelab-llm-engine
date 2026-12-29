@@ -47,6 +47,23 @@ def main() raises:
     var here = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(logits.unsafe_ptr())), length=VOCAB)
     var order = likeliest(here, VOCAB)
     var bad = False
+    # the first few, from logits that lie close together or far apart, against sorting them all
+    for wide in [0.01, 1.0, 5.0, 40.0]:
+        var others = List[Float32](capacity=VOCAB)
+        for x in logits:
+            others.append(Float32(round(Float64(x) * wide * 64) / 64))  # some are the same
+        var there = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(others.unsafe_ptr())), length=VOCAB)
+        var all = in_order(there, [i for i in range(VOCAB)], VOCAB)
+        for n in [1, 16, 1024]:
+            var t = seconds()
+            var some = likeliest(there, n)
+            var ms = (seconds() - t) * 1e3
+            var good = len(some) == n and ms < 5
+            for i in range(min(n, len(some))):
+                good = good and some[i] == all[i]
+            bad = bad or not good
+            print("OK  " if good else "FAIL", "the", n, "likeliest, logits times", wide, "- in", ms, "ms")
+        _ = others^
     for how in [(1.0, 0, 1.0, 0.0), (0.5, 0, 1.0, 0.0), (2.0, 0, 0.5, 0.0), (1.0, 64, 0.95, 0.0), (1.0, 3, 1.0, 0.0), (0.8, 40, 0.95, 0.05)]:
         var p = Picker(how[0], how[1], how[2], how[3], start=1)
         var seen = List[Int](length=VOCAB, fill=0)
