@@ -75,7 +75,7 @@ struct Answering(Movable):
             var out = self.write(tok, self.pick(e, tok, e.runner.last_logits(), e.runner.likeliest()), e.length)
             self.first = seconds()
             return out^
-        var logits = self.picker.chance or Bool(self.form) or len(self.openings) > 0
+        var logits = self.picker.chance or Bool(self.form) or len(self.openings) > 0 or self.has_thought_enough()
         var at = self.tokens() + n - 1  # of the last token, which has not been read yet
         if e.drafts and n + TRIED <= self.most and at + TRIED < e.length:
             var draft = self.drafts.next(self.reading.ids, self.written)
@@ -115,6 +115,11 @@ struct Answering(Movable):
         """What was held back until the end."""
         return self.reader.end(tok)
 
+    def has_thought_enough(self) -> Bool:
+        """Whether no other thought may begin. One more after the limit is ended at once, and some models find their way to a call from there;
+        but others begin one after the other, for ever. In a family with headers the engine writes the next one itself."""
+        return self.limit.times > 1 and not self.reader.family.headers
+
     def pick(mut self, e: Engine, tok: Tokenizer, logits: Logits, likeliest: Int) raises -> Int:
         var ours = self.limit.next()
         if ours >= 0:
@@ -133,16 +138,21 @@ struct Answering(Movable):
                     best = o[n]
             if best >= 0 and not over:
                 return best
+        var marks = self.marks
+        var enough = self.has_thought_enough()
+        if enough:
+            logits[self.reader.open] = Float32.min
+            marks[0] = -1
         if self.form:
             try:
-                return self.form.value().pick(logits, tok, self.reader, self.marks, self.picker)
+                return self.form.value().pick(logits, tok, self.reader, marks, self.picker)
             except problem:
                 for x in logits:
                     if isnan(x):  # the model itself is broken, and would be for the next question too
                         raise problem^
                 self.stuck = String(problem)
                 return tok.ends[0]
-        return self.picker.pick(logits) if self.picker.chance else likeliest
+        return self.picker.pick(logits) if self.picker.chance or enough else likeliest
 
     # How long it took
 

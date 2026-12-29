@@ -28,8 +28,10 @@ def check(name, ok, seen=""):
 
 
 def ask(messages, **more):
+    """With a limit for thoughts, as some models would think for minutes where only the server is to be checked."""
     if isinstance(messages, str):
         messages = [{"role": "user", "content": messages}]
+    more = {"extra_body": {"thinking_token_budget": 3000}} | more
     return client.chat.completions.create(model=model, messages=messages, **{"temperature": 0} | more)
 
 
@@ -203,9 +205,15 @@ form = {
         },
     },
 }
-made = ask(hard, reasoning_effort="high", response_format=form, extra_body={"thinking_token_budget": 60})
-made = made.choices[0].message.content
-check("and a fixed form", isinstance(json.loads(made)["n"], int), made)
+made = ask(
+    hard,
+    reasoning_effort="high",
+    response_format=form,
+    max_tokens=1000,
+    extra_body={"thinking_token_budget": 60},
+)
+made = made.choices[0].message.content or ""  # a model may want to think again and again
+check("and a fixed form", made.endswith("}") and isinstance(json.loads(made)["n"], int), made)
 
 # two conversations in turns
 long = "Remember this list: " + ", ".join(f"item {n} is {n * 37 % 101}" for n in range(400)) + ". "
