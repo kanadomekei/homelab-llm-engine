@@ -4,7 +4,7 @@ For now there is only nvidia/, for GPUs from the RTX 30 series on (sm_80: 8-bit 
 needs a folder beside it with the same names, and here a choice between the two:
 
 - `_product_tile`: TILE columns of a matrix product for up to TILE_ROWS tokens, by a block of TILE_THREADS threads.
-- `_kernel`: attention, for many tokens or for a part of the positions of one, with `_threads` threads a block. `_join_kernel` joins these parts.
+- `_kernel`: attention, for many tokens or for a part of the positions of a few (`_few_rows`), with `_threads` threads a block. `_join_kernel` joins these parts.
 - `dp4a`: a single instruction, which also has a slower way that works everywhere.
 
 What has to be known besides, such as how much memory is free, is in engine/device/.
@@ -13,7 +13,7 @@ What has to be known besides, such as how much memory is free, is in engine/devi
 from std.memory import bitcast
 from std.sys.info import is_nvidia_gpu
 
-from .nvidia.attention_tile import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from .nvidia.attention_tile import FEW_ROWS, JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _few_rows, _join_kernel, _kernel, _threads
 from .nvidia.product_tile import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from .nvidia.instructions import dp4a as nvidia_dp4a
 

@@ -49,6 +49,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [few-tokens.md](few-tokens.md) | 2〜4トークンをまとめる計算が高い原因を測り、注意機構を直した（2026-12-30） |
 | [zero-base.md](zero-base.md) | ゼロから見直した案を全部試した。重みの形式を1か所に、2つの答えの交代、新しいAPI、続きの予想の費用（2026-12-30） |
 | [cleaning.md](cleaning.md) | MojoとMAXの機能を活かす形に、GPUの処理・エンジン・モデルの定義を整理した。自動の融合も試した（2026-12-29） |
 | [structure.md](structure.md) | モデルとGPUを足しやすいように構造を見直した。形式の確認、GPUごとの準備、自動の測定（2026-12-28） |

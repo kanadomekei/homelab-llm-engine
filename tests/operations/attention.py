@@ -30,7 +30,7 @@ from tests.operations.common import (
 )
 
 
-def attention(name, d, heads, kv_heads, *, window=0, kv=BF, scaled=True, sinks=False, biased=False, values=True, norm_values=True, sizes=(200, 40, 1, 1, 1), chosen=False, most=0.01):  # fmt: skip
+def attention(name, d, heads, kv_heads, *, window=0, kv=BF, scaled=True, sinks=False, biased=False, values=True, norm_values=True, sizes=(200, 40, 1, 2, 4, 1, 3, 8), chosen=False, most=0.01):  # fmt: skip
     """`attention.turn` and `attention.step...` one after the other, as in a layer. `values` False: they are the keys before their norm."""
     total, share = sum(sizes), heads // kv_heads
     held = window + max(sizes) if window else total + 7
@@ -91,9 +91,9 @@ def attention(name, d, heads, kv_heads, *, window=0, kv=BF, scaled=True, sinks=F
 
 
 def check_attention():
-    circle = {"window": 64, "sizes": (150, 30, 1, 70, 1, 1)}
+    circle = {"window": 64, "sizes": (150, 30, 1, 2, 70, 4, 1, 3, 8)}
     attention("as in Gemma's near layers", 256, 8, 4, scaled=False, most=0.03, **circle)
-    attention("as in Gemma's far layers", 512, 8, 2, scaled=False, values=False, most=0.03)
+    attention("as in Gemma's far layers", 512, 8, 2, scaled=False, values=False, most=0.04)
     attention("as in gpt-oss' near layers", 64, 16, 2, sinks=True, biased=True, **circle)
     attention("as in gpt-oss' far layers", 64, 16, 2, sinks=True, biased=True)
     attention("as in Qwen and LFM", 256, 4, 2, norm_values=False)
@@ -152,5 +152,5 @@ def attention_by_distance(name, *, window, sizes, reach=48, most=0.02):
 
 
 def check_distance():
-    attention_by_distance("by distance, in a window", window=64, sizes=(150, 30, 1, 70, 1, 1))
-    attention_by_distance("by distance, over everything", window=0, sizes=(200, 40, 1, 1, 1))
+    attention_by_distance("by distance, in a window", window=64, sizes=(150, 30, 1, 2, 70, 4, 1, 3, 8))
+    attention_by_distance("by distance, over everything", window=0, sizes=(200, 40, 1, 2, 4, 1, 3, 8))

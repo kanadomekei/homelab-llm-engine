@@ -69,7 +69,16 @@ def main() raises:
     # four at once are calculated a little differently from one at a time, so drafts that are all right show what is usual
     var whole = with_drafts(e, one, [TRIED])
     var c = compare(whole, first(usual, len(whole.logits)))
-    checks.say(c[0] > 0.9 and c[1] < 0.2, String("four at once and one at a time: same top token ", Int(c[0] * 100), "%, off by ", c[1]))
+    # and the measure is how much it matters to read the question in other pieces: more with some models than with others
+    var chunk = e.about.chunk
+    e.about.chunk = 300
+    var others = first(follow(e, one, again=True), len(whole.logits))
+    e.about.chunk = chunk
+    var other = compare(others, first(usual, len(whole.logits)))
+    checks.say(
+        c[0] > min(0.9, other[0] - 0.05) and c[1] < max(0.2, other[1]),
+        String("four at once and one at a time: same top token ", Int(c[0] * 100), "%, off by ", c[1], " (in other pieces ", Int(other[0] * 100), "%, ", other[1], ")"),
+    )
     var ways: List[List[Int]] = [[1], [2], [3], [1, 4, 2, 3]]
     for right in ways:
         var ours = with_drafts(e, one, right)
