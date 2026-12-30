@@ -37,14 +37,21 @@ struct Form(Movable):
 
     def __init__(out self, schema: Value) raises:
         """`schema`: MISSING for any object."""
-        self.g = Grammar()
-        var form = self.g.object
+        var g = Grammar()
+        var form = g.object
         if schema.exists():
             var s = Schema(schema)
-            form = s.of(self.g, schema)
+            form = s.of(g, schema)
+        self = Self(g^, [form])
+        self.state = self.begin(form)
+
+    def __init__(out self, var g: Grammar, forms: List[Int]) raises:
+        """`forms`: the pieces of `g` that something can `begin` with."""
+        self.g = g^
         self.can = self.g.endings()
-        if not self.can[form]:
-            raise Error("no answer can fit the schema")
+        for form in forms:
+            if not self.can[form]:
+                raise Error("no answer can fit the schema")
         self.tops = [-1]
         self.rests = [-1]
         self.stacks = Dict[Int, Int]()
@@ -54,8 +61,11 @@ struct Form(Movable):
         self.state = 0
         self.begun = False
         self.called = False
+
+    def begin(mut self, form: Int) -> Int:
+        """The state before anything of this piece is written."""
         var first = self.push(form, END)
-        self.state = self.spread([first])
+        return self.spread([first])
 
     def push(mut self, top: Int, rest: Int) -> Int:
         var key = top << 32 | rest
@@ -163,15 +173,7 @@ struct Form(Movable):
                         break
             if len(fitting) == 0:
                 continue
-            var token = fitting[0]
-            if picker.chance and len(fitting) > 1:
-                var kept = List[Float32]()
-                for t in fitting:
-                    kept.append(logits[t])
-                Pointer(to=logits)[].fill(Float32.min)
-                for i in range(len(fitting)):
-                    logits[fitting[i]] = kept[i]
-                token = picker.pick(logits)
+            var token = picker.among(logits, fitting)
             for i in range(len(fitting)):
                 if fitting[i] == token and states[i] != NO_TEXT:
                     self.state = states[i]

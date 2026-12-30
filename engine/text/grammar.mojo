@@ -1,5 +1,7 @@
 """A grammar over bytes, made of small pieces, with those of JSON among them."""
 
+from base.json import *
+
 # The pieces' kinds
 comptime ONE = 0  # one byte out of a set
 comptime ALL = 1  # all parts, one after the other
@@ -172,6 +174,37 @@ struct Grammar(Movable):
     def inside(mut self, open: String, close: String, content: Int) -> Int:
         return self.every([self.text(open), self.space, content, self.space, self.text(close)])
 
+    def object_with(mut self, keys: Optional[List[String]]) -> Int:
+        """A JSON object with none but these keys, in any order; None: with any."""
+        if not keys:
+            return self.object
+        var pairs = List[Int]()
+        for key in keys.value():
+            pairs.append(self.every([self.text(Value.of(key).json()), self.colon, self.value]))
+        return self.inside("{", "}", self.listed(self.any(pairs^), 0, ALWAYS) if len(keys.value()) else self.nothing)
+
+    def until(mut self, mark: String) -> Int:
+        """Any text up to the first time that `mark` comes, and the mark."""
+        var m = mark.as_bytes()
+        var seen = List[Int]()  # how much of the mark has come: a piece for each
+        for _ in m:
+            seen.append(self.add(Part(NAMED, [])))
+        seen.append(self.nothing)
+        for n in range(len(m)):
+            var to = List[List[Tuple[Int, Int]]](length=len(m) + 1, fill=[])
+            for b in range(256):
+                var next = 0
+                for k in range(n + 1, 0, -1):  # the longest beginning of the mark that the text now ends with
+                    if Int(m[k - 1]) == b and m[: k - 1] == m[n - k + 1 : n]:
+                        next = k
+                        break
+                to[next].append((b, b))
+            for next in range(len(to)):
+                if len(to[next]):
+                    var way = self.every([self.one(to[next]), seen[next]])
+                    self.all[seen[n]].parts.append(way)
+        return seen[0]
+
     def listed(mut self, item: Int, low: Int, high: Int) -> Int:
         """`low` to `high` of them, with commas between."""
         if high != ALWAYS and (high < low or high == 0):
@@ -186,6 +219,19 @@ def letters_of(s: String) -> List[String]:
     for b in s.as_bytes():
         out.append(chr(Int(b)))
     return out^
+
+
+def allowed(tool: Value) -> Optional[List[String]]:
+    """The arguments that this tool takes, or None if it does not say that it takes no others."""
+    var about = tool.get("function").get("parameters")
+    var more = about.get("additionalProperties")
+    if more.kind != Kind.BOOL or more.true() or "patternProperties" in about:
+        return None
+    var parts = about.get("properties")
+    var names = List[String]()
+    for i in range(len(parts)):
+        names.append(parts.keys[][i])
+    return names^
 
 
 def in_order(mut g: Grammar, items: List[Tuple[Int, Bool]], others: Int) -> Int:

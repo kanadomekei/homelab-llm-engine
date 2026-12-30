@@ -50,13 +50,14 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 14] = [
+const CHECKS: [Check; 15] = [
     check("format", false, Given::Format),
     check("picking", false, Given::Nothing),
     check("forms", false, Given::Forms),
     check("places", false, Given::Nothing),
     check("template", false, Given::Template),
     check("text", false, Given::Texts),
+    check("calls", false, Given::Texts),
     check("kernels", true, Given::Nothing),
     check("numbers", true, Given::Numbers),
     check("answers", true, Given::Answers),

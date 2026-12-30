@@ -3,6 +3,7 @@ header: to=functions.weather"""
 
 from base.json import *
 from text.families.family import Family
+from text.grammar import ALWAYS, Grammar, allowed
 from text.letters import Cutter, Letters
 from text.pieces import *
 
@@ -15,6 +16,7 @@ def gpt_oss() -> Family:
         cut=cut,
         begin_call=begin_call,
         calls=no_calls,
+        form=form,
         headers=True,
         header=header,
     )
@@ -22,6 +24,15 @@ def gpt_oss() -> Family:
 
 def cut(c: Cutter, t: Letters, i: Int) -> Int:
     return c.gpt_4o(t, i)
+
+
+def form(mut g: Grammar, tools: Value) raises -> Int:
+    """The name in a header, and what comes after it there."""
+    var names = List[Int]()
+    for tool in tools.items[]:
+        names.append(g.text(tool["function"]["name"].text))
+    var more = g.every([g.one([(32, 32), (60, 60)]), g.times(g.one([(0, 255)]), 0, ALWAYS)])  # a blank or a mark
+    return g.every([g.maybe(g.text("functions.")), g.any(names^), g.maybe(more)])
 
 
 def begin_call(name: String, in_thought: Bool) -> String:
