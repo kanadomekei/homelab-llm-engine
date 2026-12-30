@@ -10,13 +10,14 @@ from extensibility.workspace import Workspace
 from max.gpu.host import DeviceContext
 
 from ..pointers import imm_ptr, mut_ptr, size, ws_mut
-from ..device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from ..device import FEW_ROWS, JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _few_rows, _join_kernel, _kernel, _threads
 from .scores import ByDistance, Everything, OverChosen, Scores, WithSinks
 
 
 def _pieces_bytes[HEAD: Int](q: Some[Tensor], kv: Some[Tensor]) -> Int:
-    """Scratch bytes for split-KV attention partials."""
-    return MOST_BLOCKS // size[2](kv) * size[1](q) * (HEAD + 2) * 4
+    """Working space for what blocks find that share the positions. Many tokens need none."""
+    var few = _few_rows(size[0](q) * (size[1](q) // size[2](kv))) > 0
+    return MOST_BLOCKS // size[2](kv) * (size[0](q) if few else 1) * size[1](q) * (HEAD + 2) * 4
 
 
 def _attend[
@@ -46,20 +47,24 @@ def _attend[
     var pieces_p = ws_mut[.float32](ws, _pieces_bytes[HEAD](q, kv))
     var at = imm_ptr[.int64](start)
 
-    def send[MANY: Bool]() raises {imm}:
-        ctx.enqueue_function[_kernel[S, HEAD, SHARE, SCALED, MANY, KV]](
+    def send[ROWS: Int]() raises {imm}:
+        ctx.enqueue_function[_kernel[S, HEAD, SHARE, SCALED, ROWS, KV]](
             y_p, pieces_p, imm_ptr[.bfloat16](q), imm_ptr[KV](kv),
             Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), scores,
-            grid_dim=(tokens + MANY_ROWS // SHARE - 1) // (MANY_ROWS // SHARE) * kv_heads if MANY else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(MANY))
+            grid_dim=(tokens + MANY_ROWS // SHARE - 1) // (MANY_ROWS // SHARE) * kv_heads if ROWS == MANY_ROWS else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(ROWS))
 
-    if tokens > 1:
-        send[True]()
+    var few = _few_rows(tokens * SHARE)
+    if not few:
+        send[MANY_ROWS]()
     else:
-        send[False]()
+        if few == FEW_ROWS:
+            send[FEW_ROWS]()
+        else:
+            send[16]()
         ctx.enqueue_function[_join_kernel[S, HEAD]](
             y_p, pieces_p.as_imm(),
-            Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), scores,
-            grid_dim=(heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS, block_dim=JOIN_THREADS)
+            Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), scores,
+            grid_dim=(tokens * heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS, block_dim=JOIN_THREADS)
 
 
 @extensibility.register("attention.step")

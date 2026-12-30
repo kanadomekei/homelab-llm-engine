@@ -3,7 +3,7 @@
 Usage: pixi run test-operations [NAME...]        attention distance mixing choose delta experts dense
 
 The products alone are checked by tests/engine/test_kernels.mojo. The plain calculations are written from what the operations promise,
-not from how they work, and in float64. They see a conversation as the engine reads it: in pieces, the last ones of a single token.
+not from how they work, and in float64. They see a conversation as the engine reads it: in pieces, the last ones of one token or a few.
 """
 
 import subprocess

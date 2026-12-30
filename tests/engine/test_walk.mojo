@@ -45,6 +45,8 @@ def main() raises:
     var asked = List[Talk]()
     var ours = List[Followed]()
     var cuts = List[List[Int]]()  # where our reading of each was cut
+    var texts_read = List[List[Int]]()  # all the tokens of each, with the rest of its answer
+    var histories = List[List[Int]]()  # and all the places where the reading of these was cut, from the first token on
     var starts = 0
     var spared = 0
     var total = 0
@@ -68,6 +70,14 @@ def main() raises:
         for place in [e.past.vram.now.shared, max(len(ids) - e.past.tail, begin), len(ids)]:
             if place > places[len(places) - 1]:
                 places.append(place)
+        var history = List[Int]()
+        for j in reversed(range(len(texts_read))):  # what was not read again came from the last one that begins like this and was cut here
+            if begin > 0 and begin in histories[j] and len(texts_read[j]) >= begin and Span(texts_read[j])[:begin] == Span(ids)[:begin]:
+                for place in histories[j]:
+                    if place < begin:
+                        history.append(place)
+                break
+        history.extend(Span(places))
         cuts.append(places^)
         ours.append(answer^)
         ids.extend(Span(one.answer))
@@ -81,6 +91,10 @@ def main() raises:
             else:
                 e.step([t], at)
             at += 1
+        for place in range(len(asked[len(asked) - 1].prompt) + 1, at + 1):
+            history.append(place)
+        histories.append(history^)
+        texts_read.append(plus(ids, more))
         if chance.below(3):
             ids.extend(Span(more))  # else the next question leaves it out
         if len(talks) < 6 and chance.below(2):
@@ -98,6 +112,7 @@ def main() raises:
     var chunk = e.about.chunk
     var sums = (0.0, 0.0)
     var tops = (0.0, 0.0)
+    var n = 0.0  # questions that count: not those shown to be the same bit for bit
     for i in range(len(asked)):
         var whole = follow(e, asked[i], again=True)
         e.about.chunk = 300
@@ -106,6 +121,13 @@ def main() raises:
         var c = compare(ours[i], whole)
         var usual = compare(others, whole)
         if c[1] > 0.5 + 2 * usual[1]:  # one text can depend on where exactly it is cut: this one is, where we went on
+            var history = List[Int]()
+            for place in histories[i]:
+                if place <= len(asked[i].prompt):
+                    history.append(place)
+            if compare(ours[i], in_the_same_pieces(e, asked[i], history))[2]:
+                print("     question", i + 1, "is off by", c[1], "- and the same bit for bit when all is read in the pieces it was read in")
+                continue
             var cut = in_the_same_pieces(e, asked[i], cuts[i])
             usual = compare(cut, whole)
             var left = compare(ours[i], cut)
@@ -116,7 +138,7 @@ def main() raises:
             checks.say(False, String("question ", i + 1, " of ", len(asked[i].prompt), " tokens, ", ours[i].read, " of them read: off by ", c[1], ", in other pieces ", usual[1]))
         sums = (sums[0] + c[1], sums[1] + usual[1])
         tops = (tops[0] + c[0], tops[1] + usual[0])
-    var n = Float64(len(asked))
+        n += 1
     print(t"     {len(asked)} questions, {starts} new starts, {100 * spared // total}% of the tokens not read again")
     checks.say(
         sums[0] / n < 0.1 + 1.5 * sums[1] / n and tops[0] / n > tops[1] / n - 0.08,

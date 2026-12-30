@@ -2,7 +2,8 @@
 
 SHARE heads have the same keys and values, so a block computes them together and reads every key once for all.
 - Many new tokens: a block takes MANY_ROWS queries, that is MANY_ROWS / SHARE tokens. If that leaves a rest, some rows do nothing.
-- One new token: a block takes a part of the positions, so that all of the GPU has work. `_join_kernel` then puts the parts together.
+- One new token, or a few whose queries fit in one block (`_few_rows`): a block takes a part of the positions for all of them, so that
+  all of the GPU has work. `_join_kernel` then puts the parts together.
 
 A block goes through the positions SPAN at a time: scores = queries x keys, then weights x values,
 and corrects the result so far whenever a higher score turns up. Both products are `mma.sync.aligned.m16n8k16`, by way of MAX's open
@@ -22,17 +23,25 @@ from ...attention.scores import Scores
 
 comptime HIDDEN = Float32(-1e30)  # the score of a position that a token must not see
 comptime MANY_ROWS = 64  # queries of a block, if there are many tokens
-comptime MANY_WARP_ROWS = 32  # and of a warp, which takes one of PARTS parts of the positions, then of the values
+comptime FEW_ROWS = 32  # the most where blocks share the positions; with 16 or less a block has only so many
+comptime MOST_WARP_ROWS = 32  # and of a warp, which takes one of PARTS parts of the positions, then of the values
 comptime PARTS = 4
-comptime MOST_BLOCKS = 128  # for one token
+comptime MOST_BLOCKS = 128  # that share the positions
 comptime JOIN_THREADS = 128
 comptime DIMS = 64  # numbers of a key, query or value in shared memory at a time
 comptime PIECES = DIMS // 8  # a thread moves 8 numbers at once
 
 
 @always_inline
-def _threads(many: Bool) -> Int:
-    return 32 * PARTS * (MANY_ROWS // MANY_WARP_ROWS if many else 1)
+def _threads(rows: Int) -> Int:
+    """In a block that takes so many queries."""
+    return 32 * PARTS * max(rows // MOST_WARP_ROWS, 1)
+
+
+@always_inline
+def _few_rows(queries: Int) -> Int:
+    """How many queries a block takes if blocks share the positions; 0 if these are too many for that."""
+    return 16 if queries <= 16 else (FEW_ROWS if queries <= FEW_ROWS else 0)
 
 
 @always_inline
@@ -67,10 +76,10 @@ def _add_product[
     sums[AT + WIDE + 1] = new[3]
 
 
-@__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_threads(MANY))))
-@__name(t"attention_step_{HEAD}_{MANY}_{KV}")
+@__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_threads(ROWS))))
+@__name(t"attention_step_{HEAD}_{ROWS}_{KV}")
 def _kernel[
-    S: Scores, HEAD: Int, SHARE: Int, SCALED: Bool, MANY: Bool, KV: DType
+    S: Scores, HEAD: Int, SHARE: Int, SCALED: Bool, ROWS: Int, KV: DType
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     pieces: MutPointer[Float32, MutUntrackedOrigin],
@@ -84,7 +93,7 @@ def _kernel[
     window_arg: Int32,
     given: S.device_type,
 ):
-    """With MANY it writes `y`, otherwise `pieces` for `_join`.
+    """With MANY_ROWS each block writes the `y` of its tokens. With fewer ROWS all tokens are in each block, and it writes `pieces` for `_join_kernel`.
 
     What a score depends on besides query and key, `given` says (../attention/scores.mojo).
     `held` positions fit in `kv`; position p is at p modulo `held`.
@@ -92,11 +101,11 @@ def _kernel[
     comptime assert is_nvidia_gpu(), "there is no attention for this maker's GPUs yet: see kernels/device.mojo"
     ref scores = rebind[S](given)
     comptime AWAY = S.AWAY
-    comptime ROWS = MANY_ROWS if MANY else 16
-    comptime WARP_ROWS = MANY_WARP_ROWS if MANY else 16
+    comptime MANY = ROWS == MANY_ROWS
+    comptime WARP_ROWS = min(ROWS, MOST_WARP_ROWS)
     comptime EIGHTS = WARP_ROWS // 8  # a thread holds one row of every eight
     comptime assert ROWS >= SHARE, "too many heads share their keys"
-    comptime THREADS = _threads(MANY)
+    comptime THREADS = _threads(ROWS)
     comptime SPAN = _span[HEAD]()
     comptime EACH = SPAN * PIECES // THREADS  # pieces of the keys, or of the values, that a thread moves
     comptime QUERY_EACH = ROWS * PIECES // THREADS
@@ -111,7 +120,7 @@ def _kernel[
     var group = Int(block_idx.x) % kv_heads
     var number = Int(block_idx.x) // kv_heads  # which tokens, or which positions
     var first = number * (ROWS // SHARE) if MANY else 0
-    var tokens = min(ROWS // SHARE, Int(tokens_arg) - first) if MANY else 1
+    var tokens = min(ROWS // SHARE, Int(tokens_arg) - first) if MANY else Int(tokens_arg)
     var rows = tokens * SHARE  # those beyond are computed like the last one and not written
     var at = Int(start_at[unsafe_offset=0]) + first  # the first token's position
     var end = at + tokens
@@ -225,7 +234,7 @@ def _kernel[
                 var hidden = False
                 comptime if S.CHOSEN:
                     hidden = bits >> Int32(p % 64 // 4) & 1 == 0
-                if hidden or p > mine or (MANY and p <= mine - window) or (not MANY and p >= end):
+                if hidden or p > mine or p <= mine - window or (not MANY and p >= end):
                     score[r * WIDE + i] = HIDDEN
                 else:
                     comptime if AWAY > 0:
@@ -282,7 +291,7 @@ def _kernel[
                 all += top[unsafe_offset=Int(row[r]) * PARTS + w]
             var token = first + Int(row[r]) // SHARE
             var head = group * SHARE + Int(row[r]) % SHARE
-            var piece = pieces.unsafe_offset((number * heads + head) * (HEAD + 2))
+            var piece = pieces.unsafe_offset(((number * tokens + token) * heads + head) * (HEAD + 2))
             comptime if not MANY:
                 if part == 0 and lane % 4 == 0:
                     piece[unsafe_offset=HEAD] = best[r]
@@ -303,6 +312,7 @@ def _join_kernel[
 ](
     y: MutPointer[BFloat16, MutUntrackedOrigin],
     pieces: ImmPointer[Float32, ImmUntrackedOrigin],
+    tokens_arg: Int32,
     heads_arg: Int32,
     kv_heads: Int32,
     held: Int32,
@@ -310,34 +320,36 @@ def _join_kernel[
     window: Int32,
     given: S.device_type,
 ):
-    """One new token: joins what the blocks found for their positions. Each has sums over its own, relative to its highest score."""
+    """One new token or a few: joins what the blocks found for their positions. Each has sums over its own, relative to its highest score."""
     comptime SPAN = _span[HEAD]()
     var heads = Int(heads_arg)
     var i = Int(block_idx.x) * JOIN_THREADS + Int(thread_idx.x)
-    var head = i // (HEAD // 2)
+    var row = i // (HEAD // 2)  # a head of the first token, then of the next
     var column = i % (HEAD // 2) * 2
-    if head >= heads:
+    var tokens = Int(tokens_arg)
+    if row >= tokens * heads:
         return
-    var positions = Int(start_at[unsafe_offset=0]) + 1
+    var at = Int(start_at[unsafe_offset=0])
+    var positions = at + tokens
     if window == 0 and positions > Int(held):
         return
     if window > 0:
-        positions = min(positions, Int(window))
+        positions -= max(0, at + 1 - Int(window))  # as in `_kernel`: from the first that the first token sees
     var each = _positions_each[SPAN](positions, MOST_BLOCKS // Int(kv_heads))
     var number = (positions + each - 1) // each
     var best = HIDDEN
     var total = Float32(0)
     comptime if S.SINKS:
-        best = rebind[S](given).sink(0, head, heads)
+        best = rebind[S](given).sink(row // heads, row % heads, heads)
         total = 1
     var most = best
     for n in range(number):
-        most = max(most, pieces[unsafe_offset=(n * heads + head) * (HEAD + 2) + HEAD])
+        most = max(most, pieces[unsafe_offset=(n * tokens * heads + row) * (HEAD + 2) + HEAD])
     total *= exp(best - most)
     var out = SIMD[DType.float32, 2](0)
     for n in range(number):
-        var piece = pieces.unsafe_offset((n * heads + head) * (HEAD + 2))
+        var piece = pieces.unsafe_offset((n * tokens * heads + row) * (HEAD + 2))
         var share = exp(piece[unsafe_offset=HEAD] - most)
         total += share * piece[unsafe_offset=HEAD + 1]
         out += share * piece.unsafe_offset(column).unsafe_load[width=2, alignment=8]()
-    y.unsafe_offset(head * HEAD + column).unsafe_store[width=2, alignment=4](0, (out / total).cast[DType.bfloat16]())
+    y.unsafe_offset(row * HEAD + column).unsafe_store[width=2, alignment=4](0, (out / total).cast[DType.bfloat16]())
