@@ -1,8 +1,6 @@
 """Compiles a model's graph for the engine."""
 
-import re
-
-from models.graph.operations import KERNELS
+from models.graph.operations import KERNELS, used
 
 
 def save_graph(definition, path):
@@ -12,6 +10,7 @@ def save_graph(definition, path):
     """
     whole = definition.whole()
     names = {name for name, _ in whole.parameters}
+    used.clear()
     traced = definition.traced(whole)
     definition.session.compile(traced.graph, custom_extensions=KERNELS).export_mef(path)
-    return names, set(re.findall(r'mo\.custom[^\n]*?symbol = "([^"]+)"', str(traced)))
+    return names, set(used)

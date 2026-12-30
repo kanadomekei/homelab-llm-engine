@@ -2,16 +2,19 @@
 
 調べたこと、試したこと、測ったことを、その時のまま残している。今の説明は [design.md](../design.md)、[comparison.md](../comparison.md)、[next.md](../next.md)。
 
-**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。12-27と12-29に、もう一度整理した。
+**ファイル名と命令は、書いた時のもの。** 2026-12-26に、フォルダを役割ごとに分け直し、開発環境をDockerからpixiに替えた。12-27、12-29、12-30に、もう一度整理した。
 
 | 記録の中の名前 | 今の場所 |
 |---|---|
 | `engine/cpu/` | `engine/` |
 | `engine/gpu/` | `kernels/` の中の `experts/`、`products/`、`attention/` |
 | `experts.mojo`、`lookup.mojo`、`state.mojo`、`join.mojo` | `experts/`（`experts.mojo` は `moe.mojo`） |
-| `product.mojo`、`tiles.mojo`（`products/many_tokens.mojo`） | `products/one_token.mojo`、`nvidia/product_tile.mojo` |
-| `attention.mojo`、`attention_tiles.mojo`（`attention/tiles.mojo`） | `attention/step.mojo`、`nvidia/attention_tile.mojo` |
-| `products/arch.mojo` | `nvidia/instructions.mojo`、`products/bytes.mojo` |
+| `product.mojo`、`tiles.mojo`（`products/many_tokens.mojo`） | `products/one_token.mojo`、`device/nvidia/product_tile.mojo` |
+| `attention.mojo`、`attention_tiles.mojo`（`attention/tiles.mojo`） | `attention/step.mojo`、`device/nvidia/attention_tile.mojo` |
+| `products/arch.mojo` | `device/nvidia/instructions.mojo`、`device/__init__.mojo` |
+| `kernels/device.mojo`、`kernels/nvidia/` | `kernels/device/`、`kernels/device/nvidia/` |
+| `products/weights.mojo`、`products/bytes.mojo` | `shared/forms/`、`device/__init__.mojo` |
+| `tests/operations.py` | `tests/operations/` |
 | `engine/runtime/model.mojo` | `engine/runtime/prepared.mojo` |
 | `expert_cache.linear`、`expert_cache.dense` | `product.linear`、`product.dense` |
 | `engine/prepare.py` | `models/__main__.py` |
@@ -46,6 +49,7 @@ git show 0919d65:engine/engine.py
 
 | 記録 | 内容 |
 |---|---|
+| [zero-base.md](zero-base.md) | ゼロから見直した案を全部試した。重みの形式を1か所に、2つの答えの交代、新しいAPI、続きの予想の費用（2026-12-30） |
 | [cleaning.md](cleaning.md) | MojoとMAXの機能を活かす形に、GPUの処理・エンジン・モデルの定義を整理した。自動の融合も試した（2026-12-29） |
 | [structure.md](structure.md) | モデルとGPUを足しやすいように構造を見直した。形式の確認、GPUごとの準備、自動の測定（2026-12-28） |
 | [inkling.md](inkling.md) | 6つ目のモデル Inkling 2 Mini（2026-12-28） |

@@ -12,7 +12,7 @@ from max.tensor import Tensor
 from models.gguf.weights import Weights
 from models.graph.definition import Definition
 from models.graph.memories import ALL, FIXED, Memory
-from models.graph.modules import Attention, CachedExperts, Linear, TopRouter, norm
+from models.graph.modules import Attention, CachedExperts, Dense, Linear, TopRouter, norm
 from models.graph.operations import BF, F32, mix_with_last, rope_frequencies
 from models.graph.sizes import Sizes
 from models.graph.whole import Stack
@@ -66,35 +66,21 @@ class Mixing(Module):
         return self.out(gate_out * mixed)
 
 
-class Dense(Module):
-    """The one large MLP of the first layers."""
-
-    def __init__(self, c):
-        super().__init__()
-        self.width = c.wide
-        self.gate_up = Linear(
-            2 * c.wide, c.dim, BF, form=c.form
-        )  # wide: in float32 it would take the most room of all
-        self.down = Linear(c.dim, c.wide, F32, form=c.form)
-
-    def forward(self, x, conversation):
-        gate, up = F.split(self.gate_up(x), [self.width, self.width], axis=-1)
-        return self.down(F.silu(gate) * up)
-
-
 class Layer(Module):
     def __init__(self, l, c):
         super().__init__()
         self.first_norm, self.second_norm = norm(c), norm(c)
         self.first = Mixing(l, c) if c.fixed[l] else Attention(l, c, form=c.form)
-        if l < c.without:
-            self.second = Dense(c)
+        self.dense = l < c.without
+        if self.dense:
+            self.second = Dense(c.dim, c.wide, "silu", form=c.form)
         else:
             self.second = CachedExperts(TopRouter(c), l, c, "silu")
 
     def forward(self, x, conversation):
         x = x + self.first(self.first_norm(x), conversation)
-        return x + self.second(self.second_norm(x), conversation)
+        normed = self.second_norm(x)
+        return x + (self.second(normed) if self.dense else self.second(normed, conversation))
 
 
 class Lfm25(Definition):
@@ -122,8 +108,8 @@ class Lfm25(Definition):
                 matrix(name + "first.out", blk + "attn_output.weight")
                 out.norms(name + "first.norms", *(f"{blk}attn_{m}_norm.weight" for m in "qk"), eps=c.eps)
             if l < c.without:
-                matrix(name + "second.gate_up", blk + "ffn_gate.weight", blk + "ffn_up.weight")
-                matrix(name + "second.down", blk + "ffn_down.weight")
+                gate_up = [f"{blk}ffn_{m}.weight" for m in ("gate", "up")]
+                out.dense(name + "second", gate_up, blk + "ffn_down.weight", as_it_is=c.form == "q4_0")
             else:
                 out[name + "second.router.weight"] = f.floats(blk + "ffn_gate_inp.weight")
                 out[name + "second.router.bias"] = f.floats(blk + "exp_probs_b.bias")

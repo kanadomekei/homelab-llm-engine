@@ -12,8 +12,8 @@ from max.gpu.host import DeviceContext
 from std.math import exp
 from std.utils import StaticTuple
 
+from shared.forms import _packed
 from ..pointers import imm_ptr, mut_ptr, size
-from .weights import _packed
 
 comptime MIXER_THREADS = 128  # 4 warps per block, 1 warp per output column
 

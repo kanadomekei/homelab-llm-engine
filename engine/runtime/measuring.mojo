@@ -2,7 +2,7 @@
 it, and it is another number for every model and every GPU. So it is measured once, when the model has been prepared."""
 
 from base.system import *
-from device.nvidia import CONTEXT, Gpu, SPARE
+from device import CONTEXT, Gpu, SPARE
 from runtime.budget import allow
 from runtime.engine import Engine, Settings
 from runtime.prepared import MEASURED, Prepared

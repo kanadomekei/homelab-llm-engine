@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -16,6 +17,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 
 use super::lines::Said;
 use super::running::{About, Asking, Input, Running};
+use super::stats::Stats;
 use crate::limited::unit_of;
 use crate::prepare::models::Model;
 use crate::template::Template;
@@ -36,21 +38,23 @@ pub async fn start(root: &Path, settings: &[String], model: Model, quiet: bool, 
     let (tell, mut ended) = watch::channel(false);
     let (ready, mut is_ready) = watch::channel(None);
     let asking = Asking::default();
+    let stats = Arc::<Mutex<Stats>>::default();
     let said = Rc::new(RefCell::new(VecDeque::new()));
     let heard = Rc::new(Cell::new(Instant::now()));
-    let hears = Hears { heard: heard.clone(), ready, asking: asking.clone(), said: said.clone(), quiet };
+    let hears = Hears { heard: heard.clone(), ready, asking: asking.clone(), stats: stats.clone(), said: said.clone(), quiet };
     tokio::task::spawn_local(look_after(child_parts(&mut child), child, model.name.clone(), lines, hears, tell));
     *input_of.borrow_mut() = Some(input.clone());
-    let length = tokio::select! {
-        Ok(Some(length)) = async { is_ready.wait_for(Option::is_some).await.map(|length| *length) } => Ok(length),
+    let engine = tokio::select! {
+        Ok(Some(engine)) = async { is_ready.wait_for(Option::is_some).await.map(|engine| engine.clone()) } => Ok(engine),
         _ = ended.wait_for(|ended| *ended) => return Err(said.borrow().back().cloned().unwrap_or("it said nothing".into())),
         () = silence(&heard) => Err(format!("it said nothing for {} minutes", SILENCE.as_secs() / 60)),
     };
     // the template comes last, as the engine's start may have prepared the model
-    match length.and_then(|length| Ok((length, Template::read(root, &model.name).map_err(|e| e.to_string())?))) {
-        Ok((length, template)) => {
-            let about = About { length, thinking: template.thinking().into() };
-            Ok(Running::new(model, about, template, input, asking, ended))
+    match engine.and_then(|engine| Ok((engine, Template::read(root, &model.name).map_err(|e| e.to_string())?))) {
+        Ok((engine, template)) => {
+            let length = engine["length"].as_u64().unwrap_or(0);
+            let about = About { length, thinking: template.thinking().into(), engine };
+            Ok(Running::new(model, about, template, input, asking, stats, ended))
         }
         Err(problem) => {
             let _ = input.send(None);
@@ -76,9 +80,10 @@ fn child_parts(child: &mut Child) -> Pipes {
 /// Where to go with what an engine says.
 #[derive(Clone)]
 struct Hears {
-    heard: Rc<Cell<Instant>>,          // when it last said something
-    ready: watch::Sender<Option<u64>>, // the tokens that a conversation can have
+    heard: Rc<Cell<Instant>>,            // when it last said something
+    ready: watch::Sender<Option<Value>>, // what it says of itself then
     asking: Asking,
+    stats: Arc<Mutex<Stats>>,
     said: Rc<RefCell<VecDeque<String>>>, // the last lines that are no messages
     quiet: bool,
 }
@@ -127,7 +132,7 @@ async fn listen(pipe: Box<dyn AsyncRead + Unpin>, messages: bool, to: Hears) {
     let mut lines = BufReader::new(pipe).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         to.heard.set(Instant::now());
-        if messages && is_message(&line, &to.ready, &to.asking) {
+        if messages && is_message(&line, &to.ready, &to.asking, &to.stats) {
             continue;
         }
         if !to.quiet || to.ready.borrow().is_none() {
@@ -141,14 +146,17 @@ async fn listen(pipe: Box<dyn AsyncRead + Unpin>, messages: bool, to: Hears) {
     }
 }
 
-fn is_message(line: &str, ready: &watch::Sender<Option<u64>>, asking: &Asking) -> bool {
+fn is_message(line: &str, ready: &watch::Sender<Option<Value>>, asking: &Asking, stats: &Mutex<Stats>) -> bool {
     let Some((first, rest)) = line.split_once(' ') else { return false };
     if first == "ready" {
-        let length = serde_json::from_str::<Value>(rest).ok().and_then(|v| v["length"].as_u64());
-        return length.is_some_and(|length| ready.send(Some(length)).is_ok());
+        let about = serde_json::from_str::<Value>(rest).ok().filter(|v| v["length"].is_u64());
+        return about.is_some_and(|about| ready.send(Some(about)).is_ok());
     }
     let Ok(number) = first.parse::<u64>() else { return false };
     let Some(said) = Said::parse(rest) else { return false };
+    if let Said::End(end) = &said {
+        stats.lock().unwrap().add(end);
+    }
     let mut asking = asking.lock().unwrap();
     let to = if said.is_last() { asking.remove(&number) } else { asking.get(&number).cloned() };
     if let Some(to) = to {
@@ -164,18 +172,18 @@ mod tests {
 
     #[test]
     fn messages_are_told_from_other_lines() {
-        let (ready, length) = watch::channel(None);
+        let (ready, about) = watch::channel(None);
         let asking = Asking::default();
         let (to, mut said) = unbounded_channel();
         asking.lock().unwrap().insert(7, to);
         for line in ["compiling the engine", "", "12 of 32 experts", "7", "7 answer x", "7 end {}", "ready soon"] {
-            assert!(!is_message(line, &ready, &asking), "{line}");
+            assert!(!is_message(line, &ready, &asking, &Default::default()), "{line}");
         }
         let failed = r#"7 failed {"status": 400, "code": "", "message": "c d"}"#;
         for line in [r#"ready {"length": 32768}"#, r#"7 answer "a\n""#, r#"8 answer """#, failed, r#"7 answer "late""#] {
-            assert!(is_message(line, &ready, &asking), "{line}");
+            assert!(is_message(line, &ready, &asking, &Default::default()), "{line}");
         }
-        assert_eq!(*length.borrow(), Some(32768));
+        assert_eq!(about.borrow().as_ref().unwrap()["length"], 32768);
         assert_eq!(said.try_recv(), Ok(Said::Answer("a\n".into())));
         assert_eq!(said.try_recv(), Ok(Said::Failed(Failure::new(400, "", "c d"))));
         assert!(said.try_recv().is_err() && asking.lock().unwrap().is_empty());

@@ -20,13 +20,18 @@ I8, U8, U16 = DType.int8, DType.uint8, DType.uint16
 GPU = DeviceRef.GPU()
 
 
+used = set()  # the operations in kernels/ that a graph was made with so far, by name
+
+
 def custom(name, values, out_types, **parameters):
     """One of the operations in kernels/, for tensors that stay as they are."""
+    used.add(name)
     return [y.tensor for y in ops.custom(name, GPU, values, out_types, parameters=parameters)]
 
 
 def changing(name, values, out_types, **parameters):
     """The same for one that also changes what it is given."""
+    used.add(name)
     return [y.tensor for y in ops.inplace_custom(name, GPU, values, out_types, parameters=parameters)]
 
 
@@ -312,7 +317,7 @@ def cached_experts(
 
     `index` and `weight` [tokens, k] say which experts each token uses, and how much. `slots` are the two matrices' places in VRAM,
     `experts` all of them in RAM. `act` is what goes between an expert's matrices, `form` that of the weights. `beside`: what the form
-    has besides the weights for each matrix, see kernels/products/weights.mojo.
+    has besides the weights for each matrix, see shared/forms/.
     """
     x, k = x.cast(BF), int(weight.shape[1])
     many, dim, ffn = int(experts[0].shape[0]), int(x.shape[1]), int(slots[0].shape[1]) // 2

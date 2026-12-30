@@ -18,7 +18,7 @@ def norm(c):
 
 
 class Linear(Module):
-    """A product with a matrix in one of the forms of products/weights.mojo, and perhaps a bias."""
+    """A product with a matrix in one of the forms of shared/forms/, and perhaps a bias."""
 
     def __init__(self, rows, columns, out, bias=False, form="q8_0"):
         super().__init__()

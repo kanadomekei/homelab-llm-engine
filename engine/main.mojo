@@ -12,7 +12,7 @@ from runtime.prepared import Prepared
 from text.tokenizer import Tokenizer
 
 comptime USAGE = """This is the engine itself, which the CLI starts: pixi run chat, say or serve.
-llm MODEL.gguf --prepared FOLDER, and the settings --data, --length, --vram, --keep, --disk and --spec"""
+llm MODEL.gguf --prepared FOLDER, and the settings --data, --length, --vram, --keep, --disk, --spec and --chunk"""
 
 
 def stem(path: String) -> String:
@@ -41,12 +41,16 @@ def run() raises:
         keep=keep * MIB if keep >= 0 else -1,
         saved="" if disk == "off" else (data + "/conversations" if disk == "on" else disk) + "/" + name,
         drafts=s.text("spec", "on") != "off",
+        chunk=s.number("chunk", 0),
     )
     var e = Engine(model^, how)
     e.warm_up()
     var where = String(e.experts.slots, " of ", e.about.experts, " experts of each layer in VRAM, ") if e.about.experts else String()
     print(t"{where}room for {e.length} tokens, {e.past.ram.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
+    if e.ready:
+        print(t"{e.ready} of the experts used most last time are there already", flush=True)
     serve(e, tok)
+    e.save_usage()
     var t = seconds()
     var n = e.past.store()
     if n:

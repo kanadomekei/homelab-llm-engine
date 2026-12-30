@@ -4,9 +4,12 @@ from std.collections import Dict
 
 from base.json import *
 from text.grammar import ALWAYS, Grammar, NAMED, Part, in_order
+from text.pattern import pattern
+from text.ranges import Bounds, numbers, whole_numbers
 
 # What would need a check that is not made here
-comptime UNKNOWN = "pattern minimum maximum exclusiveMinimum exclusiveMaximum multipleOf uniqueItems contains minProperties maxProperties patternProperties propertyNames dependentRequired dependentSchemas if then else not unevaluatedProperties unevaluatedItems"
+comptime UNKNOWN = "multipleOf uniqueItems contains minProperties maxProperties patternProperties propertyNames dependentRequired dependentSchemas if then else not unevaluatedProperties unevaluatedItems"
+comptime BOUNDS = "minimum maximum exclusiveMinimum exclusiveMaximum"
 
 
 struct Schema(Movable):
@@ -38,6 +41,10 @@ struct Schema(Movable):
         for word in String(UNKNOWN).split(" "):
             if String(word) in s:
                 raise Error("the schema's '", word, "' is not supported")
+        for word in String(BOUNDS + " pattern").split(" "):
+            for other in ["$ref", "const", "enum", "anyOf", "oneOf", "allOf"]:
+                if String(word) in s and other in s:
+                    raise Error("the schema's '", word, "' beside '", other, "' is not supported")
         if "$ref" in s:
             return self.named(g, s["$ref"].text)
         if "const" in s:
@@ -64,7 +71,10 @@ struct Schema(Movable):
             for x in type.items[]:
                 kinds.append(x.text)
         else:
-            if "minLength" in s or "maxLength" in s:
+            for word in String(BOUNDS).split(" "):
+                if String(word) in s and len(kinds) == 0:
+                    kinds.append("number")
+            if "minLength" in s or "maxLength" in s or "pattern" in s:
                 kinds.append("string")
             if "items" in s or "prefixItems" in s or "minItems" in s or "maxItems" in s:
                 kinds.append("array")
@@ -111,17 +121,44 @@ struct Schema(Movable):
             var one = self.of(g, s.get("items") if "items" in s else Value.of(True))
             return g.inside("[", "]", g.listed(one, low, high))
         if kind == "string":
+            if "pattern" in s:
+                if "minLength" in s or "maxLength" in s:
+                    raise Error("the schema's 'pattern' beside a length is not supported: say how often in the pattern")
+                if s["pattern"].kind != Kind.TEXT:
+                    raise Error("the schema's 'pattern' must be a text")
+                return pattern(g, s["pattern"].text)
             var low, high = self.limits(s, "minLength", "maxLength")
             return g.quoted(low, high)
-        if kind == "number":
-            return g.number
-        if kind == "integer":
-            return g.integer
+        if kind == "number" or kind == "integer":
+            var bounds = self.bounds(s)
+            if not bounds.low and not bounds.high:
+                return g.number if kind == "number" else g.integer
+            return numbers(g, bounds) if kind == "number" else whole_numbers(g, bounds)
         if kind == "null":
             return g.text("null")
         if kind == "boolean":
             return g.any([g.text("true"), g.text("false")])
         raise Error("the schema's type '", kind, "' is not known")
+
+    def bounds(self, s: Value) raises -> Bounds:
+        """What a number must lie between."""
+
+        def bound(name: String) raises {imm} -> Optional[Int]:
+            var v = s.get(name)
+            if not v.exists():
+                return None
+            var whole = Int(v.as_float()) if v.kind == Kind.REAL and abs(v.as_float()) < 1e15 else v.number
+            if (v.kind != Kind.INT and v.kind != Kind.REAL) or Float64(whole) != v.as_float() or abs(whole) > 1_000_000_000_000_000:
+                raise Error("the schema's '", name, "' must be a whole number, and not a very large one")
+            return whole
+
+        var low = bound("minimum")
+        var above = bound("exclusiveMinimum")
+        var high = bound("maximum")
+        var below = bound("exclusiveMaximum")
+        var over = Bool(above) and (not low or above.value() >= low.value())
+        var under = Bool(below) and (not high or below.value() <= high.value())
+        return Bounds(above if over else low, below if under else high, over, under)
 
     def limits(self, s: Value, least: String, most: String) raises -> Tuple[Int, Int]:
         """How often something may come."""

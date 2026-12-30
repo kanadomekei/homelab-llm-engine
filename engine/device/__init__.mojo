@@ -1,1 +1,3 @@
-"""The GPU: which one it is, and how much of its memory is free. Another maker's needs a file like nvidia.mojo here."""
+"""What the engine asks of the GPU's maker. All other files take it from here; another maker needs a file beside nvidia.mojo with the same names."""
+
+from .nvidia import CONTEXT, Gpu, SPARE

@@ -6,7 +6,7 @@ Usage: test_room PREPARED_FOLDER MODEL.gguf
 
 from std.sys import argv
 
-from device.nvidia import Gpu
+from device import Gpu
 from follow import *
 from runtime.runner import TRIED
 

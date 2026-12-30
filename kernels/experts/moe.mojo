@@ -2,7 +2,7 @@
 
 All expert weights live in pinned host memory. The GPU holds a pool with fewer slots per layer.
 One layer's experts are two matrices, each with its own pool. Their weights are in one of the forms of
-products/weights.mojo. Weights and scales are copied together.
+shared/forms/. Weights and scales are copied together.
 
 The CPU never waits for the GPU. If a call needs more distinct experts than there are slots, it works in passes: first the
 experts already in VRAM and as many new ones as fit, then the rest in their place.
@@ -15,12 +15,12 @@ from max.gpu.host import DeviceContext
 from std.sys import size_of
 
 from ..pointers import as_imm, imm_ptr, mut_ptr, side_by_side, size, ws_mut
-from ..products.numbers import _rounded
+from ..products.numbers import Activation, ActivationOf, _rounded, known_activation
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, _round
-from ..products.weights import ADDED, FormOf, TIMES, Weights, _packed, known_form
 from .lookup import _resolve
 from .moe_steps import Columns, MOE_COPY_BLOCKS, _moe_kernel
 from shared.cache_state import *
+from shared.forms import ADDED, FormOf, TIMES, Weights, _packed, known_form
 
 comptime FEW = 8  # up to so many experts in use, each block works for one alone: that is faster for a single token
 
@@ -49,7 +49,7 @@ struct ExpertCacheMoe:
     `h` has FEW rows and is not used for more. The new experts' weights arrive in `pool_a` and `pool_b`.
     `bias_a` and `bias_b` are [experts, output rows], for the forms with ADDED, or [experts, 1], for those with TIMES. They are
     not read otherwise.
-    ACT is the name of the activation, from products/numbers.mojo, and FORM that of the form of the weights, from products/weights.mojo.
+    ACT is the name of the activation, from products/numbers.mojo, and FORM that of the form of the weights, from shared/forms/.
     DIM and FFN are the sizes of an expert: known when the graph is made, so that each model gets kernels for its own, which is faster.
     The last dimension of the pools and hosts is in bytes, scales included: k * 9 / 16, or k * 17 / 16 with 8 bits.
     """
@@ -90,7 +90,9 @@ struct ExpertCacheMoe:
     ) raises:
         comptime D = type_of(x).dtype
         comptime assert known_form(FORM), "there is no such form of weights"
+        comptime assert known_activation(ACT), "there is no such activation"
         comptime Form: Weights = FormOf[FORM]
+        comptime Act: Activation = ActivationOf[ACT]
         var num_slots = size[0](pool_a)
         var num_experts = size[0](host_a)
         _check_pool(pool_a, host_a, num_slots, num_experts)
@@ -127,7 +129,7 @@ struct ExpertCacheMoe:
             var down_blocks = turns * (DIM // Columns[MANY])
             comptime for STAGE in range(3):
                 comptime if not Form.FLOATS and not MANY and STAGE > 0:  # what the step before made becomes the second matrix's input; without new experts the last step made nothing
-                    _round[True, ACT, FFN](whole_h_p, h_p.as_imm(), new, rows, STAGE == 2, ctx)
+                    _round[FFN, True, Act](whole_h_p, h_p.as_imm(), new, rows, STAGE == 2, ctx)
                 var host = imm_ptr[.uint8](host_a)
                 comptime if STAGE == 1:
                     host = imm_ptr[.uint8](host_b)
@@ -136,7 +138,7 @@ struct ExpertCacheMoe:
                     grid += down_blocks
                 comptime if STAGE == 2:
                     grid = down_blocks
-                ctx.enqueue_function[_moe_kernel[D, STAGE, ACT, MANY, Form, K, DIM, FFN]](
+                ctx.enqueue_function[_moe_kernel[D, STAGE, Act, MANY, Form, K, DIM, FFN]](
                     mut_ptr[D](y),
                     h_p,
                     imm_ptr[D](x),
@@ -156,7 +158,7 @@ struct ExpertCacheMoe:
                 )
 
         if most > FEW or not Form.FLOATS:
-            _round[False, "silu", DIM](whole_x_p, imm_ptr[D](x), new, tokens, False, ctx)
+            _round[DIM](whole_x_p, imm_ptr[D](x), new, tokens, False, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
             _resolve(imm_ptr[.uint32](starts).unsafe_bitcast[Int32](), state_row, num_experts, num_slots, tokens, ctx, turn)
             if most <= FEW:

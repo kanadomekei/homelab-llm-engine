@@ -3,7 +3,7 @@
 from max.gpu.host import DeviceBuffer
 
 from base.system import *
-from device.nvidia import Gpu
+from device import Gpu
 from memory.conversations import Conversations
 from memory.disk import Disk
 from memory.layers import Here, Layers
@@ -12,6 +12,7 @@ from runtime.experts import Experts
 from runtime.max_c import BF16, F32, FP8, Lent
 from runtime.prepared import Prepared
 from runtime.runner import Runner, TRIED
+from runtime.usage import bring_most_used, save_usage
 from runtime.words import Words
 
 
@@ -25,8 +26,9 @@ struct Settings(Copyable, Movable):
     var saved: String  # the folder where conversations stay when the engine ends; "" for nowhere
     var drafts: Bool  # whether several tokens are tried at once (front/drafts.mojo)
     var empty: Bool  # no experts are read: only to measure
+    var chunk: Int  # the most tokens read at once; 0 for as many as the graph can
 
-    def __init__(out self, length: Int = 32768, *, vram: Int = 0, keep: Int = -1, slots: Int = 0, var saved: String = "", drafts: Bool = True, empty: Bool = False):
+    def __init__(out self, length: Int = 32768, *, vram: Int = 0, keep: Int = -1, slots: Int = 0, var saved: String = "", drafts: Bool = True, empty: Bool = False, chunk: Int = 0):
         self.length = length
         self.vram = vram
         self.keep = keep
@@ -34,6 +36,7 @@ struct Settings(Copyable, Movable):
         self.saved = saved^
         self.drafts = drafts
         self.empty = empty
+        self.chunk = chunk
 
 
 struct Engine(Movable):
@@ -45,11 +48,15 @@ struct Engine(Movable):
     var one: DeviceBuffer[DType.float32]
     var past: Conversations
     var drafts: Bool  # whether several tokens are tried at once
+    var ready: Int  # experts that were in VRAM before the first question
 
     def __init__(out self, var about: Prepared, how: Settings) raises:
         about.set_length(how.length)
+        if how.chunk:
+            about.chunk = max(min(how.chunk, about.chunk), TRIED)
         self.length = how.length
         self.drafts = how.drafts
+        self.ready = 0
         var fixed = about.memory_bytes() + about.chunk * about.working + about.weight_bytes
         for m in about.memories:
             if self.drafts and m.fixed():  # Layers.mark copies these
@@ -96,23 +103,21 @@ struct Engine(Movable):
         for id in ids:
             if not 0 <= id < self.about.vocab:
                 raise Error("there is no token ", id)
-        var follows = start <= len(self.past.vram.now.held)  # else there is a gap, and what comes after it cannot be reused
         self.past.overwrite(start, start + len(ids))
-        self.words.look_up(ids, self.past.vram.now.held, start, self.runner.row_address())
+        self.words.look_up(ids, self.past.held(), start, self.runner.row_address())
         self.runner.step(len(ids), start, logits, each)
-        if follows:
-            self.past.vram.now.held.extend(ids)
+        self.past.written(ids, start)
 
     # Trying tokens that may turn out wrong
 
     def try_out(mut self, ids: Span[Int, _], start: Int, logits: Bool) raises:
         """Reads `TRIED` tokens of which only the first is certain. `runner` says what comes after each."""
-        self.past.vram.mark()
+        self.past.mark()
         self.step(ids, start, logits, each=True)
 
     def take_back(mut self, ids: Span[Int, _], start: Int, right: Int, go_on: Bool) raises:
         """After `try_out`: of these tokens only the first `right` were right. `go_on`: more will be read after them."""
-        var again = self.past.vram.take_back(right)
+        var again = self.past.take_back(right)
         if not go_on:
             return
         var at = 0
@@ -122,8 +127,9 @@ struct Engine(Movable):
             at += n
 
     def draft_cost(self) -> Float64:
-        """How many single tokens could be read in the time that `try_out` takes, with what `take_back` does then."""
-        return 2.0 if self.past.vram.layers.fixed else 1.5
+        """How many single tokens could be read in the time that `try_out` takes, with what `take_back` does then, where most drafts are
+        right. With higher numbers, or with those of the clock, copying a program was slower (docs/log/zero-base.md)."""
+        return 1.5 if self.past.can_undo_for_free() else 2.0
 
     def warm_up(mut self) raises:
         """Reads something of every size once: the largest first, so that MAX has its room before it records a single token."""
@@ -133,3 +139,11 @@ struct Engine(Movable):
         if self.drafts:
             self.step(Span(nothing)[:TRIED], 0)
         self.past.forget()
+        self.ready = bring_most_used(self.experts, self.about, self.past.disk.folder)
+
+    def save_usage(self):
+        """For the next start."""
+        try:
+            save_usage(self.experts, self.about, self.past.disk.folder)
+        except problem:
+            print("which experts were used most could not be saved:", problem, flush=True)

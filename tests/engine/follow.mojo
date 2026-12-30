@@ -10,6 +10,9 @@ from runtime.reading import Reading
 from text.picking import Logits, likeliest
 
 
+comptime AT_ONCE = 64  # tokens of an answer that `follow` reads at once where nobody looks at the logits
+
+
 def plus(a: List[Int], b: List[Int]) -> List[Int]:
     var out = a.copy()
     out.extend(Span(b))
@@ -61,10 +64,43 @@ def follow(mut e: Engine, t: Talk, again: Bool, keep: Bool = True, cuts: List[In
     note()
     var i = 0
     while i < len(t.answer):
-        var n = 1 if keep else min(64, len(t.answer) - i)  # many at once are quicker, where nobody looks at the logits
+        var n = 1 if keep else min(AT_ONCE, len(t.answer) - i)  # many at once are quicker, where nobody looks at the logits
         e.step(Span(t.answer)[i : i + n], len(t.prompt) + i)
         i += n
         note()
+    return out^
+
+
+def in_the_same_pieces(mut e: Engine, t: Talk, places: List[Int]) raises -> Followed:
+    """Reads all of it, with a cut at each of these places."""
+    e.past.forget()
+    var out = Followed()
+    var at = 0
+    for place in places:
+        while at < place:
+            var end = min(at + e.about.chunk, place)
+            e.step(Span(t.prompt)[at:end], at)
+            at = end
+    out.logits.append(List[Float32](e.runner.last_logits()))
+    for i in range(len(t.answer)):
+        e.step([t.answer[i]], at + i)
+        out.logits.append(List[Float32](e.runner.last_logits()))
+    return out^
+
+
+def with_a_beginning(e: Engine, known: Int, length: Int) -> List[Int]:
+    """Where a conversation of so many tokens is cut when another one has shown that the first `known` tokens are a common beginning. For
+    models with a memory that cannot be cut short: which leave return points only there, and shortly before the end."""
+    return [known - known % e.about.chunk, known, length - e.past.tail, length]
+
+
+def after(e: Engine, t: Talk, length: Int) -> List[Int]:
+    """The same for a conversation that goes on after this one, which `follow` read without keeping the logits."""
+    var n = len(t.prompt)
+    var out: List[Int] = [n - e.past.tail, n]
+    for i in range(AT_ONCE, len(t.answer), AT_ONCE):
+        out.append(n + i)
+    out.extend([n + len(t.answer), length - e.past.tail, length])
     return out^
 
 

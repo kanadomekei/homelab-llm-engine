@@ -2,6 +2,9 @@
 //!
 //!   GET  /v1/models              all prepared models, whether they run or not
 //!   POST /v1/chat/completions    text only, in one piece or as a stream (openai.rs)
+//!   POST /v1/responses           the same in the form of OpenAI's newer API (responses.rs)
+//!   POST /v1/messages            and of Anthropic's, which Claude Code speaks (messages.rs)
+//!   GET  /stats                  what the running engine has in VRAM, and how quick it has been so far
 //!   POST /unload                 stops the engine, to have the GPU for something else
 //!   GET  /health                 also says which model is running
 //!
@@ -20,12 +23,13 @@ use std::task::{Context, Poll};
 
 use http_body_util::{BodyExt, Either, Full, Limited};
 use hyper::body::{Body, Bytes, Frame, Incoming};
-use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap, ORIGIN};
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderMap, ORIGIN};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::openai::{self, Asked, Thoughts};
+use super::{messages, responses};
 use crate::engine::{Engine, Failure, Question, Said, Taken, Use};
 use crate::prepare::models::{self, Model};
 
@@ -78,6 +82,10 @@ impl Front {
         if request.method() == Method::GET && path == "/health" {
             return Ok(whole(StatusCode::OK, json!({"status": "ok", "running": self.engine.now().map(|now| now.0)})));
         }
+        if request.method() == Method::POST && path == "/v1/messages" {
+            let answer = self.answer_messages(request).await;
+            return Ok(answer.unwrap_or_else(|why| whole(status_of(&why), Api::Messages.failure(&why))));
+        }
         self.allow(request.headers())?;
         match (request.method(), path.as_str()) {
             (&Method::GET, "/v1/models") => {
@@ -92,7 +100,9 @@ impl Front {
                 let all: Vec<_> = self.models()?.iter().map(about).collect();
                 Ok(whole(StatusCode::OK, json!({"object": "list", "data": all})))
             }
-            (&Method::POST, "/v1/chat/completions") => self.chat(body_of(request).await?).await,
+            (&Method::POST, "/v1/chat/completions") => self.chat(body_of(request).await?, Api::Chat).await,
+            (&Method::POST, "/v1/responses") => self.chat(body_of(request).await?, Api::Responses).await,
+            (&Method::GET, "/stats") => Ok(whole(StatusCode::OK, json!({"running": self.engine.stats()}))),
             (&Method::POST, "/load") => {
                 let engine = self.start(self.wanted(&body_of(request).await?["model"])?).await?;
                 let running = engine.as_ref().expect("whoever has a share has an engine");
@@ -115,9 +125,15 @@ impl Front {
         models::ready(&self.root).map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, "", e.to_string()))
     }
 
+    async fn answer_messages(&self, request: Request<Incoming>) -> Result<Answer, Failure> {
+        self.allow(request.headers())?;
+        self.chat(body_of(request).await?, Api::Messages).await
+    }
+
     fn allow(&self, head: &HeaderMap) -> Result<(), Failure> {
-        let given = head.get(AUTHORIZATION).map_or(&b""[..], |v| v.as_bytes());
-        if self.key.is_empty() || same(given, format!("Bearer {}", self.key).as_bytes()) {
+        let given = |name: &str| head.get(name).map_or(&b""[..], |v| v.as_bytes());
+        let bearer = same(given("authorization"), format!("Bearer {}", self.key).as_bytes());
+        if self.key.is_empty() || bearer || same(given("x-api-key"), self.key.as_bytes()) {
             return Ok(());
         }
         Err(refused(StatusCode::UNAUTHORIZED, "invalid_api_key", "wrong or missing API key"))
@@ -147,19 +163,37 @@ impl Front {
         }
     }
 
-    async fn chat(&self, body: Value) -> Result<Answer, Failure> {
+    async fn chat(&self, body: Value, api: Api) -> Result<Answer, Failure> {
         let model = self.wanted(&body["model"])?;
-        let asked = Asked::new(&body, &self.thoughts.borrow()).map_err(wrong)?;
+        let chat = match api {
+            Api::Chat => Ok(body.clone()),
+            Api::Responses => responses::as_chat(&body),
+            Api::Messages => messages::as_chat(&body),
+        };
+        let asked = Asked::new(&chat.map_err(wrong)?, &self.thoughts.borrow()).map_err(wrong)?;
         let mut answer = openai::Answer::new(&model.name, &asked);
         let (question, engine, _) = self.begin(model, &asked.question).await?;
         let mut writing = Writing { question, _engine: engine, engines: self.engine.clone(), thoughts: self.thoughts.clone(), stopped: false };
         if asked.stream {
             let (to, events) = unbounded_channel();
-            tokio::task::spawn_local(async move { writing.stream(answer, to).await });
+            let shape = match api {
+                Api::Chat => Shape::Chat,
+                Api::Responses => Shape::Responses(responses::Stream::new(&body)),
+                Api::Messages => Shape::Messages(messages::Stream::default()),
+            };
+            tokio::task::spawn_local(async move { writing.stream(answer, shape, to).await });
             return Ok(new_answer(StatusCode::OK, "text/event-stream; charset=utf-8", Either::Right(Events(events))));
         }
         while !writing.next(&mut answer).await?.1 {}
-        Ok(whole(StatusCode::OK, answer.whole()))
+        let chat = answer.whole();
+        Ok(whole(
+            StatusCode::OK,
+            match api {
+                Api::Chat => chat,
+                Api::Responses => responses::whole(&chat, &body),
+                Api::Messages => messages::whole(&chat),
+            },
+        ))
     }
 
     /// The engine's own words, for a program of ours.
@@ -203,6 +237,59 @@ impl Front {
     }
 }
 
+/// The forms in which programs ask and get their answers.
+#[derive(Clone, Copy)]
+enum Api {
+    Chat,
+    Responses,
+    Messages,
+}
+
+impl Api {
+    fn failure(self, why: &Failure) -> Value {
+        match self {
+            Api::Messages => messages::failure(why.status, &why.message),
+            _ => content(why),
+        }
+    }
+}
+
+/// The form of a stream, and what must be known of its beginning.
+enum Shape {
+    Chat,
+    Responses(responses::Stream),
+    Messages(messages::Stream),
+}
+
+impl Shape {
+    /// A part of openai.rs' stream as events.
+    fn events(&mut self, part: &Value) -> String {
+        match self {
+            Shape::Chat => format!("data: {part}\n\n"),
+            Shape::Responses(stream) => named(&stream.add(part)),
+            Shape::Messages(stream) => named(&stream.add(part)),
+        }
+    }
+
+    /// No program should take what it has for a whole answer: in the chat API, there is then no [DONE].
+    fn failure(&mut self, why: &Failure) -> String {
+        match self {
+            Shape::Chat => format!("data: {}\n\n", content(why)),
+            Shape::Responses(stream) => named(&[stream.fail(&why.message)]),
+            Shape::Messages(_) => named(&[Api::Messages.failure(why)]),
+        }
+    }
+
+    fn end(&self) -> Option<String> {
+        matches!(self, Shape::Chat).then(|| "data: [DONE]\n\n".into())
+    }
+}
+
+/// Events that say in their first line what they are.
+fn named(events: &[Value]) -> String {
+    events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap_or(""))).collect()
+}
+
 /// An answer on its way from the engine to a client. Until it is over the engine keeps its model, and if it is dropped before, the engine
 /// stops writing.
 struct Writing {
@@ -233,9 +320,8 @@ impl Writing {
     }
 
     /// Passes the answer on as it is written. A client that reads slowly holds up nobody.
-    async fn stream(mut self, mut answer: openai::Answer, to: UnboundedSender<Option<String>>) {
-        let event = |content: &dyn std::fmt::Display| Some(format!("data: {content}\n\n"));
-        let _ = to.send(event(&answer.begin()));
+    async fn stream(mut self, mut answer: openai::Answer, mut shape: Shape, to: UnboundedSender<Option<String>>) {
+        let _ = to.send(Some(shape.events(&answer.begin())));
         loop {
             let next = tokio::select! {
                 next = self.next(&mut answer) => next,
@@ -244,15 +330,17 @@ impl Writing {
             match next {
                 Ok((parts, over)) => {
                     for part in parts {
-                        let _ = to.send(event(&part));
+                        let _ = to.send(Some(shape.events(&part)));
                     }
                     if !over {
                         continue;
                     }
-                    let _ = to.send(event(&"[DONE]"));
+                    if let Some(end) = shape.end() {
+                        let _ = to.send(Some(end));
+                    }
                 }
                 Err(why) => {
-                    let _ = to.send(event(&content(&why))); // and no [DONE]: nobody should take it for a whole answer
+                    let _ = to.send(Some(shape.failure(&why)));
                 }
             }
             let _ = to.send(None);

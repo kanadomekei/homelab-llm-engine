@@ -24,23 +24,6 @@ struct Chance(Movable):
         return Int((self.at >> 33) % UInt64(n))
 
 
-def in_the_same_pieces(mut e: Engine, t: Talk, places: List[Int]) raises -> Followed:
-    """Reads all of it, with a cut at each of these places."""
-    e.past.forget()
-    var out = Followed()
-    var at = 0
-    for place in places:
-        while at < place:
-            var end = min(at + e.about.chunk, place)
-            e.step(Span(t.prompt)[at:end], at)
-            at = end
-    out.logits.append(List[Float32](e.runner.last_logits()))
-    for i in range(len(t.answer)):
-        e.step([t.answer[i]], at + i)
-        out.logits.append(List[Float32](e.runner.last_logits()))
-    return out^
-
-
 def main() raises:
     var steps = atol(argv()[5]) if len(argv()) > 5 else 40
     var chance = Chance(atol(argv()[6]) if len(argv()) > 6 else 1)

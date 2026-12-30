@@ -60,6 +60,12 @@ class Weights(dict):
             both.append(a if order is None else a[order])
         self[f"{name}.weight"] = joined(*both)
 
+    def dense(self, name, gate_up, down, as_it_is=False):
+        """The two matrices of a `Dense`. `gate_up`: the names of the gate's matrix and of the one beside it."""
+        for ours, files in ("gate_up", gate_up), ("down", (down,)):
+            (self.as_it_is if as_it_is else self.matrix)(ours, *files)
+            self[f"{name}.{ours}"] = self.pop(f"{ours}.weight")
+
     def as_it_is(self, name, *files):
         """The same in the form that the file has: Q4_0 or 8 bits."""
         self[f"{name}.weight"] = stacked(self.file, *files)

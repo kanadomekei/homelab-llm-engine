@@ -10,6 +10,7 @@
 mod lines;
 mod process;
 mod running;
+mod stats;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::{Value, json};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -99,6 +101,15 @@ impl Engine {
     /// The model that is running, and how many tokens a conversation can have, if the lock is free enough to say.
     pub fn now(&self) -> Option<(String, u64)> {
         self.running.try_read().ok()?.as_ref().filter(|r| r.alive()).map(|r| (r.model.name.clone(), r.about.length))
+    }
+
+    /// What the engine that runs says of itself and has done so far. Null if there is none, or if another one is just starting.
+    pub fn stats(&self) -> Value {
+        let share = self.running.try_read().ok();
+        share.as_ref().and_then(|all| all.as_ref()).filter(|r| r.alive()).map_or(Value::Null, |r| {
+            let (engine, so_far) = (&r.about.engine, r.stats.lock().unwrap().say());
+            json!({"model": r.model.name, "engine": engine, "since_start": so_far})
+        })
     }
 
     pub async fn stop_when_idle(self: Rc<Self>, idle: Duration) {

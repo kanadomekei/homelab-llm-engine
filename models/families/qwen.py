@@ -9,7 +9,7 @@ from max.nn import Module
 from max.tensor import Tensor
 
 from models.graph.memories import ALL, FIXED, Memory
-from models.graph.modules import CachedExperts, Linear
+from models.graph.modules import CachedExperts, Dense, Linear
 from models.graph.operations import (
     BF,
     DELTA_HEAD,
@@ -104,14 +104,11 @@ class Experts(Module):
     def __init__(self, l, c):
         super().__init__()
         self.cached = CachedExperts(Router(c), l, c, "silu")
-        self.width = c.shared
+        self.shared = Dense(c.dim, c.shared, "silu", form="q8_0")
         self.shared_gate = Tensor.zeros([c.dim, 1], dtype=F32)
-        self.shared_gate_up = Linear(2 * c.shared, c.dim, F32)
-        self.shared_down = Linear(c.dim, c.shared, F32)
 
     def forward(self, x, conversation):
-        gate, up = F.split(self.shared_gate_up(x), [self.width, self.width], axis=-1)
-        shared = self.shared_down(F.silu(gate) * up) * F.sigmoid(x @ self.shared_gate)
+        shared = self.shared(x) * F.sigmoid(x @ self.shared_gate)
         return self.cached(x, conversation) + shared
 
 
@@ -122,8 +119,8 @@ def add_common(out, name, blk):
     """The experts' weights but their matrices."""
     out[name + "experts.cached.router.weight"] = out.file.floats(blk + "ffn_gate_inp.weight")
     out[name + "experts.shared_gate"] = out.file.floats(blk + "ffn_gate_inp_shexp.weight").reshape(-1, 1)
-    out.matrix(name + "experts.shared_gate_up", *(f"{blk}ffn_{m}_shexp.weight" for m in ("gate", "up")))
-    out.matrix(name + "experts.shared_down", blk + "ffn_down_shexp.weight")
+    gate_up = [f"{blk}ffn_{m}_shexp.weight" for m in ("gate", "up")]
+    out.dense(name + "experts.shared", gate_up, blk + "ffn_down_shexp.weight")
 
 
 def add_linear(out, name, blk, eps, files):

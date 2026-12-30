@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn all_languages_mean_the_same() {
         let agreed = &AGREED;
-        assert_eq!(crate::ENGINE_SETTINGS.join(" "), "--length --vram --keep --disk --spec");
+        assert_eq!(crate::ENGINE_SETTINGS.join(" "), "--length --vram --keep --disk --spec --chunk");
         for (text, number) in agreed["numbers_of"].as_object().unwrap() {
             assert_eq!(*number, number_of(text.as_bytes()));
         }

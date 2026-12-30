@@ -7,8 +7,10 @@
 | `main.rs` | 命令の振り分け |
 | `http/front.rs` | **HTTPの窓口はここだけ。** 鍵とモデル名を確かめ、質問をエンジンに渡し、答えを返す |
 | `http/openai.rs` | **OpenAIのAPIの形はここだけ。** 依頼をエンジンへの質問に直し、エンジンの言葉を答えに直す |
+| `http/messages.rs`、`responses.rs`、`parts.rs` | AnthropicのAPIと、OpenAIの新しいAPI。どちらも `openai.rs` の形に直して渡し、答えを自分の形に直す。`parts.rs` は両方が使う小さな部品 |
 | `engine/running.rs`、`mod.rs` | **エンジンの起動と停止。** 答えを書いている間は止めない、落ちたら起動し直す |
 | `engine/process.rs`、`lines.rs` | エンジンのプログラム1つ、標準入出力の1行ずつの伝言 |
+| `engine/stats.rs` | 起動してからの速さなどを足し合わせる（`/stats`） |
 | `chat/mod.rs`、`terminal.rs`、`client.rs` | ターミナルの会話と `say`、行の入力、動いている窓口のエンジンか自分で起動したエンジンに同じやり方で聞く |
 | `prepare/mod.rs`、`models.rs`、`prepared.rs` | エンジンのコンパイルとモデルの準備、GGUFのモデルを探す・一覧にする、準備が今のコード・GPU・Mojo・MAXに合っているかの判定 |
 | `prepare/gguf.rs`、`gpu.rs` | GGUFの先頭だけを読み、準備できないファイルを理由付きで断る、GPUの種類を調べる |
@@ -21,12 +23,12 @@
 | `main.mojo` | 入り口。モデルを1つ読み、質問を待つ |
 | `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、VRAMの配分 |
 | `runtime/measuring.mojo` | 準備の最後に1回だけ、計算に要るVRAMを測る |
-| `device/nvidia.mojo` | **GPUに聞くことはここだけ。** 種類、空いているVRAM |
+| `device/` | **GPUに聞くことはここだけ。** 種類、空いているVRAM。ほかのファイルは `__init__.mojo` から受け取り、メーカーごとの中身は `nvidia.mojo` |
 | `runtime/runner.mojo` | GPUで計算を走らせる。MAX、設計図、入出力の場所、サイズ別（1・2・4・8トークン）の記録と再生 |
 | `runtime/reading.mojo` | 会話の新しい部分を、少しずつ読む |
-| `runtime/experts.mojo` | エキスパートの置き場（RAMとVRAM） |
+| `runtime/experts.mojo`、`usage.mojo` | エキスパートの置き場（RAMとVRAM）、よく使うものをSSDに覚えておき、起動のときに先に置く |
 | `runtime/words.mojo`、`pairs.mojo` | 言葉の表、Qwen4だけが使うn-gram表（SSDから読む） |
-| `runtime/max_c.mojo`、`prepared.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みを並べ替える |
+| `runtime/max_c.mojo`、`prepared.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みをまとめて並べ替える（1つずつの形は `shared/forms/`） |
 | `memory/places.mojo` | **どこから続けられるかを決める。** 数字だけの計算なので、GPUなしで検査できる |
 | `memory/conversations.mojo` | **会話の記憶の入り口**。新しい質問が来たら、いちばん得な所から続けられるようにする |
 | `memory/vram.mojo`、`ram.mojo`、`stored.mojo` | 今の会話（VRAM）、ほかの会話とRAMの上限、SSDへの書き出しと読み戻し |
@@ -35,9 +37,10 @@
 | `text/limit.mojo` | 長すぎる考えを終わらせ、答えを書かせる |
 | `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
 | `text/grammar.mojo`、`schema.mojo`、`forms.mojo` | 決まった形（JSON）の文法、JSON Schemaを文法に直す、合う言葉だけに絞る |
+| `text/ranges.mojo`、`pattern.mojo` | 数の範囲と文字の範囲、正規表現（`pattern`）を文法に直す |
 | `text/picking.mojo` | 次の言葉を選ぶ |
 | `front/arguments.mojo` | 起動のときの設定を読む |
-| `front/service.mojo`、`question.mojo` | CLIとの1行ずつのやりとり、会話をSSDに書く時機、質問を計算の仕事に直す |
+| `front/service.mojo`、`question.mojo` | CLIとの1行ずつのやりとり、2つの答えの交代、会話をSSDに書く時機、質問を計算の仕事に直す |
 | `front/answering.mojo`、`drafts.mojo` | 1つの答えを書き進める、続きの予想 |
 | `base/json.mojo`、`system.mojo` | JSON、ファイルとメモリ |
 
@@ -45,16 +48,17 @@
 |---|---|
 | `agreed.mojo` | `format/shared.json` と `weights.json` から `pixi run agree` で作る。**手で直さない** |
 | `cache_state.mojo` | エキスパートの置き場の「今どこに何があるか」の並び |
+| `forms/` | **重みの形式**（Q4_0、Q4_K、8bit、MXFP4、NVFP4）。1つの形式について、GGUFの中の並び、RAMでの詰め方、GPUでの読み方を同じファイルに書く |
 
 | `kernels/` | 内容 |
 |---|---|
 | `pointers.mojo` | GPUカーネル呼び出し用のポインタ変換と MAX `Workspace`（一時領域）の共通ヘルパー |
-| `device.mojo`、`nvidia/` | **1つのメーカーのGPU専用の部分と、その入り口。** 行列専用の回路（Tensor Core）を使う掛け算（`product_tile.mojo`）と注意機構（`attention_tile.mojo`）、固有の命令（`instructions.mojo`）。ほかのファイルはどのGPUでも同じ |
+| `device/`、`device/nvidia/` | **1つのメーカーのGPU専用の部分と、その入り口（`__init__.mojo`）。** 行列専用の回路（Tensor Core）を使う掛け算（`product_tile.mojo`）と注意機構（`attention_tile.mojo`）、固有の命令（`instructions.mojo`）。ほかのファイルはどのGPUでも同じ |
 | `experts/lookup.mojo` | **置き場の本体**。エキスパートを探し、RAMから運ぶ |
 | `experts/order.mojo`、`moe.mojo`、`moe_steps.mojo`、`join.mojo` | 仕事をエキスパートごとに並べる、エキスパートを運びながら計算する（全体の流れと、その1段ずつ）、その答えを足し合わせる |
-| `products/weights.mojo`、`bytes.mojo` | **重みの形式**（Q4_0、MXFP4、NVFP4、Q4_K、8bit）、4バイトをまとめて扱う計算（専用の命令がないGPUでは普通の計算で行う） |
+| `products/matrix.mojo` | すべての掛け算が受け取るもの。詰めた行列（`Matrix`）と、どの行を計算するか（`Rows`） |
 | `products/one_token.mojo` | 1トークンの掛け算 |
-| `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化と丸め |
+| `products/linear.mojo`、`dense.mojo`、`numbers.mojo` | エキスパート以外の行列、普通のMLP、活性化（`Activation`）と丸め |
 | `attention/step.mojo`、`turn.mojo`、`chosen.mojo` | 注意機構の入り口・準備（BF16 / FP8 KVキャッシュ対応）、Qwen4の選択的注意機構 |
 | `attention/scores.mojo` | 注意機構の種類ごとに違う所だけ（全部を見る、Qwen4の選んだ所だけ、Inklingの距離付きなど） |
 | `attention/hold.mojo` | Inklingの注意機構の準備。位置で回す代わりに、長さをそろえ、「どの距離を重く見るか」を出す |

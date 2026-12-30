@@ -46,11 +46,15 @@ def kernel_files(names):
         if p in found:
             continue
         found.add(p)
-        for dots, place in re.findall(r"^\s*from (\.+)([\w.]+) import", p.read_text(), re.M):
-            other = p.parents[len(dots) - 1].joinpath(*place.split("."))
-            todo.append(other.with_suffix(".mojo"))
-        for place in re.findall(r"^from shared\.(\w+) import", p.read_text(), re.M):
-            todo.append(ROOT / f"shared/{place}.mojo")
+        others = [
+            p.parents[len(dots) - 1].joinpath(*place.split("."))
+            for dots, place in re.findall(r"^\s*from (\.+)([\w.]+) import", p.read_text(), re.M)
+        ]
+        others += [
+            ROOT / "shared" / place
+            for place in re.findall(r"^from shared\.(\w+) import", p.read_text(), re.M)
+        ]
+        todo += [o / "__init__.mojo" if o.is_dir() else o.with_suffix(".mojo") for o in others]
     return found
 
 

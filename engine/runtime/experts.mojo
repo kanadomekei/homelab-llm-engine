@@ -101,10 +101,22 @@ struct Experts(Movable):
                 to["slots" + end] = Lent(Int(self.here[2 * l + part].unsafe_ptr()), [self.slots, shape[0], shape[1]], U8)
                 to["experts" + end] = Lent(Int(self.there[room].unsafe_ptr()), [about.experts, shape[0], shape[1]], U8, on_host=True)
 
-    def counters(self) raises -> Counters:
+    def state_now(self) raises -> HostBuffer[DType.int32]:
+        """A copy of the cache's state."""
         var state = self.gpu.enqueue_create_host_buffer[DType.int32](self.layers * STATE_WIDTH)
         state.enqueue_copy_from(self.state)
         self.gpu.synchronize()
+        return state^
+
+    def bring(self, l: Int, expert: Int, slot: Int) raises:
+        """Copies an expert of the l-th layer that has some from RAM into a slot. The state must say so afterwards."""
+        for part in range(2):
+            var bytes = len(self.here[2 * l + part]) // self.slots
+            var source = self.there[2 * l + part].create_sub_buffer[DType.uint8](expert * bytes, bytes)
+            self.here[2 * l + part].create_sub_buffer[DType.uint8](slot * bytes, bytes).enqueue_copy_from(source)
+
+    def counters(self) raises -> Counters:
+        var state = self.state_now()
         var out = Counters()
         for l in range(self.layers):
             out.needed += Int(state[l * STATE_WIDTH + TOTAL_NEED])

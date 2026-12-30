@@ -1,7 +1,10 @@
 //! The server that programs made for OpenAI's API talk to.
 
 mod front;
+mod messages;
 pub mod openai;
+mod parts;
+mod responses;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;

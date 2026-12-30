@@ -4,7 +4,7 @@ from std.os.path import exists
 
 from base.json import *
 from base.system import *
-from device.nvidia import Gpu
+from device import Gpu
 from memory.layers import Memory
 from shared.agreed import ALL, VERSION, form_of
 
