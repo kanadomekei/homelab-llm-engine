@@ -15,6 +15,11 @@ from memory.stored import load, store
 from memory.vram import Vram
 
 
+def reads_between_points(layers: Layers, limit: Int) -> Int:
+    """The less RAM, the fewer return points a long prompt gets."""
+    return 1 + 32 * layers.one_point() // max(limit, 1)
+
+
 struct Conversations(Movable):
     var vram: Vram
     var ram: Ram
@@ -24,7 +29,7 @@ struct Conversations(Movable):
 
     def __init__(out self, var layers: Layers, limit: Int, var disk: Disk):
         self.tail = TAIL if layers.fixed and limit else 0
-        self.sparse = 1 + 32 * layers.one_point() // max(limit, 1)
+        self.sparse = reads_between_points(layers, limit)
         self.vram = Vram(layers^)
         self.ram = Ram(limit)
         self.disk = disk^
@@ -44,16 +49,18 @@ struct Conversations(Movable):
 
     # Taking turns
 
-    def pause(mut self) raises -> Bool:
-        """Puts the conversation in VRAM away for a while, so that another one can go on. False if there is too little RAM for it: it stays."""
-        if self.ram.needs(self.vram) > self.ram.limit // 2:  # the other one needs some too
+    def pause(mut self, other: Int = 0) raises -> Bool:
+        """Puts the conversation in VRAM away for a while, so that another one can go on. False if there is too little RAM for both: it stays.
+        `other`: the tokens of the other one's question, if that has not begun yet. Those put away go on in the same order (`resume`)."""
+        if not self.ram.has_room_for_both(self.vram, other):
             return False
-        self.ram.keep(self.vram)
+        self.ram.keep_waiting(self.vram)
         self.vram.leave()
         return True
 
     def resume(mut self, ids: List[Int], asked: Int) raises -> Int:
-        """`recall` for one that was put away while its answer was being written. Its question has the first `asked` tokens."""
+        """`recall` for the one that was put away first. Its question has the first `asked` tokens."""
+        self.ram.next_goes_on()
         var at = self.recall(ids)
         self.vram.now.asked = asked
         return at

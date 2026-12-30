@@ -59,12 +59,14 @@ struct Kept[Saved: Copyable & Deinitable](Copyable, Movable):
     var asked: Int  # where its last question ended
     var saved: Self.Saved
     var points: List[Point[Self.Saved]]
+    var waits: Int  # its answer goes on later: the lowest number first. 0 if it has none
 
     def __init__(out self, var tokens: List[Int], asked: Int, var saved: Self.Saved, var points: List[Point[Self.Saved]]):
         self.tokens = tokens^
         self.asked = asked
         self.saved = saved^
         self.points = points^
+        self.waits = 0
 
 
 struct Found(Copyable, Movable):
