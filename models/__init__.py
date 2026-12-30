@@ -1,4 +1,4 @@
-"""The models the engine can run. Each file in families/ puts one together from our parts in parts/ and MAX's, with a GGUF file's weights;
+"""The models the engine can run. Each file in families/ puts one together from our parts in graph/ and MAX's, with a GGUF file's weights;
 `python -m models` saves it for the engine. Which family a file belongs to says format/families.json."""
 
 from importlib import import_module

@@ -5,10 +5,10 @@ from std.sys import argv, exit
 from base.json import *
 from base.system import read_text
 from front.service import ending, failure, message
-from kernels.products import weights
+from shared import forms
 from runtime.experts import Counters
 from text.pieces import Says
-from shared.agreed import bytes_of_16
+from shared.agreed import bytes_of_16, form_of
 from shared.cache_state import MAX_EXPERTS, PENDING, STATE_WIDTH
 from text.families.known import family_of
 
@@ -27,10 +27,10 @@ def main() raises:
 
     say(STATE_WIDTH == PENDING + MAX_EXPERTS, "the cache's state")
     for name in agreed["kernel_forms"].keys[]:
-        say(weights.known_form(name), "the kernels read " + name)
+        say(forms.known_form(name), "the kernels read " + name)
 
     def size[name: StaticString]() {mut wrong}:
-        var right = weights._packed(16, weights.FormOf[name].BITS) == bytes_of_16(name)
+        var right = forms._packed(16, forms.FormOf[name].BITS) == bytes_of_16(name)
         wrong += Int(not right)
         print("OK  " if right else "FAIL", "the size of", name)
 
@@ -39,6 +39,10 @@ def main() raises:
     size["q4_k"]()
     size["nvfp4"]()
     size["q8_0"]()
+    comptime for i in range(forms.KINDS):
+        comptime B = forms.BlocksOf[i]
+        var form = form_of(B.GGUF)
+        say(form.weights == B.WEIGHTS and form.bytes == B.BYTES and bytes_of_16(form.read_as) == forms._packed(16, B.Packed.BITS), String("GGUF's form ", B.GGUF))
     for style in names(agreed["styles"]):
         _ = family_of(style)
     say(True, "families")

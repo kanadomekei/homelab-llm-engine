@@ -278,7 +278,7 @@ mod tests {
             let folder = place.iter().next().unwrap().to_str().unwrap();
             for line in fs::read_to_string(&file).unwrap().lines() {
                 let used = line.strip_prefix("from ").and_then(|rest| rest.split(['.', ' ']).next()).unwrap_or("base");
-                if engine.join(used).is_dir() {
+                if !used.is_empty() && engine.join(used).is_dir() {
                     assert!(may_use(folder).contains(&used), "{} uses {used}", place.display());
                 }
             }
@@ -292,9 +292,9 @@ mod tests {
             let place = file.strip_prefix(&kernels).unwrap().to_str().unwrap().to_string();
             let text = fs::read_to_string(&file).unwrap();
             let uses = |what: &str| text.lines().any(|line| !line.trim_start().starts_with('#') && line.contains(what));
-            if !place.starts_with("nvidia/") {
+            if !place.starts_with("device/nvidia/") {
                 assert!(!uses("inlined_assembly") && !uses("compute.mma"), "{place} has instructions of one maker's GPUs");
-                assert!(["device.mojo", "products/bytes.mojo"].contains(&place.as_str()) || !uses("nvidia."), "{place} uses kernels/nvidia/ itself");
+                assert!(place == "device/__init__.mojo" || !uses("nvidia."), "{place} uses kernels/device/nvidia/ itself");
             }
         }
     }

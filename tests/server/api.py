@@ -5,9 +5,11 @@ Usage: pixi run serve    and then, in another terminal,    pixi run test-server 
 
 import http.client
 import json
+import re
 import sys
 import threading
 import time
+from os.path import commonprefix
 
 import openai
 
@@ -333,6 +335,29 @@ def next_one(name):
     check(name, time.time() - start < 3, f"{time.time() - start:.2f} s until the next")
 
 
+# two answers take turns: a short question does not wait for a long answer, which stays what it was
+long = "Write a long story about a lighthouse keeper."
+ask(long, max_tokens=1, **brief)  # so that both find the same tokens in memory
+once = ask(long, max_tokens=700, **brief).choices[0].message
+results.clear()
+beside = threading.Thread(
+    target=lambda: results.append(ask(long, max_tokens=700, **brief).choices[0].message)
+)
+beside.start()
+time.sleep(1)
+start = time.time()
+short = ask("What is 8 plus 1? Only the number.", max_tokens=300, **brief).choices[0].message.content
+check(
+    "a short question beside a long answer",
+    "9" in short and beside.is_alive(),
+    f"{time.time() - start:.1f} s",
+)
+beside.join()
+same = len(commonprefix([once.content or "", results[0].content or ""]))
+check(
+    "and the long answer stays the same", once.content == results[0].content, f"{same} letters are the same"
+)
+
 next_one("a client that leaves a stream stops its answer")
 try:
     ask("Write a very long story about the sea.", timeout=1.5)
@@ -348,7 +373,19 @@ refused(
 )
 refused("an unknown tool", 400, tools=tools, tool_choice={"type": "function", "function": {"name": "g"}})
 refused("an unknown form", 400, response_format={"type": "xml"})
-broken = {"name": "x", "schema": {"type": "string", "pattern": "a+"}}
+limits = {"type": "string", "pattern": "^[A-Z][a-z]{2,9}-[0-9]{3}$"}
+schema = {
+    "type": "object",
+    "properties": {"code": limits, "rating": {"type": "integer", "minimum": 7, "maximum": 9}},
+}
+schema |= {"required": ["code", "rating"], "additionalProperties": False}
+form = {"type": "json_schema", "json_schema": {"name": "x", "schema": schema}}
+text = ask("Rate the film Alien from 1 to 5.", response_format=form, max_tokens=2000, **brief)
+text = text.choices[0].message.content
+made = json.loads(text)
+ok = re.search(limits["pattern"], made["code"]) and 7 <= made["rating"] <= 9
+check("a pattern and a range", ok, text)
+broken = {"name": "x", "schema": {"type": "string", "pattern": "a(?=b)"}}
 refused(
     "a schema with something unknown", 400, response_format={"type": "json_schema", "json_schema": broken}
 )
@@ -381,6 +418,41 @@ def raw(method, path, body=None, **headers):
     r = c.getresponse()
     return r.status, r.read().decode()
 
+
+def other(path, **body):
+    """Through another API than OpenAI's older one."""
+    status, said = raw("POST", path, json.dumps({"model": model} | body), Content_Type="application/json")
+    return status, json.loads(said)
+
+
+hill = "日本で一番高い山は何ですか？一言で答えてください。"
+status, said = other("/v1/messages", max_tokens=3000, messages=[{"role": "user", "content": hill}])
+text = "".join(b.get("text", "") for b in said.get("content", []))
+check("Anthropic's API", status == 200 and "富士" in text and said["stop_reason"] == "end_turn", text or said)
+weather = tools[0]["function"]
+described = {"name": "weather", "description": weather["description"], "input_schema": weather["parameters"]}
+status, said = other(
+    "/v1/messages",
+    max_tokens=3000,
+    messages=[{"role": "user", "content": "What is the weather in Oslo today?"}],
+    tools=[described],
+    tool_choice={"type": "any"},
+)
+calls = [b for b in said.get("content", []) if b["type"] == "tool_use"]
+check("a call in it", calls and "Oslo" in calls[0]["input"].get("city", ""), calls or said)
+status, said = other("/v1/responses", input=hill)
+text = "".join(c["text"] for o in said.get("output", []) if o["type"] == "message" for c in o["content"])
+check("OpenAI's newer API", status == 200 and "富士" in text and said["status"] == "completed", text or said)
+status, said = other(
+    "/v1/responses",
+    input="What is the weather in Oslo today?",
+    tools=[{"type": "function"} | weather],
+    tool_choice="required",
+)
+calls = [o for o in said.get("output", []) if o["type"] == "function_call"]
+check("a call in that", calls and "Oslo" in calls[0]["arguments"], calls or said)
+stats = json.loads(raw("GET", "/stats")[1])
+check("what the engine has done", "answers" in json.dumps(stats), stats)
 
 asked = json.dumps({"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1})
 check(

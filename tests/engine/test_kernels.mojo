@@ -1,6 +1,6 @@
 """Whether each form of weights gives the right products on the GPU: random numbers, against a plain calculation on the CPU.
 
-A new form in kernels/products/weights.mojo needs its line in `plain`, written from the form's description and not from the kernel.
+A new form in shared/forms/ needs its line in `plain`, written from the form's description and not from the kernel.
 """
 
 from kernels.device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
@@ -9,9 +9,10 @@ from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
 from kernels.pointers import as_imm, as_mut
 from kernels.device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
-from kernels.products.numbers import _rounded, _swiglu
+from kernels.products.matrix import Matrix, Rows
+from kernels.products.numbers import Activation, ActivationOf, _rounded
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
-from kernels.products.weights import ADDED, FormOf, TIMES, Weights
+from shared.forms import ADDED, FormOf, TIMES, Weights
 from max.gpu import block_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.math import exp
@@ -26,23 +27,20 @@ comptime F = DType.float32
 comptime K = 4  # rows of work for each token, where they are shuffled as for experts
 
 
-def many[Form: Weights, SHUFFLED: Int, GATED: Bool, ACT: StaticString](
+def many[Form: Weights, n: Int, k: Int, SHUFFLED: Int, GATED: Bool, ACT: StaticString](
     y: MutPointer[Float32, MutUntrackedOrigin],
     whole: ImmPointer[UInt8, ImmUntrackedOrigin],
     w: ImmPointer[UInt8, ImmUntrackedOrigin],
     bias: ImmPointer[Float32, ImmUntrackedOrigin],
     order: ImmPointer[UInt32, ImmUntrackedOrigin],
     rows: Int32,
-    n: Int32,
-    k: Int32,
 ):
-    var tiles = Int(n) // TILE
+    var tiles = n // TILE
     var start = Int(block_idx.x) // tiles * TILE_ROWS
-    var scales = w.unsafe_offset(Int(n) * Int(k) * Form.BITS // 8).unsafe_bitcast[Float16]()
-    _product_tile[Form, SHUFFLED, GATED, ACT](y, whole, _rounded(Int(k)), w, scales, start, min(Int(rows) - start, TILE_ROWS), Int(block_idx.x) % tiles, Int(n), Int(k), bias, order)
+    _product_tile[GATED=GATED, Act=ActivationOf[ACT]](y, whole, Matrix[Form, n, k](w, 0, bias, 0), Rows[SHUFFLED](start, min(Int(rows) - start, TILE_ROWS), order), Int(block_idx.x) % tiles)
 
 
-def one[Form: Weights](
+def one[Form: Weights, n: Int, k: Int](
     y: MutPointer[Float32, MutUntrackedOrigin],
     x: ImmPointer[Float32, ImmUntrackedOrigin],
     whole: ImmPointer[UInt8, ImmUntrackedOrigin],
@@ -50,15 +48,14 @@ def one[Form: Weights](
     bias: ImmPointer[Float32, ImmUntrackedOrigin],
     order: ImmPointer[UInt32, ImmUntrackedOrigin],
     rows: Int32,
-    n: Int32,
-    k: Int32,
 ):
+    var matrix = Matrix[Form, n, k](w, 0, bias, 0)
+    var work = Rows[K](0, Int(rows), order)
     comptime if Form.FLOATS:
         var ready = unsafe_stack_allocation[1, Float32, address_space=.shared]()
-        var scales = w.unsafe_offset(Int(n) * Int(k) * Form.BITS // 8).unsafe_bitcast[Float16]()
-        _gemv_floats[Form, False, SHUFFLED=K](y, x, w, scales, 0, Int(rows), Int(block_idx.x), Int(n), Int(k), ready.unsafe_origin_cast[MutUntrackedOrigin](), order)
+        _gemv_floats[False](y, x, matrix, work, Int(block_idx.x), ready.unsafe_origin_cast[MutUntrackedOrigin]())
     else:
-        _gemv_whole[Form, K](y, whole, _rounded(Int(k)), w, 0, Int(rows), Int(block_idx.x), Int(n), Int(k), bias, order)
+        _gemv_whole(y, whole, matrix, work, Int(block_idx.x))
 
 
 struct Chance:
@@ -186,7 +183,7 @@ def check[what: StaticString](ctx: DeviceContext) raises -> Bool:
     var gb = on_gpu(ctx, bias)
     var go = on_gpu(ctx, order)
     var gwhole = ctx.enqueue_create_buffer[DType.uint8](TOKENS * _rounded(k))
-    _round[False, "silu", k](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, False, ctx)
+    _round[k](gwhole.unsafe_ptr(), gx.unsafe_ptr().as_imm(), gx.unsafe_ptr().as_imm().unsafe_bitcast[Int32](), TOKENS, False, ctx)
     var whole = back(ctx, gwhole)
 
     # What should come out: from the rounded input, and for one token's floats from the input itself
@@ -222,26 +219,26 @@ def check[what: StaticString](ctx: DeviceContext) raises -> Bool:
 
     # Many tokens
     var y = ctx.enqueue_create_buffer[F](ROWS * n)
-    ctx.enqueue_function[many[Form, K, False, "silu"]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        Int32(ROWS), Int32(n), Int32(k), grid_dim=n // TILE * ((ROWS + TILE_ROWS - 1) // TILE_ROWS), block_dim=TILE_THREADS)
+    ctx.enqueue_function[many[Form, n, k, K, False, "silu"]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        Int32(ROWS), grid_dim=n // TILE * ((ROWS + TILE_ROWS - 1) // TILE_ROWS), block_dim=TILE_THREADS)
     var off_many = far(ctx, y, right[0], sizes)
     var products = back(ctx, y)
     # One token at a time
     y.enqueue_fill(0)
-    ctx.enqueue_function[one[Form]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        Int32(ROWS), Int32(n), Int32(k), grid_dim=n // MOE_TILE, block_dim=MOE_THREADS)
+    ctx.enqueue_function[one[Form, n, k]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        Int32(ROWS), grid_dim=n // MOE_TILE, block_dim=MOE_THREADS)
     var off_one = far(ctx, y, right[1 if Form.FLOATS else 0], sizes)
     # With the activation: in steps of the 8-bit result, and from the products just checked, which are not rounded another time
     var off_gated = Float32(0)
     comptime for act in range(4):
         var joined = ctx.enqueue_create_buffer[F](ROWS * _rounded(n // 2) // 4)
-        ctx.enqueue_function[many[Form, K, True, ACT[act]]](joined.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-            Int32(ROWS), Int32(n), Int32(k), grid_dim=n // TILE * ((ROWS + TILE_ROWS - 1) // TILE_ROWS), block_dim=TILE_THREADS)
+        ctx.enqueue_function[many[Form, n, k, K, True, ACT[act]]](joined.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gwhole.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gb.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), go.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+            Int32(ROWS), grid_dim=n // TILE * ((ROWS + TILE_ROWS - 1) // TILE_ROWS), block_dim=TILE_THREADS)
         var got = back(ctx, joined)
         var bytes = got.unsafe_ptr().unsafe_bitcast[Int8]()
         for row in range(ROWS):
             for c in range(n // 2):
-                var should = _swiglu[ACT[act]](SIMD[F, 8](products[row * n + c]), SIMD[F, 8](products[row * n + n // 2 + c]))[0]
+                var should = ActivationOf[ACT[act]].joined(SIMD[F, 8](products[row * n + c]), SIMD[F, 8](products[row * n + n // 2 + c]))[0]
                 var by = got[row * _rounded(n // 2) // 4 + n // 2 // 4 + c // 32 * 2]
                 var step = Float32(bytes[unsafe_offset=row * _rounded(n // 2) + c])
                 var off = abs(step - should / by) if by != 0 else abs(step) + abs(should)  # 32 zeros have no scale
@@ -267,8 +264,8 @@ def time[what: StaticString](ctx: DeviceContext) raises:
         ctx.synchronize()
         var t = perf_counter_ns()
         for _ in range(10):
-            ctx.enqueue_function[many[Form, 0, False, "silu"]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[Float32]().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[UInt32]().unsafe_origin_cast[ImmUntrackedOrigin](),
-                Int32(2048), Int32(N), Int32(N), grid_dim=N // TILE * (2048 // TILE_ROWS), block_dim=TILE_THREADS)
+            ctx.enqueue_function[many[Form, N, N, 0, False, "silu"]](y.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gw.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[Float32]().unsafe_origin_cast[ImmUntrackedOrigin](), gx.unsafe_ptr().as_imm().unsafe_bitcast[UInt32]().unsafe_origin_cast[ImmUntrackedOrigin](),
+                Int32(2048), grid_dim=N // TILE * (2048 // TILE_ROWS), block_dim=TILE_THREADS)
         ctx.synchronize()
         if turn > 4:
             best = min(best, Float64(perf_counter_ns() - t) / 1e7)

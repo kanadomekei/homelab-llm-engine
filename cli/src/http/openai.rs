@@ -222,7 +222,7 @@ impl Answer {
 
     /// Whether one of the texts has come that end it.
     pub fn is_enough(&self) -> bool {
-        self.stop.found
+        self.stop.found.is_some()
     }
 
     fn object(&self, kind: &str, choices: Value, usage: Option<&Value>) -> Value {
@@ -246,7 +246,7 @@ impl Answer {
 
     /// Takes what is new, and returns the stream's part for it.
     pub fn add(&mut self, said: Said) -> Option<Value> {
-        if self.stop.found {
+        if self.is_enough() {
             return None;
         }
         let delta = match said {
@@ -288,7 +288,7 @@ impl Answer {
             self.text += &left;
             out.push(self.change(json!({"content": left}), None));
         }
-        self.reason = match end.complete || self.stop.found {
+        self.reason = match end.complete || self.is_enough() {
             true if self.calls.is_empty() => "stop",
             true => "tool_calls",
             false => "length",
@@ -297,7 +297,9 @@ impl Answer {
             "prompt_tokens": end.prompt, "completion_tokens": end.written, "total_tokens": end.prompt + end.written,
             "prompt_tokens_details": {"cached_tokens": end.reused},
         });
-        out.push(self.change(json!({}), Some(self.reason)));
+        let mut last = self.change(json!({}), Some(self.reason));
+        last["choices"][0]["stop_reason"] = self.stop.found.clone().into();
+        out.push(last);
         if self.count {
             out.push(self.object("chat.completion.chunk", json!([]), Some(&self.usage)));
         }
@@ -319,28 +321,32 @@ impl Answer {
         if !self.thinking.is_empty() {
             message["reasoning_content"] = self.thinking.clone().into();
         }
-        self.object("chat.completion", json!([{"index": 0, "message": message, "finish_reason": self.reason}]), Some(&self.usage))
+        self.object(
+            "chat.completion",
+            json!([{"index": 0, "message": message, "finish_reason": self.reason, "stop_reason": self.stop.found}]),
+            Some(&self.usage),
+        )
     }
 }
 
 /// Hands an answer on until one of the texts `stops` appears in it.
 struct StopText {
     stops: Vec<String>,
-    kept: String, // a stop text may have begun here
-    found: bool,
+    kept: String,          // a stop text may have begun here
+    found: Option<String>, // the one that did
     longest: usize,
 }
 
 impl StopText {
     fn new(stops: Vec<String>) -> StopText {
         let longest = stops.iter().map(|s| s.len() - 1).max().unwrap_or(0);
-        StopText { stops, kept: String::new(), found: false, longest }
+        StopText { stops, kept: String::new(), found: None, longest }
     }
 
     fn add(&mut self, new: &str) -> String {
         let mut text = std::mem::take(&mut self.kept) + new;
-        if let Some(end) = self.stops.iter().filter_map(|s| text.find(s)).min() {
-            self.found = true;
+        if let Some((end, stop)) = self.stops.iter().filter_map(|s| Some((text.find(s)?, s))).min_by_key(|(end, _)| *end) {
+            self.found = Some(stop.clone());
             text.truncate(end);
             return text;
         }
@@ -447,7 +453,7 @@ mod tests {
             let mut stop = StopText::new(stops.iter().map(|s| s.to_string()).collect());
             let mut out = String::new();
             for piece in pieces {
-                if !stop.found {
+                if stop.found.is_none() {
                     out += &stop.add(piece);
                 }
             }

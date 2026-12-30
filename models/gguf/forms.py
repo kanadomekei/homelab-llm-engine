@@ -1,6 +1,6 @@
 """The forms that weights have in GGUF files, as NumPy arrays: to plain numbers, and to what our GPU operations read (`PACK`).
 
-format/weights.json lists them, for the engine too (engine/runtime/weights.mojo).
+format/weights.json lists them, for the engine too (shared/forms/).
 """
 
 import numpy as np
@@ -202,5 +202,5 @@ PACK = {"q4_0": pack, "q4_k": pack_k, "mxfp4": pack_mx, "nvfp4": pack_nv}
 
 def pack_expert(raw, kind):
     """The rows of an expert's matrix as `expert_cache.moe` reads them, in the form that format/weights.json names. The engine does the
-    same (engine/runtime/weights.mojo)."""
+    same (shared/forms/)."""
     return PACK[kind](raw) if kind in PACK else pack_8(raw, kind)

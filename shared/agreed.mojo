@@ -1,7 +1,7 @@
 """Made by `pixi run agree` from the files in format/, which say what all this is. Change it there."""
 
 comptime VERSION = 8  # of prepared models
-comptime ENGINE_SETTINGS = ["data", "prepared", "measure", "length", "vram", "keep", "disk", "spec"]
+comptime ENGINE_SETTINGS = ["data", "prepared", "measure", "length", "vram", "keep", "disk", "spec", "chunk"]
 comptime ALL = "all"  # a kind of memory
 comptime WINDOW = "window"  # a kind of memory
 comptime FIXED = "fixed"  # a kind of memory

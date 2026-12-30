@@ -42,6 +42,22 @@ struct Conversations(Movable):
         """Writes up to `most` conversations to the SSD that are new there, and returns how many that were."""
         return store(self.vram, self.ram, self.disk, most)
 
+    # Taking turns
+
+    def pause(mut self) raises -> Bool:
+        """Puts the conversation in VRAM away for a while, so that another one can go on. False if there is too little RAM for it: it stays."""
+        if self.ram.needs(self.vram) > self.ram.limit // 2:  # the other one needs some too
+            return False
+        self.ram.keep(self.vram)
+        self.vram.leave()
+        return True
+
+    def resume(mut self, ids: List[Int], asked: Int) raises -> Int:
+        """`recall` for one that was put away while its answer was being written. Its question has the first `asked` tokens."""
+        var at = self.recall(ids)
+        self.vram.now.asked = asked
+        return at
+
     # Going back
 
     def recall(mut self, ids: List[Int]) raises -> Int:
@@ -127,3 +143,24 @@ struct Conversations(Movable):
             if self.ram.limit:
                 self.ram.make_room(self.vram, self.vram.layers.bytes(self.vram.layers.near, place[0], place[1]))
                 self.vram.now.points.append(self.vram.new_point(place[0], place[1]))
+
+    def held(self) -> ref[self.vram.now.held] List[Int]:
+        """The tokens that are in VRAM."""
+        return self.vram.now.held
+
+    def written(mut self, ids: Span[Int, _], start: Int):
+        """After `overwrite`: these tokens are there now. If there is a gap before them, what comes after it cannot be reused."""
+        if len(self.vram.now.held) == start:
+            self.vram.now.held.extend(ids)
+
+    # Trying tokens that may turn out wrong
+
+    def can_undo_for_free(self) -> Bool:
+        return not self.vram.layers.fixed
+
+    def mark(mut self) raises:
+        self.vram.mark()
+
+    def take_back(mut self, right: Int) raises -> Int:
+        """Of the tokens since `mark` only the first `right` were right. Returns how many of those must be read again."""
+        return self.vram.take_back(right)

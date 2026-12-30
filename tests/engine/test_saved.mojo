@@ -33,13 +33,13 @@ def main() raises:
         e.past.forget()
         e.past.disk = Disk(folder, identity)
 
-    def check(name: String, ids: List[Int], to_read: Int) raises {mut e, mut checks, imm some}:
+    def check(name: String, ids: List[Int], to_read: Int, places: List[Int] = []) raises {mut e, mut checks, imm some}:
         """Asks this now, and compares with reading all of it, which the SSD must not help with."""
         var one = Talk(ids.copy(), some.copy())
         var ours = follow(e, one, again=False)
         var usual = e.past.disk.files.copy()
         e.past.disk.files.clear()
-        var whole = follow(e, one, again=True)
+        var whole = in_the_same_pieces(e, one, places) if len(places) else follow(e, one, again=True)
         e.about.chunk = 300
         var others = follow(e, one, again=True)
         e.about.chunk = CHUNK
@@ -58,13 +58,16 @@ def main() raises:
     checks.say(follow(e, talk, again=False, keep=False).read == max(tail, 1), "the same prompt needs no reading")
     checks.say(e.past.store() == 0, "and is not written once more")
     start_again()
-    check("its next question", next_one, len(question))
+    var fixed = Bool(e.past.vram.layers.fixed)  # then all can be read in the same pieces, to be the same bit for bit
+    var pieces_one = after(e, talk, len(next_one)) if fixed else List[Int]()
+    var pieces_two = after(e, talk_2, len(next_two)) if fixed else List[Int]()
+    check("its next question", next_one, len(question), pieces_one)
 
     # the conversation that is in VRAM when another one comes from the SSD must go to RAM
     start_again()
     _ = follow(e, talk_2, again=False, keep=False)
     checks.say(follow(e, Talk(next_one.copy(), []), again=False, keep=False).read == len(question), "from the SSD, while another one is in VRAM")
-    check("and back to that one", next_two, len(question))
+    check("and back to that one", next_two, len(question), pieces_two)
 
     # both are written, also the one that is only in RAM
     start_again()
@@ -74,7 +77,7 @@ def main() raises:
     checks.say(len(e.past.disk.files) == 2, "and they are known at once")
     start_again()
     checks.say(len(e.past.disk.files) == 2, "both are there")
-    check("the one that was in RAM", next_two, len(question))
+    check("the one that was in RAM", next_two, len(question), pieces_two)
 
     # where the instructions end that two conversations have in common
     var same = List[Int](Span(talk.prompt)[:2400])
@@ -84,7 +87,8 @@ def main() raises:
     _ = e.past.store()
     start_again()
     var third = plus(same, List[Int](Span(talk.prompt)[2600:2700]))
-    check("a third one with the same beginning", third, len(third) - common(plus(same, question), third))
+    var alike = common(plus(same, question), third)
+    check("a third one with the same beginning", third, len(third) - alike, with_a_beginning(e, alike, len(third)) if fixed else List[Int]())
 
     # an answer that is left out of the next question: what the window's layers know is cut short before it is written
     start_again()

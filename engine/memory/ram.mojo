@@ -48,13 +48,18 @@ struct Ram(Movable):
         while len(vram.now.points) > 1 and self.used(vram) + new > self.limit:
             _ = vram.now.points.pop(vram.now.closest_point())
 
-    def keep(mut self, mut vram: Vram, beside: Int = 0) raises:
-        """Saves the conversation in VRAM, in the place of its older states. `beside`: bytes that somebody else will add right after it."""
+    def needs(self, vram: Vram) -> Int:
+        """Bytes, to save the conversation in VRAM."""
         ref layers = vram.layers
-        var n = len(vram.now.held)
-        var bytes = layers.bytes(layers.far, 0, n)
+        var bytes = layers.bytes(layers.far, 0, len(vram.now.held))
         for place in vram.now.last_points():
             bytes += layers.bytes(layers.near, place[0], place[1])
+        return bytes
+
+    def keep(mut self, mut vram: Vram, beside: Int = 0) raises:
+        """Saves the conversation in VRAM, in the place of its older states. `beside`: bytes that somebody else will add right after it."""
+        var n = len(vram.now.held)
+        var bytes = self.needs(vram)
         if bytes > self.limit:
             return
         for i in range(len(self.kept) - 1, -1, -1):

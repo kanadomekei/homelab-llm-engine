@@ -18,7 +18,7 @@ from std.memory import unsafe_stack_allocation
 from std.sys.info import is_nvidia_gpu
 from std.utils import StaticTuple
 
-from ..attention.scores import Scores
+from ...attention.scores import Scores
 
 comptime HIDDEN = Float32(-1e30)  # the score of a position that a token must not see
 comptime MANY_ROWS = 64  # queries of a block, if there are many tokens

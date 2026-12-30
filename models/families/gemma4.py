@@ -10,7 +10,7 @@ from max.nn import Module
 from max.nn.norm import rms_norm
 from max.tensor import Tensor
 
-from models.gguf.weights import Weights, stacked
+from models.gguf.weights import Weights
 from models.graph.definition import Definition
 from models.graph.memories import ALL, WINDOW, Memory
 from models.graph.modules import CachedExperts, Dense, Linear, norm
@@ -153,8 +153,8 @@ class Gemma4(Definition):
             )
             out.as_it_is(name + "attention.out", blk + "attn_output.weight")
             out.norms(name + "attention.norms", *(f"{blk}attn_{m}_norm.weight" for m in "qk"), eps=c.eps)
-            for ours, files in ("gate_up", ("ffn_gate", "ffn_up")), ("down", ("ffn_down",)):
-                out[f"{name}dense.{ours}"] = stacked(f, *(f"{blk}{n}.weight" for n in files))
+            gate_up = [f"{blk}ffn_{m}.weight" for m in ("gate", "up")]
+            out.dense(name + "dense", gate_up, blk + "ffn_down.weight", as_it_is=True)
         return out
 
     def expert_files(self, l):

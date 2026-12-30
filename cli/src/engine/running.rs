@@ -9,6 +9,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
 
 use super::lines::{Failure, Said};
+use super::stats::Stats;
 use crate::prepare::models::Model;
 use crate::template::Template;
 
@@ -17,6 +18,7 @@ use crate::template::Template;
 pub struct About {
     pub length: u64,      // tokens a conversation can have
     pub thinking: String, // whether the model can do without it: "free", "always" or "fixed"
+    pub engine: Value,    // what it said of itself when it was ready; null if the server has it
 }
 
 /// How a question was taken.
@@ -36,7 +38,7 @@ pub enum Taken {
 impl About {
     pub fn parse(content: &str) -> Option<About> {
         let v: Value = serde_json::from_str(content).ok()?;
-        Some(About { length: v["length"].as_u64()?, thinking: v["thinking"].as_str()?.into() })
+        Some(About { length: v["length"].as_u64()?, thinking: v["thinking"].as_str()?.into(), engine: Value::Null })
     }
 }
 
@@ -53,6 +55,7 @@ pub struct Running {
     template: Template,
     input: Input,
     asking: Asking,
+    pub stats: Arc<Mutex<Stats>>,
     last_number: AtomicU64,
     ended: watch::Receiver<bool>,
 }
@@ -66,8 +69,16 @@ pub struct Question {
 }
 
 impl Running {
-    pub fn new(model: Model, about: About, template: Template, input: Input, asking: Asking, ended: watch::Receiver<bool>) -> Running {
-        Running { model, about, template, input, asking, last_number: AtomicU64::new(0), ended }
+    pub fn new(
+        model: Model,
+        about: About,
+        template: Template,
+        input: Input,
+        asking: Asking,
+        stats: Arc<Mutex<Stats>>,
+        ended: watch::Receiver<bool>,
+    ) -> Running {
+        Running { model, about, template, input, asking, stats, last_number: AtomicU64::new(0), ended }
     }
 
     pub fn alive(&self) -> bool {

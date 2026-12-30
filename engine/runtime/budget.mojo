@@ -5,7 +5,7 @@ what it needs, gives the rest to the experts, and tells MAX where to stop.
 """
 
 from base.system import MIB, read_text, set_variable
-from device.nvidia import CONTEXT, Gpu, SPARE
+from device import CONTEXT, Gpu, SPARE
 
 comptime LOST = 48 * MIB  # lost between the pieces
 comptime MANAGER = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_"

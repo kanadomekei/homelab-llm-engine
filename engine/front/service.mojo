@@ -10,7 +10,8 @@ One line is one message. In:
 
 Out:
 
-    ready {...}                  once, when the first question can come: "length", the tokens that a conversation can have
+    ready {...}                  once, when the first question can come: "length", the tokens that a conversation can have. The rest is for
+                                 people: "chunk" tokens are read at once, "slots" of the "experts" of each layer are in VRAM, and so on
     NUMBER begin {}              its turn has come
     NUMBER thinking "..."        what is written, bit by bit
     NUMBER answer "..."
@@ -31,14 +32,15 @@ A question has
                                  never more than three quarters of what can be written
     temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
 
-Questions wait for each other. There is one thread: it looks between two tokens whether something has come, which takes far less than a token.
+Two answers take turns, so that a short question need not wait for the end of a long answer: the conversation of the other one is in RAM
+meanwhile. More questions wait for these. There is one thread: it looks between two tokens whether something has come, which takes far less than a token.
 Examples of all these lines are in format/lines.txt. What others print goes to the second output, so that nothing gets between these lines.
 """
 
 from std.ffi import external_call
 
 from base.json import *
-from base.system import seconds, tenths
+from base.system import MIB, seconds, tenths
 from front.answering import Answering
 from front.question import Question, Refusal
 from runtime.engine import Engine
@@ -49,7 +51,10 @@ from text.tokenizer import Tokenizer
 
 comptime CAN_READ = 1  # POLLIN
 comptime QUIET = 60.0  # seconds without a question, after which conversations are saved
+comptime TURN = 2.0  # seconds, after which an answer lets another one go on
+comptime TOGETHER = 2  # so many answers take turns; the other questions wait
 comptime SELDOM = 300.0  # and between two such times: a long one has hundreds of MB
+comptime BROKEN = "the engine failed; its output says why"
 
 
 struct Pipe(Movable):
@@ -150,20 +155,33 @@ struct Waiting(Movable):
         self.question = question^
 
 
+struct Open(Movable):
+    """A question that is being answered."""
+
+    var number: String
+    var answering: Answering
+    var enough: Bool  # its answer can end here
+    var left: Bool  # nobody waits for it any more
+    var used: Counters  # the experts since its first token, in its own turns
+
+    def __init__(out self, var number: String, var answering: Answering):
+        self.number = number^
+        self.answering = answering^
+        self.enough = False
+        self.left = False
+        self.used = Counters()
+
+
 struct Service(Movable):
     var pipe: Pipe
     var queue: List[Waiting]
-    var now: String  # the number of the question that is being answered
-    var enough: Bool  # its answer can end here
-    var left: Bool  # nobody waits for it any more
+    var open: List[Open]  # the first one has its turn
     var length: Int
 
     def __init__(out self, length: Int):
         self.pipe = Pipe()
         self.queue = List[Waiting]()
-        self.now = ""
-        self.enough = False
-        self.left = False
+        self.open = List[Open]()
         self.length = length
 
     def look(mut self, tok: Tokenizer, wait: Int):
@@ -183,45 +201,85 @@ struct Service(Movable):
                 except refusal:
                     self.pipe.fail(number, 400, refusal.message, refusal.code)
             elif words[0] == "stop":
-                self.enough = self.enough or number == self.now
+                for i in range(len(self.open)):
+                    self.open[i].enough |= self.open[i].number == number
             elif words[0] == "leave":
-                self.left = self.left or number == self.now
+                for i in range(len(self.open)):
+                    self.open[i].left |= self.open[i].number == number
                 for i in range(len(self.queue) - 1, -1, -1):
                     if self.queue[i].number == number:
                         _ = self.queue.pop(i)
 
-    def answer(mut self, mut e: Engine, tok: Tokenizer, job: Waiting) raises:
+    def begin(mut self, mut e: Engine, tok: Tokenizer) raises:
+        """Gives the next question its first turn."""
+        var job = self.queue.pop(0)
         ref q = job.question
         self.pipe.send(job.number, "begin", new_object())
         var form = Form(q.form.value()) if q.form else Optional[Form]()
-        var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy(), q.thought)
-        var before = Counters()  # when the first token was there
+        try:
+            var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy(), q.thought)
+            self.open.insert(0, Open(job.number, a^))
+        except problem:
+            self.pipe.fail(job.number, 500, BROKEN)
+            raise problem^
 
-        def send(pieces: List[Piece]) {imm}:
-            var out = String()
-            for p in pieces:
-                out += message(job.number, String(p.kind), Value.of(p.text))
-            if out:
-                self.pipe.send(out)
+    def turn(mut self, mut e: Engine, tok: Tokenizer) raises:
+        """Goes on with the first answer until it is over, or until it is another one's turn."""
+        var since = seconds()
+        var before = e.experts.counters()
+        var alone = False  # there is no RAM to put it away
 
-        while not a.finished and not self.enough and not self.left and not self.pipe.over:
-            send(a.next(e, tok))
-            if len(a.written) == 1:
+        def count() raises {mut self, mut before, imm e}:
+            var now = e.experts.counters()
+            self.open[0].used.needed += now.needed - before.needed
+            self.open[0].used.copied += now.copied - before.copied
+            before = now^
+
+        while not (self.open[0].answering.finished or self.open[0].enough or self.open[0].left or self.pipe.over):
+            var others = len(self.open) > 1 or len(self.queue) > 0
+            if others and not alone and seconds() - since >= TURN:
+                alone = not self.open[0].answering.pause(e)
+                if not alone:
+                    count()
+                    if len(self.open) < TOGETHER and len(self.queue):
+                        self.begin(e, tok)
+                    else:
+                        var last = self.open.pop(0)
+                        self.open.append(last^)
+                        self.open[0].answering.resume(e)
+                    return
+            var pieces = self.open[0].answering.next(e, tok)
+            self.pipe.send(lines(self.open[0].number, pieces))
+            if len(self.open[0].answering.written) == 1:  # what reading needed does not count
                 before = e.experts.counters()
+                self.open[0].used = Counters()
             self.look(tok, 0)
+        count()
+        var done = self.open.pop(0)
+        self.end(tok, done)
+        if len(self.open) and not self.pipe.over:
+            self.open[0].answering.resume(e)
+
+    def end(mut self, tok: Tokenizer, mut done: Open) raises:
+        ref a = done.answering
         if a.stuck:  # only this question's fault: the engine goes on with the others
             print("a question failed:", a.stuck, flush=True)
-            self.pipe.fail(job.number, 500, String("the answer could not go on: ", a.stuck))
+            self.pipe.fail(done.number, 500, String("the answer could not go on: ", a.stuck))
             return
         var read = a.reading_ms()
         var each = a.token_ms()
-        if not self.left:
-            send(a.rest(tok))
-            var after = e.experts.counters()
-            var used = Counters(after.needed - before.needed, after.copied - before.copied)
-            self.pipe.send(job.number, "end", ending(a.complete, a.tokens(), a.reading.reused, len(a.written), read, each, used))
+        if not done.left:
+            self.pipe.send(lines(done.number, a.rest(tok)))
+            self.pipe.send(done.number, "end", ending(a.complete, a.tokens(), a.reading.reused, len(a.written), read, each, done.used))
         var new = a.tokens() - a.reading.reused
-        print(t"{a.tokens()} tokens, {new} new ones read in {tenths(read)} ms; {len(a.written)} written, {tenths(each)} ms each", "; the client left" if self.left else "", sep="", flush=True)
+        print(t"{a.tokens()} tokens, {new} new ones read in {tenths(read)} ms; {len(a.written)} written, {tenths(each)} ms each", "; the client left" if done.left else "", sep="", flush=True)
+
+
+def lines(number: String, pieces: List[Piece]) -> String:
+    var out = String()
+    for p in pieces:
+        out += message(number, String(p.kind), Value.of(p.text))
+    return out^
 
 
 def save_one(mut e: Engine) -> Bool:
@@ -238,6 +296,10 @@ def serve(mut e: Engine, tok: Tokenizer) raises:
     var s = Service(e.length)
     var about = new_object()
     about.put("length", e.length)
+    about.put("chunk", e.about.chunk)
+    about.put("slots", e.experts.slots)
+    about.put("experts", e.about.experts)
+    about.put("conversations_mib", e.past.ram.limit // MIB)
     s.pipe.send(String("ready ", about.json(), "\n"))
     var unsaved = False
     var saving = False  # one after the other, so that a question need not wait for all
@@ -251,22 +313,22 @@ def serve(mut e: Engine, tok: Tokenizer) raises:
         s.look(tok, patience)
         if len(s.queue) == 0:
             if unsaved and not s.pipe.over:
+                if not saving:
+                    e.save_usage()
                 saving = save_one(e)
                 unsaved = saving
                 saved_at = seconds()
             continue
         unsaved = True
         saving = False
-        var job = s.queue.pop(0)
-        s.now = job.number
-        s.enough = False
-        s.left = False
         try:
-            s.answer(e, tok, job)
+            s.begin(e, tok)
+            while len(s.open) and not s.pipe.over:
+                s.turn(e, tok)
         except problem:
             # a new engine is better than one that may stay broken. The CLI starts it
             print("the engine ends, as a question failed:", problem, flush=True)
-            s.pipe.fail(job.number, 500, "the engine failed; its output says why")
+            for i in range(len(s.open)):
+                s.pipe.fail(s.open[i].number, 500, BROKEN)
             e.past.vram.leave()  # unknown what is in VRAM; the conversations in RAM are whole
             return
-        s.now = ""

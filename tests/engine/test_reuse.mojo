@@ -27,12 +27,12 @@ def main() raises:
 
     var some = List[Int](Span(answer)[:48])
 
-    def check(name: String, first: List[Talk], ids: List[Int], answer: List[Int], to_read: Int, exact: Bool = False, cuts: List[Int] = []) raises {mut e, mut checks}:
+    def check(name: String, first: List[Talk], ids: List[Int], answer: List[Int], to_read: Int, exact: Bool = False, cuts: List[Int] = [], places: List[Int] = []) raises {mut e, mut checks}:
         var one = Talk(ids.copy(), answer.copy())
         e.about.chunk = 300
         var others = follow(e, one, again=True)
         e.about.chunk = CHUNK
-        var whole = follow(e, one, again=True, cuts=cuts)
+        var whole = in_the_same_pieces(e, one, places) if len(places) else follow(e, one, again=True, cuts=cuts)
         e.past.forget()
         for t in first:
             _ = follow(e, t, again=False, keep=False)
@@ -80,15 +80,41 @@ def main() raises:
         cuts = [(len(ones[i].prompt) - read) % CHUNK, known]
     if cuts[0] == 0:
         _ = cuts.pop(0)
+    var places = List[Int]()
     if e.past.vram.layers.fixed:  # it also stops shortly before the end of what it is given
         cuts.clear()
-    check("a third one with the same beginning", ones, plus(same, other), more, len(same) + len(other) - known, exact=not e.past.vram.layers.fixed, cuts=cuts)
-    print("     read in pieces up to", String(cuts))
+        places = with_a_beginning(e, known, len(same) + len(other))
+    check("a third one with the same beginning", ones, plus(same, other), more, len(same) + len(other) - known, exact=not e.past.vram.layers.fixed, cuts=cuts, places=places)
+    print("     read in pieces up to", String(cuts if len(cuts) else places))
     # its next question drops the words that began the answer, and the window has moved on when the second conversation begins
     var one_turn = Talk(prompt.copy(), short.copy())
     var next_turn = Talk(plus(List[Int](Span(prompt)[: len(prompt) - 3]), question), short.copy())
     var another_turn = Talk(plus(List[Int](Span(prompt)[: len(prompt) - 3]), second), short.copy())
     var twice: List[Talk] = [one_turn.copy(), next_turn.copy(), small.copy(), one_turn.copy(), another_turn.copy(), small.copy()]
     check("the same question in a third one", twice, prompt, more, max(tail, 3))
+    # two answers take turns: put away while it reads, and while it writes, one gives the same numbers as without
+    e.past.forget()
+    var whole = follow(e, Talk(prompt.copy(), more.copy()), again=True)
+    e.past.forget()
+    var r = Reading(e, prompt.copy())
+    var put_away = 0
+    while not r.next(e):
+        if put_away == 0:  # after the first piece
+            put_away += Int(e.past.pause())
+            _ = follow(e, talk_2, again=False, keep=False)
+            r.resume(e)
+    var turns = Followed()
+    turns.logits.append(List[Float32](e.runner.last_logits()))
+    var lost = 0
+    for i in range(len(more)):
+        if i in [1, 9]:
+            put_away += Int(e.past.pause())
+            _ = follow(e, talk_2, again=False, keep=False)
+            var all = plus(prompt, List[Int](Span(more)[: i + 1]))
+            lost += len(all) - 1 - e.past.resume(all, asked=len(prompt))
+        e.step(Span(more)[i : i + 1], len(prompt) + i)
+        turns.logits.append(List[Float32](e.runner.last_logits()))
+    var c = compare(turns, whole)
+    checks.say(put_away == 3 and lost == 0 and (c[2] or c[1] < 0.1), String("two answers in turns, put away ", put_away, " times: ", lost, " tokens lost, off by ", Float64(Int(c[1] * 1e4)) / 1e4, " - the same bit for bit" if c[2] else ""))
     print(e.past.used() // 1_000_000, "MB of conversations in RAM")
     checks.end()

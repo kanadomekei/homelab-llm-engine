@@ -1,6 +1,6 @@
 """Matrix products for many tokens on the GPU's matrix units (Tensor Cores), in 8-bit whole numbers.
 
-One instruction multiplies 16 rows of 32 numbers by 8 columns of 32: 4,096 pairs for a warp, where `dp4a` in ../products/one_token.mojo does 128.
+One instruction multiplies 16 rows of 32 numbers by 8 columns of 32: 4,096 pairs for a warp, where `dp4a` in ../../products/one_token.mojo does 128.
 Our weights and rounded inputs have one scale for every 32 numbers, so each instruction covers exactly one scale on either side.
 A block makes TILE rows by TILE columns of the result. It reads every weight once for all its rows, so memory is no longer what it waits for.
 
@@ -14,9 +14,10 @@ from max.gpu.compute.mma import ld_matrix
 from max.gpu.sync import barrier
 from std.memory import unsafe_stack_allocation
 
-from .instructions import mma_s8
-from ..products.numbers import _rounded, _swiglu, _write_rounded
-from ..products.weights import ADDED, Group, Scales, TIMES, Weights
+from .instructions import mma_s8, unknown
+from shared.forms import ADDED, Group, TIMES, Weights
+from ...products.matrix import Matrix, Rows
+from ...products.numbers import Activation, Silu, _rounded, _write_rounded
 
 comptime TILE_ROWS = 64  # rows (tokens) and columns of a block's piece of the result
 comptime TILE = 64
@@ -37,29 +38,19 @@ def _multiply(a: SIMD[DType.uint32, 4], b: SIMD[DType.uint32, 2]) -> SIMD[DType.
 
 @always_inline
 def _product_tile[
-    dtype: DType, //, Form: Weights, SHUFFLED: Int = 0, GATED: Bool = False, ACT: StaticString = "silu"
+    dtype: DType, Form: Weights, n: Int, k: Int, SHUFFLED: Int, //, GATED: Bool = False, Act: Activation = Silu
 ](
     dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     src: ImmPointer[UInt8, ImmUntrackedOrigin],
-    stride: Int,
-    weights: ImmPointer[UInt8, ImmUntrackedOrigin],
-    scales: Scales,
-    start: Int,
-    rows: Int,
+    matrix: Matrix[Form, n, k],
+    rows: Rows[SHUFFLED],
     tile: Int,
-    n: Int,
-    k: Int,
-    bias: ImmPointer[Float32, ImmUntrackedOrigin],
-    order: ImmPointer[UInt32, ImmUntrackedOrigin],
 ):
-    """Computes TILE output columns of `weights` ([n, k], in the given Form) times the `rows` tokens from `start`.
+    """Computes TILE output columns of `matrix` times some `rows` of `src`, which comes from `_round_kernel` in ../../products/one_token.mojo.
+    `k` is a multiple of 64, with Q4_K of 256.
 
-    `src` comes from `_round_kernel` in ../products/one_token.mojo, `stride` bytes a row. `k` is a multiple of 64, with Q4_K of 256.
-    `bias` holds a number to add to each output column, if Form.BESIDE is ADDED, or the one that multiplies them, if it is TIMES. It is not
-    read otherwise.
-    With SHUFFLED, row i of the result belongs to row `order[i] / SHUFFLED` of `src`. Otherwise `order` is not read.
     With GATED, the columns are half from the first and half from the second half of the `n`, and what is written is not the result
-    but the input of the next product: ACT joins the halves (`_swiglu`), and the numbers are rounded as `_round_kernel` does.
+    but the input of the next product: Act joins the halves, and the numbers are rounded as `_round_kernel` does.
     """
     comptime BITS = Form.BITS
     comptime LESS = Form.LESS
@@ -77,7 +68,11 @@ def _product_tile[
             return tile * HALF + c if c < HALF else n // 2 + tile * HALF + c - HALF
         return n0 + c
 
-    var groups = k // 32
+    # Did the compiler know how many there are, it would write out the loop over them: up to 25% slower (docs/log/zero-base.md).
+    var groups = unknown(k // 32)
+    var x_bytes = groups * 40  # of a row of `src`: `_rounded`
+    var w_bytes = groups * 4 * BITS  # of an output column's weights
+    var scales = matrix.scales()
     # In shared memory every half group of all rows lies together: then the 8 rows that `ld_matrix` reads at once are 128 bytes in a row.
     var xs = unsafe_stack_allocation[2 * DEPTH * (TILE_ROWS + TILE) * HALF_GROUP, UInt8, address_space=.shared, alignment=16]()
     var ws = xs.unsafe_offset(2 * DEPTH * TILE_ROWS * HALF_GROUP)
@@ -98,8 +93,8 @@ def _product_tile[
         row_major[DEPTH if LESS else 1, TILE if LESS else 1](),
     )
 
-    for first in range(start, start + rows, TILE_ROWS):
-        var left = start + rows - first  # when fewer than TILE_ROWS are left, the last one fills the rest and is not written
+    for first in range(rows.start, rows.end(), TILE_ROWS):
+        var left = rows.end() - first  # when fewer than TILE_ROWS are left, the last one fills the rest and is not written
         comptime RESULTS = WARP_ROWS * WARP_COLUMNS // 32
         var acc = SIMD[DType.float32, RESULTS](0)
 
@@ -114,10 +109,7 @@ def _product_tile[
                 var piece = tid * X_EACH + e
                 var g = part + piece % DEPTH
                 if g < groups:
-                    var at = first + min(piece // DEPTH, left - 1)
-                    comptime if SHUFFLED > 0:
-                        at = Int(order[unsafe_offset=at]) // SHUFFLED
-                    var row = src.unsafe_offset(at * stride)
+                    var row = src.unsafe_offset(rows.source(first + min(piece // DEPTH, left - 1)) * x_bytes)
                     comptime for h in range(2):
                         var a = row.unsafe_offset(g * 32 + h * HALF_GROUP).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
                         comptime for i in range(4):
@@ -131,7 +123,7 @@ def _product_tile[
                 if g < groups:
                     var column = column_of(piece // DEPTH)
                     comptime for h in range(BITS // 4):
-                        var b = weights.unsafe_offset(column * k * BITS // 8 + g * 4 * BITS + h * HALF_GROUP).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
+                        var b = matrix.weights.unsafe_offset(column * w_bytes + g * 4 * BITS + h * HALF_GROUP).unsafe_bitcast[UInt32]().unsafe_load[width=4, alignment=16]()
                         comptime for i in range(4):
                             w[8 * e + 4 * h + i] = b[i]
                     var two = Form.scale(scales, groups, column, g)
@@ -222,10 +214,10 @@ def _product_tile[
                         var c = warp_columns + 8 * j + lane % 4 * 2
                         var two = acc.slice[2, offset=m * WARP_COLUMNS // 2 + 4 * j + 2 * half]()
                         comptime if Form.BESIDE == ADDED:
-                            two[0] += bias[unsafe_offset=column_of(c)]
-                            two[1] += bias[unsafe_offset=column_of(c + 1)]
+                            two[0] += matrix.beside[unsafe_offset=column_of(c)]
+                            two[1] += matrix.beside[unsafe_offset=column_of(c + 1)]
                         comptime if Form.BESIDE == TIMES:
-                            two *= bias[]
+                            two *= matrix.beside[]
                         comptime if GATED:
                             xs.unsafe_bitcast[Float32]().unsafe_offset(r * TILE + c).unsafe_store[width=2, alignment=8](0, two)
                         else:
@@ -242,5 +234,5 @@ def _product_tile[
                     comptime for l in range(2):
                         gate = gate.insert[offset=4 * l](result.unsafe_offset(8 * i + 4 * l).unsafe_load[width=4, alignment=16]())
                         up = up.insert[offset=4 * l](result.unsafe_offset(HALF + 8 * i + 4 * l).unsafe_load[width=4, alignment=16]())
-                    x = x.insert[offset=8 * i](_swiglu[ACT](gate, up))
+                    x = x.insert[offset=8 * i](Act.joined(gate, up))
                 _write_rounded(dst.unsafe_bitcast[UInt8]().unsafe_offset((first + tid) * _rounded(n // 2)), n // 2, tile, x)

@@ -77,14 +77,15 @@ pixi run serve
 
 - 接続先は `http://127.0.0.1:8090/v1`。このPCの中からだけ使えます。環境変数 `ENGINE_API_KEY` を付けて起動すると、その鍵が必要になります。ブラウザで開いた、よそのWebページからの依頼は断ります。
 - **質問が来るまで、GPUもRAMも使いません。** 質問が来たら、書かれているモデル（`model`。名前の一部でもよい）でエンジンを起動します。別のモデルへの質問が来たら、書いている途中の答えを待ってから切り替えます。10分間質問がなければ、エンジンを止めてメモリを返します。
-- 使えるのは `/v1/models`（準備したモデルの一覧）と `/v1/chat/completions`（まとめて返す、少しずつ返す）。`/unload` にPOSTすると、すぐにエンジンを止めます。`/health` で、動いているモデルが分かります。
+- 使えるのは `/v1/models`（準備したモデルの一覧）と `/v1/chat/completions`（まとめて返す、少しずつ返す）。OpenAIの新しい形の `/v1/responses` と、Anthropicの形の `/v1/messages` でも、文章と道具の呼び出しが使えます（鍵は `x-api-key` でも渡せます。画像、`previous_response_id`、窓口の側で動く道具は使えません）。`/unload` にPOSTすると、すぐにエンジンを止めます。`/health` で、動いているモデルが分かります。`/stats` で、起動してからの速さ、使い回した会話の量、エキスパートがVRAMにあった割合が分かります。
+- **短い質問は、長い答えの終わりを待ちません。** 2つの答えが2秒ずつ交代します（待っている会話はRAMに置くので、RAMが足りないときは交代しません）。3つ目からは順番を待ちます。
 - `pixi run serve gpt-oss` のようにモデルを書くと、すぐに起動し、そのモデルだけを動かし続けます。依頼に書かれたモデル名は見ません。
-- **道具の呼び出し**（`tools`、`tool_choice`）と、**決まった形の答え**（`response_format` の `json_object` と `json_schema`）が使えます。JSONの形のうち、`pattern` や `minimum` などは未対応で、使うと理由を付けて断ります。空の `enum` のように、どんな答えも合わない形も断ります。
+- **道具の呼び出し**（`tools`、`tool_choice`）と、**決まった形の答え**（`response_format` の `json_object` と `json_schema`）が使えます。JSONの形では、数の範囲（`minimum` など。範囲の端は整数）と `pattern`（先読み `(?=…)` などを除く）も守ります。`multipleOf` や `uniqueItems` などは未対応で、使うと理由を付けて断ります。空の `enum` のように、どんな答えも合わない形も断ります。
 - `max_tokens`、`stop`、`temperature`、`top_k`、`top_p`、`min_p`、`seed`、`reasoning_effort` に対応しています。指定しないと、モデルのファイルにある推奨値で選びます。`temperature` を0にすると、いつも最有力の言葉を選びます。
 - 考えは、答えと分けて `reasoning_content` に入れます。Gemma 4は、`reasoning_effort` を付けたときだけ考えます。Qwen3.6はいつも考え、`none` を付けたときだけ考えません。
 - **考える長さの上限**は、窓口全体なら `--think-limit`、依頼ごとなら `thinking_token_budget`（または `thinking_budget_tokens`）で決めます。依頼の値が優先です。上限に来ると、エンジンが考えを終わらせ、そこまでの考えをもとにモデルが答えを書きます。`max_tokens` があるときは、答えの分を残すため、上限をその4分の3までにします。
 
-どちらも、次の設定ができます。`--length` `--vram` `--keep` `--disk` `--spec` はエンジンを起動するときの設定なので、チャットに付けると、窓口を使わずに自分でエンジンを起動します。
+どちらも、次の設定ができます。`--length` `--vram` `--chunk` `--keep` `--disk` `--spec` はエンジンを起動するときの設定なので、チャットに付けると、窓口を使わずに自分でエンジンを起動します。
 
 | 設定 | 意味 | 標準 |
 |---|---|---|
@@ -92,11 +93,12 @@ pixi run serve
 | `--port` | 窓口が待ち受ける番号。チャットでは、使う窓口の番号 | 8090 |
 | `--idle`（モデルを書かない窓口だけ） | 質問がないまま何分たったら、エンジンを止めるか | 10 |
 | `--vram` | 使うVRAMの上限（MiB） | 空いている分から300を引いた量 |
+| `--chunk` | 長い文章を一度に読むトークン数の上限。小さくするとVRAMが空き、エキスパートを少し多く置けるが、長い文章を読むのは遅くなることが多い | 2048 |
 | `--temperature`（チャットだけ） | 言葉の選び方の幅。0なら、いつも最有力の言葉 | モデルの推奨値 |
 | `--think`（チャットだけ） | `off` は考えずに答える、`on` は考えてから答える。gpt-ossは考えるのをやめられないので、`off` でも少し考える | モデルの普段どおり |
 | `--think-limit` | 考える長さの上限（トークン）。考えすぎて答えが出ないときに付ける。難しいコードなら `8000` くらい。短いほど早く答えるが、間違いが増える | 上限なし |
 | `--keep` | 離れている会話を覚えておくRAM（MiB） | 空いているRAMから自動（最大2048） |
-| `--disk` | 最近の会話（モデルごとに4つまで）を、静かになったときとエンジンが止まるときにSSDへ保存し、次に起動したときに使うか（`on` / `off`、または保存先のフォルダー） | 窓口は `on`、チャットは `off` |
+| `--disk` | 最近の会話（モデルごとに4つまで）を、静かになったときとエンジンが止まるときにSSDへ保存し、次に起動したときに使うか（`on` / `off`、または保存先のフォルダー）。よく使うエキスパートの番号も覚え、次の起動で先にVRAMへ置く | 窓口は `on`、チャットは `off` |
 | `--spec` | 前に出た言葉の並びから続きを予想し、まとめて確かめるか（`on` / `off`）。得にならない文章では、自分で休む | `on` |
 
 **1回だけ答え、速さを表示する**（文章をいくつか並べると、1つの会話になる）:
@@ -114,8 +116,9 @@ pixi run say gpt-oss "日本の四季を紹介してください。"
 ```
 cli/          命令、チャット、HTTPの窓口、モデル管理、systemdの制限（Rust）
 engine/       計算の実行、会話の記憶、文字とトークン（Mojo）。GPUごとのことは device/
-kernels/      GPUの計算（Mojo）。NVIDIA専用の部分は nvidia/
-models/       モデルの定義と準備（Python）。1系統1ファイルが families/、読み方（gguf/）、部品（parts/）、保存（saving/）は共通
+kernels/      GPUの計算（Mojo）。NVIDIA専用の部分は device/nvidia/
+models/       モデルの定義と準備（Python）。1系統1ファイルが families/、読み方（gguf/）、部品（graph/）、保存（saving/）は共通
+shared/       エンジンとGPUの計算の両方が使うもの（Mojo）。重みの形式は forms/ に1つずつ
 format/       Rust・Mojo・Pythonの間の約束。番号や名前、重みの形式、モデルの系統、伝言の見本。3つの言語の検査が、同じものを読む
 tests/        検査。engine/ はエンジン（Mojo）、server/ は窓口とチャット（Python）、cases/ は見本
 tools/        必要なときに動かす道具。new_model/ は新しいモデルを足すとき（1層ずつ比べる、見本を作る）、
@@ -185,7 +188,7 @@ llama.cpp を動かすには、`ghcr.io/mostlygeek/llama-swap:cuda` イメージ
 このリポジトリのコードは [Apache License 2.0 with LLVM Exceptions](LICENSE) です。
 
 - `kernels/experts/lookup.mojo` は、modular/modular の `max/kernels/src/kv_cache/hisparse.mojo`（Copyright (c) 2026, Modular Inc.、同じライセンス）の設計を参考に書いたものです。計算の部分（`kernels/products/one_token.mojo`）は、同じく `linalg/grouped_gemv.mojo` を参考にしています。
-- `kernels/nvidia/product_tile.mojo` と `kernels/nvidia/attention_tile.mojo` は、modular/modular の公開部品 `max/gpu/compute`（同じライセンス）を使っています。
+- `kernels/device/nvidia/product_tile.mojo` と `kernels/device/nvidia/attention_tile.mojo` は、modular/modular の公開部品 `max/gpu/compute`（同じライセンス）を使っています。
 - `engine/text/letters.mojo` のGPT-4oの単語の分け方は、OpenAIの [tiktoken](https://github.com/openai/tiktoken)（MIT License、Copyright (c) 2022 OpenAI, Shantanu Jain）のものです。
 - 同じファイルのQwenの単語の分け方は、[Qwen3.6](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) の `tokenizer.json`（Apache License 2.0）のものです。
 - `kernels/attention/delta.mojo` の計算式は、Hugging Face [Transformers](https://github.com/huggingface/transformers)（Apache License 2.0）の `torch_recurrent_gated_delta_rule` と同じものです。

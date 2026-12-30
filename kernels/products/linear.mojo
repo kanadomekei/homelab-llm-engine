@@ -1,4 +1,4 @@
-"""`product.linear`: an ordinary product with a packed matrix (weights.mojo), for the parts that are not experts."""
+"""`product.linear`: an ordinary product with a packed matrix (matrix.mojo), for the parts that are not experts."""
 
 import extensibility
 from extensibility import Input, Output, Tensor
@@ -8,11 +8,12 @@ from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
+from shared.forms import FormOf, NOTHING, Weights, _packed, known_form
 from ..pointers import as_imm, imm_ptr, mut_ptr, size, ws_mut
 from ..device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
+from .matrix import Matrix, Rows
 from .numbers import _rounded
 from .one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
-from .weights import FormOf, NOTHING, Weights, _packed, known_form
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(TILE_THREADS if MANY else MOE_THREADS)))
@@ -26,18 +27,16 @@ def _linear_kernel[
     weights: ImmPointer[UInt8, ImmUntrackedOrigin],
     rows: Int32,
 ):
-    var scales = weights.unsafe_offset(N * K * Form.BITS // 8).unsafe_bitcast[Float16]()
-    var no_bias = scales.unsafe_bitcast[Float32]()
-    var no_order = scales.unsafe_bitcast[UInt32]()
+    var matrix = Matrix[Form, N, K](weights)
     comptime if MANY:
         var tiles = N // TILE
         var start = Int(block_idx.x) // tiles * TILE_ROWS
-        _product_tile[Form](y, whole, _rounded(K), weights, scales, start, min(Int(rows) - start, TILE_ROWS), Int(block_idx.x) % tiles, N, K, no_bias, no_order)
+        _product_tile(y, whole, matrix, Rows(start, min(Int(rows) - start, TILE_ROWS)), Int(block_idx.x) % tiles)
     elif not Form.FLOATS:
-        _gemv_whole[Form](y, whole, _rounded(K), weights, 0, 1, Int(block_idx.x), N, K, no_bias, no_order)
+        _gemv_whole(y, whole, matrix, Rows(0, 1), Int(block_idx.x))
     else:
         var unused = unsafe_stack_allocation[1, Float32, address_space=.shared]()
-        _gemv_floats[Form, False](y, x, weights, scales, 0, 1, Int(block_idx.x), N, K, unused.unsafe_origin_cast[MutUntrackedOrigin](), no_order)
+        _gemv_floats[False](y, x, matrix, Rows(0, 1), Int(block_idx.x), unused.unsafe_origin_cast[MutUntrackedOrigin]())
 
 
 @extensibility.register("product.linear")
@@ -80,7 +79,7 @@ struct ProductLinear:
                 grid_dim=N // TILE * ((rows + TILE_ROWS - 1) // TILE_ROWS) if MANY else N // MOE_TILE, block_dim=TILE_THREADS if MANY else MOE_THREADS)
 
         if rows > 1 or not Form.FLOATS:
-            _round[False, "silu", K](whole_p, imm_ptr[D](x), whole_p.as_imm().unsafe_bitcast[Int32](), rows, False, ctx)
+            _round[K](whole_p, imm_ptr[D](x), whole_p.as_imm().unsafe_bitcast[Int32](), rows, False, ctx)
         if rows == 1:
             send[False]()
         else:

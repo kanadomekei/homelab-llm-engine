@@ -31,6 +31,7 @@ struct Answering(Movable):
     var stuck: String  # why it could not go on, though the engine is all right; "" if it could
     var began: Float64
     var first: Float64  # when the first token was there
+    var paused: Float64  # when it was put away, or 0
 
     def __init__(
         out self,
@@ -47,6 +48,7 @@ struct Answering(Movable):
         """`thought`: tokens to think at most, -1 for any number."""
         self.began = seconds()
         self.first = self.began
+        self.paused = 0
         self.picker = picker^
         self.form = form^
         self.openings = openings^
@@ -153,6 +155,32 @@ struct Answering(Movable):
                 self.stuck = String(problem)
                 return tok.ends[0]
         return self.picker.pick(logits) if self.picker.chance or enough else likeliest
+
+    # Taking turns with another answer
+
+    def pause(mut self, mut e: Engine) raises -> Bool:
+        """Makes room for another conversation, if there is RAM for that."""
+        if not e.past.pause():
+            return False
+        self.paused = seconds()
+        return True
+
+    def resume(mut self, mut e: Engine) raises:
+        """Goes on where it was. The time between does not count."""
+        if len(self.written) == 0:
+            self.reading.resume(e)
+        else:
+            var all = self.reading.ids.copy()
+            all.extend(Span(self.written))
+            var at = e.past.resume(all, asked=self.tokens())
+            while at < len(all) - 1:  # what had to be forgotten meanwhile. The last token is read by the next step
+                var end = min(at + e.about.chunk, len(all) - 1)
+                e.step(Span(all)[at:end], at, False)
+                at = end
+        var away = seconds() - self.paused
+        self.began += away
+        self.first += away
+        self.paused = 0
 
     # How long it took
 

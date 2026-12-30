@@ -10,10 +10,11 @@ from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
 from shared.cache_state import *
+from shared.forms import Weights, _packed
 from ..device import TILE, _product_tile
-from ..products.numbers import _rounded
+from ..products.matrix import Matrix, Rows
+from ..products.numbers import Activation
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole
-from ..products.weights import ADDED, TIMES, Weights, _packed
 from .lookup import COPY_BLOCK, COPY_GRID
 
 comptime MOE_COPY_BLOCKS = COPY_GRID * COPY_BLOCK // MOE_THREADS  # as many reading threads as in lookup.mojo
@@ -53,7 +54,7 @@ def _is_new(state: ImmPointer[Int32, ImmUntrackedOrigin], misses: Int, slot: Int
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(MOE_THREADS)))
 @__name(t"expert_cache_moe_{STAGE}_{MANY}")
 def _moe_kernel[
-    dtype: DType, STAGE: Int, ACT: StaticString, MANY: Bool, Form: Weights, K: Int, DIM: Int, FFN: Int
+    dtype: DType, STAGE: Int, Act: Activation, MANY: Bool, Form: Weights, K: Int, DIM: Int, FFN: Int
 ](
     y: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     h: MutPointer[Scalar[dtype], MutUntrackedOrigin],
@@ -98,28 +99,26 @@ def _moe_kernel[
         return
     var expert = Int(state[unsafe_offset=OWNER + slot]) - 1
     var start = Int(starts[unsafe_offset=expert])
-    var rows = Int(starts[unsafe_offset=expert + 1]) - start
+    var count = Int(starts[unsafe_offset=expert + 1]) - start
     comptime FLOATS = Form.FLOATS and not MANY
     var ready = unsafe_stack_allocation[MOE_MAX_FFN if FLOATS else 1, Float32, address_space=.shared]().unsafe_origin_cast[MutUntrackedOrigin]()
     if up:
         comptime if STAGE < 2:
-            var matrix = pool_a.as_imm().unsafe_offset(slot * _packed(2 * FFN * DIM, Form.BITS))
-            var scales = matrix.unsafe_offset(2 * FFN * DIM * Form.BITS // 8).unsafe_bitcast[Float16]()
-            var bias = bias_a.unsafe_offset(expert * 2 * FFN if Form.BESIDE == ADDED else expert if Form.BESIDE == TIMES else 0)
+            var matrix = Matrix[Form, 2 * FFN, DIM](pool_a.as_imm(), slot, bias_a, expert)
+            var rows = Rows[K](start, count, order)
             comptime if MANY:
-                _product_tile[Form, K, True, ACT](whole_h, whole_x, _rounded(DIM), matrix, scales, start, rows, tile, 2 * FFN, DIM, bias, order)
+                _product_tile[GATED=True, Act=Act](whole_h, whole_x, matrix, rows, tile)
             elif FLOATS:
-                _gemv_floats[Form, False, SHUFFLED=K](h, x, matrix, scales, start, rows, tile, 2 * FFN, DIM, ready, order)
+                _gemv_floats[False](h, x, matrix, rows, tile, ready)
             else:
-                _gemv_whole[Form, K](h, whole_x, _rounded(DIM), matrix, start, rows, tile, 2 * FFN, DIM, bias, order)
+                _gemv_whole(h, whole_x, matrix, rows, tile)
     else:
         comptime if STAGE > 0:
-            var matrix = pool_b.as_imm().unsafe_offset(slot * _packed(DIM * FFN, Form.BITS))
-            var scales = matrix.unsafe_offset(DIM * FFN * Form.BITS // 8).unsafe_bitcast[Float16]()
-            var bias = bias_b.unsafe_offset(expert * DIM if Form.BESIDE == ADDED else expert if Form.BESIDE == TIMES else 0)
+            var matrix = Matrix[Form, DIM, FFN](pool_b.as_imm(), slot, bias_b, expert)
+            var rows = Rows(start, count)
             comptime if MANY:
-                _product_tile[Form](y, whole_h.as_imm(), _rounded(FFN), matrix, scales, start, rows, tile, DIM, FFN, bias, order)
+                _product_tile(y, whole_h.as_imm(), matrix, rows, tile)
             elif FLOATS:
-                _gemv_floats[Form, True, ACT](y, h.as_imm(), matrix, scales, start, rows, tile, DIM, FFN, ready, order)
+                _gemv_floats[True, Act](y, h.as_imm(), matrix, rows, tile, ready)
             else:
-                _gemv_whole[Form](y, whole_h.as_imm(), _rounded(FFN), matrix, start, rows, tile, DIM, FFN, bias, order)
+                _gemv_whole(y, whole_h.as_imm(), matrix, rows, tile)

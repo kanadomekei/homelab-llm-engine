@@ -180,6 +180,37 @@ try:
         many = thoughts(), thoughts(thinking_token_budget=3), thoughts(thinking_budget_tokens=15)
         check("a limit for thoughts, the server's or the question's", many == (10, 3, 15), many)
 
+    # The other two APIs, and what the server says of itself
+    talk = [{"role": "user", "content": "日本の首都は？一言で。"}]
+    new = {"model": now, "input": talk, "max_output_tokens": 400, "reasoning": {"effort": "low"}}
+    status, a = call("POST", "/v1/responses", json.dumps(new))
+    said_there = [
+        part["text"] for item in a.get("output", []) if item["type"] == "message" for part in item["content"]
+    ]
+    check("/v1/responses", status == 200 and a["status"] == "completed" and "東京" in str(said_there), a)
+    theirs = {"model": now, "messages": talk, "max_tokens": 400}
+    status, a = call("POST", "/v1/messages", json.dumps(theirs), key="", **{"x-api-key": KEY})
+    check("/v1/messages", status == 200 and a["stop_reason"] == "end_turn" and "東京" in str(a["content"]), a)
+    status, a = call("POST", "/v1/messages", json.dumps(theirs), key="", **{"x-api-key": "wrong"})
+    check("with the wrong key", status == 401 and a["error"]["type"] == "authentication_error", a)
+
+    def events(path, body):
+        """What a stream's events say they are."""
+        r = send("POST", path, json.dumps(body | {"stream": True})).getresponse()
+        return [json.loads(line[6:])["type"] for line in r if line.startswith(b"data: ")]
+
+    kinds = events("/v1/responses", new)
+    whole = kinds[0] == "response.created" and kinds[-1] == "response.completed"
+    check("a stream of /v1/responses", whole and "response.output_text.delta" in kinds, kinds)
+    kinds = events("/v1/messages", theirs)
+    whole = kinds[0] == "message_start" and kinds[-2:] == ["message_delta", "message_stop"]
+    check("a stream of /v1/messages", whole and "content_block_delta" in kinds, kinds)
+    if not REAL:
+        kinds = events("/v1/messages", theirs | {"messages": [{"role": "user", "content": "Please fail."}]})
+        check("one that breaks off says so", kinds[-1] == "error", kinds)
+    stats = call("GET", "/stats")[1]["running"]
+    check("/stats", stats["model"] == now and stats["since_start"]["answers"] >= 4, stats)
+
     # Clients that leave
     c = send("POST", "/v1/chat/completions", question(now))
     time.sleep(1.0)
