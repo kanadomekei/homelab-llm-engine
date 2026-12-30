@@ -85,6 +85,23 @@ pixi run serve
 - 考えは、答えと分けて `reasoning_content` に入れます。Gemma 4は、`reasoning_effort` を付けたときだけ考えます。Qwen3.6はいつも考え、`none` を付けたときだけ考えません。
 - **考える長さの上限**は、窓口全体なら `--think-limit`、依頼ごとなら `thinking_token_budget`（または `thinking_budget_tokens`）で決めます。依頼の値が優先です。上限に来ると、エンジンが考えを終わらせ、そこまでの考えをもとにモデルが答えを書きます。`max_tokens` があるときは、答えの分を残すため、上限をその4分の3までにします。
 
+**OpenCodeから使うとき**は、会話の題名だけを考えずに書かせると、最初の仕事が待たされません。OpenCodeは最初の質問と同時に、題名を別に頼みます。考えるモデルは題名にも長く考え、その間、本題と交代で進むためです（Qwen3.6では、最初の8回のやり取りが約53秒から約23秒になりました。[測定](docs/log/real-work.md)）。`~/.config/opencode/opencode.jsonc` に、次の `variants` と `agents` を書きます（2.6.7で確認）。`apiKey` は、窓口に鍵を付けたときだけ、その鍵に替えます。
+
+```jsonc
+{
+  "model": "local/gpt-oss",
+  "providers": { "local": {
+    "package": "@opencode/ai/providers/openai-compatible",
+    "settings": { "baseURL": "http://127.0.0.1:8090/v1", "apiKey": "none" },
+    "models": { "gpt-oss": {
+      "limit": { "context": 32768, "output": 6000 },
+      "variants": [ { "id": "quick", "settings": { "reasoningEffort": "none" } } ]
+    } }
+  } },
+  "agents": { "title": { "model": "local/gpt-oss#quick" } }
+}
+```
+
 どちらも、次の設定ができます。`--length` `--vram` `--chunk` `--keep` `--disk` `--spec` はエンジンを起動するときの設定なので、チャットに付けると、窓口を使わずに自分でエンジンを起動します。
 
 | 設定 | 意味 | 標準 |
