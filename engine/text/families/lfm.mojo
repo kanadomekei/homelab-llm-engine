@@ -2,6 +2,7 @@
 
 from base.json import *
 from text.families.family import Family
+from text.grammar import ALWAYS, Grammar, NAMED, Part, allowed
 from text.letters import Cutter, LETTER, Letters
 from text.pieces import *
 
@@ -14,12 +15,44 @@ def lfm() -> Family:
         cut=cut,
         begin_call=begin_call,
         calls=python_calls,
+        form=form,
         empty_lines=True,
     )
 
 
 def cut(c: Cutter, t: Letters, i: Int) -> Int:
     return c.words(t, i, LETTER, 3)  # as Llama 3
+
+
+def form(mut g: Grammar, tools: Value) raises -> Int:
+    var texts = List[Int]()
+    for q in [39, 34]:
+        var quote = g.one([(q, q)])
+        var plain = g.one([(0, q - 1), (q + 1, 91), (93, 255)])
+        var escaped = g.every([g.one([(92, 92)]), g.one([(0, 255)])])
+        texts.append(g.every([quote, g.times(g.any([plain, escaped]), 0, ALWAYS), quote]))
+    var text = g.any(texts^)
+    var value = g.add(Part(NAMED, []))
+    var pair = g.every([text, g.colon, value])
+    var kinds: List[Int] = [text, g.number, g.inside("[", "]", g.listed(value, 0, ALWAYS)), g.inside("{", "}", g.listed(pair, 0, ALWAYS))]
+    for word in ["True", "False", "None", "true", "false", "null"]:
+        kinds.append(g.text(word))
+    g.all[value].parts = kinds^
+    var any_key = g.times(g.one([(48, 57), (65, 90), (95, 95), (97, 122), (128, 255)]), 1, ALWAYS)
+    var all = List[Int]()
+    for tool in tools.items[]:
+        var keys = List[Int]()
+        var only = allowed(tool)
+        if only:
+            for key in only.value():
+                keys.append(g.text(key))
+        else:
+            keys.append(any_key)
+        var arguments = g.nothing
+        if len(keys):
+            arguments = g.listed(g.every([g.any(keys^), g.text("="), value]), 0, ALWAYS)
+        all.append(g.every([g.text(tool["function"]["name"].text), g.inside("(", ")", arguments)]))
+    return g.inside("[", "]", g.listed(g.any(all^), 1, ALWAYS))
 
 
 def begin_call(name: String, in_thought: Bool) -> String:

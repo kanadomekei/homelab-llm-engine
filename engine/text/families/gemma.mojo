@@ -2,6 +2,7 @@
 
 from base.json import *
 from text.families.family import Family
+from text.grammar import ALWAYS, Grammar, NAMED, Part, allowed
 from text.letters import Cutter, LETTER, Letters
 from text.pieces import *
 
@@ -16,6 +17,7 @@ def gemma() -> Family:
         cut=cut,
         begin_call=begin_call,
         calls=calls,
+        form=form,
         thought_begins="thought\n",
         may_think_first=True,
     )
@@ -23,6 +25,31 @@ def gemma() -> Family:
 
 def cut(c: Cutter, t: Letters, i: Int) -> Int:
     return c.words(t, i, LETTER, 3)  # never asked: its tokens are made of letters, not of words
+
+
+def form(mut g: Grammar, tools: Value) raises -> Int:
+    var quoted = g.every([g.text(QUOTE), g.until(QUOTE)])
+    var bare = g.times(g.one([(45, 46), (48, 57), (65, 90), (95, 95), (97, 122), (128, 255)]), 1, ALWAYS)
+    var value = g.add(Part(NAMED, []))
+    var object = g.every([g.text("{"), listed(g, g.every([g.any([bare, quoted]), g.text(":"), value])), g.text("}")])
+    var list = g.every([g.text("["), listed(g, value), g.text("]")])
+    g.all[value].parts = [quoted, g.number, g.text("true"), g.text("false"), g.text("null"), object, list]
+    var all = List[Int]()
+    for tool in tools.items[]:
+        var arguments = object
+        var only = allowed(tool)
+        if only:
+            var pairs = List[Int]()
+            for key in only.value():
+                pairs.append(g.every([g.text(key + ":"), value]))
+            arguments = g.every([g.text("{"), listed(g, g.any(pairs^)) if len(only.value()) else g.nothing, g.text("}")])
+        all.append(g.every([g.text("call:" + tool["function"]["name"].text), arguments]))
+    return g.any(all^)
+
+
+def listed(mut g: Grammar, item: Int) -> Int:
+    """Its commas have no blanks after them."""
+    return g.maybe(g.every([item, g.times(g.every([g.text(","), item]), 0, ALWAYS)]))
 
 
 def begin_call(name: String, in_thought: Bool) -> String:

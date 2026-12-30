@@ -8,7 +8,8 @@ from front.drafts import Drafts
 from runtime.engine import Engine
 from runtime.reading import Reading
 from runtime.runner import TRIED
-from text.forms import Form
+from text.calls import CallForm
+from text.forms import Form, NOWHERE
 from text.limit import ThoughtLimit
 from text.picking import Logits, Picker
 from text.readers import AnswerReader, Piece
@@ -19,6 +20,7 @@ struct Answering(Movable):
     var reading: Reading
     var picker: Picker
     var form: Optional[Form]  # what the answer must look like
+    var calls: Optional[CallForm]  # and what its calls must look like, if there are tools
     var openings: List[List[Int]]  # the answer must begin with one of these
     var reader: AnswerReader
     var limit: ThoughtLimit
@@ -54,6 +56,7 @@ struct Answering(Movable):
         self.openings = openings^
         self.reader = AnswerReader(tok, ids, tools)
         self.reader.can_call = tools.true()
+        self.calls = CallForm(tok, self.reader, tools) if tools.true() else Optional[CallForm]()
         self.limit = ThoughtLimit(thought)
         self.marks = tok.instead_of_answer(tools.true())
         self.drafts = Drafts(e.draft_cost())
@@ -77,7 +80,7 @@ struct Answering(Movable):
             var out = self.write(tok, self.pick(e, tok, e.runner.last_logits(), e.runner.likeliest()), e.length)
             self.first = seconds()
             return out^
-        var logits = self.picker.chance or Bool(self.form) or len(self.openings) > 0 or self.has_thought_enough()
+        var logits = self.picker.chance or Bool(self.form) or Bool(self.calls) or len(self.openings) > 0 or self.has_thought_enough()
         var at = self.tokens() + n - 1  # of the last token, which has not been read yet
         if e.drafts and n + TRIED <= self.most and at + TRIED < e.length:
             var draft = self.drafts.next(self.reading.ids, self.written)
@@ -111,6 +114,8 @@ struct Answering(Movable):
         self.finished = self.complete or len(self.written) >= self.most or self.tokens() + len(self.written) > length
         var out = self.reader.add(tok, token)
         self.limit.note(tok, self.reader)
+        if self.calls:
+            self.calls.value().note(tok, self.reader, token)
         return out^
 
     def rest(mut self, tok: Tokenizer) raises -> List[Piece]:
@@ -140,6 +145,9 @@ struct Answering(Movable):
                     best = o[n]
             if best >= 0 and not over:
                 return best
+        if self.calls and self.calls.value().state != NOWHERE:
+            var first = self.picker.pick(logits) if self.picker.chance else likeliest
+            return self.calls.value().pick(logits, tok, self.reader, self.picker, first)
         var marks = self.marks
         var enough = self.has_thought_enough()
         if enough:

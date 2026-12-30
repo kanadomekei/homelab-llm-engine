@@ -3,6 +3,7 @@ is. A call has its tool's name between the two, and once more in what it writes:
 
 from base.json import *
 from text.families.family import Family
+from text.grammar import ALWAYS, Grammar, allowed
 from text.letters import Cutter, Letters
 from text.pieces import *
 
@@ -15,12 +16,22 @@ def inkling() -> Family:
         cut=cut,
         begin_call=begin_call,
         calls=calls,
+        form=form,
         message="<|message_model|>",
     )
 
 
 def cut(c: Cutter, t: Letters, i: Int) -> Int:
     return c.gpt_4o(t, i)
+
+
+def form(mut g: Grammar, tools: Value) raises -> Int:
+    var all = List[Int]()
+    for tool in tools.items[]:
+        var name = g.every([g.text('"name"'), g.colon, g.text(tool["function"]["name"].json())])
+        var args = g.every([g.text('"args"'), g.colon, g.object_with(allowed(tool))])
+        all.append(g.inside("{", "}", g.every([name, g.comma, args])))
+    return g.any(all^)
 
 
 def begin_call(name: String, in_thought: Bool) -> String:

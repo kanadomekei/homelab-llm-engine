@@ -168,6 +168,18 @@ struct Picker(Movable):
                 return near[i]
         return near[n - 1]
 
+    def among(mut self, logits: Logits, tokens: List[Int]) -> Int:
+        """One of these tokens, the likeliest of which comes first."""
+        if not self.chance or len(tokens) == 1:
+            return tokens[0]
+        var kept = List[Float32]()
+        for t in tokens:
+            kept.append(logits[t])
+        Pointer(to=logits)[].fill(Float32.min)
+        for i in range(len(tokens)):
+            logits[tokens[i]] = kept[i]
+        return self.pick(logits)
+
     def shares(self, logits: Logits, best: Float32, floor: Float32, begin: Int, end: Int) -> Float64:
         """How likely the tokens above `floor` are together, as a multiple of the likeliest one."""
         comptime Wide = SIMD[DType.float32, WIDE]

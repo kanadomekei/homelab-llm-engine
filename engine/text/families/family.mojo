@@ -1,6 +1,7 @@
 """What the models of one family have in common, and others do differently: how they cut words, mark thoughts, and write calls."""
 
 from base.json import Value
+from text.grammar import Grammar
 from text.letters import Cutter, Letters
 from text.pieces import Says, Piece
 
@@ -14,6 +15,7 @@ struct Family(Copyable, Movable):
     var cut: def(Cutter, Letters, Int) thin -> Int  # where the word that begins at this letter ends
     var begin_call: def(String, Bool) thin -> String  # what a call of this tool begins with; whether a thought is still open
     var calls: def(String, Value) thin raises -> List[Piece]  # what was between the marks of a call; the tools' {name: {argument: schema}}
+    var form: def(mut Grammar, Value) thin raises -> Int  # what may stand between the marks of a call of one of these tools; with headers, after to=
     var thought_begins: String  # words that are not part of the thought
     var may_think_first: Bool  # it can begin with a thought where the prompt has not begun one
     var empty_lines: Bool  # those around the marks are not part of a text
@@ -30,6 +32,7 @@ struct Family(Copyable, Movable):
         cut: def(Cutter, Letters, Int) thin -> Int,
         begin_call: def(String, Bool) thin -> String,
         calls: def(String, Value) thin raises -> List[Piece],
+        form: def(mut Grammar, Value) thin raises -> Int,
         var thought_begins: String = "",
         may_think_first: Bool = False,
         empty_lines: Bool = False,
@@ -43,6 +46,7 @@ struct Family(Copyable, Movable):
         self.cut = cut
         self.begin_call = begin_call
         self.calls = calls
+        self.form = form
         self.thought_begins = thought_begins^
         self.may_think_first = may_think_first
         self.empty_lines = empty_lines

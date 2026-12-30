@@ -45,7 +45,7 @@ models = { cmd = "data/cargo/release/llm-cli models", depends-on = ["_cli"], des
 
 # For development
 check = { depends-on = ["check-light", "test-quick"], description = "All checks that need no GPU" }
-test = { cmd = "data/cargo/release/llm-checks", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms places template text kernels numbers answers reuse saved drafts walk room]" }
+test = { cmd = "data/cargo/release/llm-checks", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms places template text calls kernels numbers answers reuse saved drafts walk room]" }
 test-quick = { cmd = "data/cargo/release/llm-checks", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
 test-operations = { cmd = "data/cargo/release/llm-cli limit python -m tests.operations", depends-on = ["_cli"], env = { MEM = "16", WATCH = "1" }, description = "Checks our GPU operations against plain calculations, without a model: [attention distance mixing choose delta experts dense]" }
 test-server = { cmd = "python tests/server/api.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }

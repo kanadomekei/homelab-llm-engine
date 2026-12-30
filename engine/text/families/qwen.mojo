@@ -2,6 +2,7 @@
 
 from base.json import *
 from text.families.family import Family
+from text.grammar import ALWAYS, Grammar, allowed
 from text.letters import Cutter, LETTER, Letters, MARK
 from text.pieces import *
 
@@ -14,12 +15,31 @@ def qwen() -> Family:
         cut=cut,
         begin_call=begin_call,
         calls=calls,
+        form=form,
         empty_lines=True,
     )
 
 
 def cut(c: Cutter, t: Letters, i: Int) -> Int:
     return c.words(t, i, LETTER | MARK, 1)
+
+
+def form(mut g: Grammar, tools: Value) raises -> Int:
+    var blanks = g.times(g.one([(10, 10), (32, 32)]), 0, 4)
+    var value = g.until("</parameter>")
+    var any_key = g.times(g.one([(33, 61), (63, 255)]), 1, ALWAYS)
+    var all = List[Int]()
+    for tool in tools.items[]:
+        var keys = List[Int]()
+        var only = allowed(tool)
+        if only:
+            for key in only.value():
+                keys.append(g.text(key))
+        else:
+            keys.append(any_key)
+        var arguments = g.times(g.every([g.text("<parameter="), g.any(keys^), g.text(">"), value, blanks]), 0, ALWAYS)
+        all.append(g.every([blanks, g.text("<function=" + tool["function"]["name"].text + ">"), blanks, arguments, g.text("</function>"), blanks]))
+    return g.any(all^)
 
 
 def begin_call(name: String, in_thought: Bool) -> String:

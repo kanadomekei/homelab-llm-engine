@@ -24,6 +24,8 @@ struct AnswerReader(Movable):
     var called: Int  # and ends
     var between: Bool  # two messages, or in the name that stands before the mark of what a message is: nothing of it is shown
     var stops: List[Int]  # a message with a header ends
+    var ends_call: Int  # and the one of these after a call
+    var tool: String  # that the last header has called
     var can_call: Bool  # whether there are tools
     var object: Object  # the arguments that are being written
 
@@ -41,12 +43,15 @@ struct AnswerReader(Movable):
         self.called = -1
         self.between = False
         self.stops = List[Int]()
+        self.ends_call = -1
+        self.tool = ""
         self.can_call = True
         self.object = Object()
         self.open = tok.mark(self.family.thought[0])
         self.close = tok.mark(self.family.thought[1])
         if self.family.headers:
             self.stops = [tok.mark("<|end|>"), tok.mark("<|call|>"), tok.mark("<|return|>")]
+            self.ends_call = self.stops[1]
             self.inside = List[Int]()
             return
         self.call = tok.mark(self.family.call[0])
@@ -172,6 +177,7 @@ struct AnswerReader(Movable):
             if about[1] and not self.can_call:  # it takes the form it was asked for, or a word of it, for a tool
                 self.kind = Says.ANSWER
             elif about[1]:
+                self.tool = about[1]
                 return [Piece(Says.CALL, about[1])]
         return []
 
