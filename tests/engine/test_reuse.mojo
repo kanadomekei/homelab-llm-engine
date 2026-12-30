@@ -6,15 +6,79 @@ Usage: test_reuse PREPARED_FOLDER MODEL.gguf ANSWERS_LONG.json
 from std.sys import argv
 
 from follow import *
+from memory.conversations import reads_between_points
 from memory.places import common
 
 comptime CHUNK = 512
+
+comptime LENGTH = 7200
+
+
+def in_name_only(mut r: Reading, mut e: Engine) raises -> Bool:
+    """As `Reading.next`, but nothing is calculated: only what is saved, forgotten and brought back is real. That is quick."""
+    var n = len(r.ids)
+    var end = e.past.piece(r.at, r.begun, n, e.about.chunk, r.pieces)
+    e.past.overwrite(r.at, end)
+    e.past.written(Span(r.ids)[r.at : end], r.at)
+    r.at = end
+    r.pieces += 1
+    e.past.piece_read(end, r.begun, n)
+    return end == n
+
+
+def in_turns(mut e: Engine, before: List[Int], both: List[List[Int]], limit: Int, pieces: Int) raises -> Tuple[Bool, Int, Int]:
+    """Two conversations come together after another one, and are read so many pieces a turn, as front/service.mojo does with seconds. `limit`:
+    bytes of RAM for conversations. Whether both came to their end, how many tokens a turn had read in vain, and how often they changed."""
+    e.past.forget()
+    var usual = (e.past.ram.limit, e.past.sparse)
+    e.past.ram.limit = limit
+    e.past.sparse = reads_between_points(e.past.vram.layers, limit)
+    var first = Reading(e, before.copy())
+    while not in_name_only(first, e):
+        pass
+    var open: List[Reading] = [Reading(e, both[0].copy())]
+    var begun = 1
+    var lost = 0
+    var changes = 0
+    var read = 0
+    var alone = False
+    while len(open) and read < 20 * LENGTH // CHUNK:  # far more pieces than all have, even if each is read twice
+        var over = False
+        for _ in range(pieces):
+            read += 1
+            over = in_name_only(open[0], e)
+            if over:
+                break
+        if over:
+            _ = open.pop(0)
+        elif alone or (len(open) == 1 and begun == 2):
+            continue
+        elif not e.past.pause(len(both[1]) if begun == 1 else 0):
+            alone = True
+            continue
+        else:
+            changes += 1
+            var last = open.pop(0)
+            open.append(last^)
+        alone = False
+        if begun == 1:
+            open.insert(0, Reading(e, both[1].copy()))
+            begun = 2
+        elif len(open):
+            var at = open[0].at
+            open[0].resume(e)
+            lost += max(at - open[0].at, 0)
+    var ended = len(open) == 0
+    e.past.forget()
+    e.past.ram.limit = usual[0]
+    e.past.sparse = usual[1]
+    return (ended, lost, changes)
 
 
 def main() raises:
     var about = Prepared(String(argv()[1]), String(argv()[2]))
     about.chunk = CHUNK
-    var e = Engine(about^, Settings(7200, keep=1 << 30))
+    var e = Engine(about^, Settings(LENGTH, keep=1 << 30))
     var texts = Texts(String(argv()[3]))
     var talk = texts.talk.copy()
     var talk_2 = texts.talk_2.copy()
@@ -117,4 +181,34 @@ def main() raises:
     var c = compare(turns, whole)
     checks.say(put_away == 3 and lost == 0 and (c[2] or c[1] < 0.1), String("two answers in turns, put away ", put_away, " times: ", lost, " tokens lost, off by ", Float64(Int(c[1] * 1e4)) / 1e4, " - the same bit for bit" if c[2] else ""))
     print(e.past.used() // 1_000_000, "MB of conversations in RAM")
+    # with any amount of RAM both come to their end, and nothing is read in vain: once each threw out the other for ever (docs/log/real-work.md)
+    def numbers(n: Int, step: Int) {imm} -> List[Int]:
+        """The common beginning, and then others up to `n`."""
+        var out = List[Int](Span(prompt)[: 1000])
+        while len(out) < n:
+            out.append((len(out) * step) % 1000)
+        return out^
+
+    var before = numbers(4000, 3)
+    var long = numbers(4300, 7)
+    var longer = numbers(6900, 11)
+    ref layers = e.past.vram.layers
+    var whole_size = layers.bytes(layers.far, 0, len(longer)) + 2 * layers.one_point()
+    var stuck = 0
+    var in_vain = 0
+    var changed_turns = 0
+    var tried = 0
+    for share in range(1, 17):  # of what one needs, in quarters
+        for pieces in [2, 3]:
+            for turned in [False, True]:
+                var both: List[List[Int]] = [longer.copy(), long.copy()] if turned else [long.copy(), longer.copy()]
+                var how = in_turns(e, before, both, whole_size * share // 4, pieces)
+                stuck += Int(not how[0])
+                in_vain += Int(how[1] > 0)
+                changed_turns += how[2]
+                tried += 1
+    checks.say(
+        stuck == 0 and in_vain == 0 and changed_turns > 0,
+        String("two long questions in turns, with little RAM to much, ", tried, " times: ", stuck, " never ended, ", in_vain, " read something in vain; ", changed_turns, " changes"),
+    )
     checks.end()

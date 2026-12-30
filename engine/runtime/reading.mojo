@@ -33,6 +33,6 @@ struct Reading(Movable):
 
     def resume(mut self, mut e: Engine) raises:
         """Goes on after `Conversations.pause`."""
-        self.begun = e.past.recall(self.ids)
+        self.begun = e.past.resume(self.ids, asked=len(self.ids))
         self.at = self.begun
         self.pieces = 0

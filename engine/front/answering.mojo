@@ -166,9 +166,9 @@ struct Answering(Movable):
 
     # Taking turns with another answer
 
-    def pause(mut self, mut e: Engine) raises -> Bool:
-        """Makes room for another conversation, if there is RAM for that."""
-        if not e.past.pause():
+    def pause(mut self, mut e: Engine, other: Int) raises -> Bool:
+        """Makes room for another conversation, if there is RAM for both. `other`: see `Conversations.pause`."""
+        if not e.past.pause(other):
             return False
         self.paused = seconds()
         return True

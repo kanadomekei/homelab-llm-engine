@@ -227,7 +227,7 @@ struct Service(Movable):
         """Goes on with the first answer until it is over, or until it is another one's turn."""
         var since = seconds()
         var before = e.experts.counters()
-        var alone = False  # there is no RAM to put it away
+        var alone = False  # there is no RAM for both
 
         def count() raises {mut self, mut before, imm e}:
             var now = e.experts.counters()
@@ -238,10 +238,11 @@ struct Service(Movable):
         while not (self.open[0].answering.finished or self.open[0].enough or self.open[0].left or self.pipe.over):
             var others = len(self.open) > 1 or len(self.queue) > 0
             if others and not alone and seconds() - since >= TURN:
-                alone = not self.open[0].answering.pause(e)
+                var new = len(self.open) < TOGETHER and len(self.queue) > 0
+                alone = not self.open[0].answering.pause(e, len(self.queue[0].question.ids) if new else 0)
                 if not alone:
                     count()
-                    if len(self.open) < TOGETHER and len(self.queue):
+                    if new:
                         self.begin(e, tok)
                     else:
                         var last = self.open.pop(0)
