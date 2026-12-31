@@ -52,7 +52,7 @@ struct Conversations(Movable):
     def pause(mut self, other: Int = 0) raises -> Bool:
         """Puts the conversation in VRAM away for a while, so that another one can go on. False if there is too little RAM for both: it stays.
         `other`: the tokens of the other one's question, if that has not begun yet. Those put away go on in the same order (`resume`)."""
-        if not self.ram.has_room_for_both(self.vram, other):
+        if not self.ram.make_room_for_both(self.vram, other):
             return False
         self.ram.keep_waiting(self.vram)
         self.vram.leave()

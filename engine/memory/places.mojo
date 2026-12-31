@@ -145,11 +145,29 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
         out.append((first, n))
         return out^
 
-    def closest_point(self) -> Int:
-        """The one that is missed least: without it, its neighbours are not far apart."""
-        var closest = 0
+    def next_goes_back_to(self) -> Int:
+        """The return point that the next question needs, which begins shortly before the end of the last one; or -1, if `last_points` has
+        that place, or if the question has not been read yet."""
+        var place = max(self.asked - TAIL, 0)
+        var needed = -1
+        if self.asked > len(self.held) or self.can_return_to(place):
+            return needed
+        var best = 0
+        for i in range(len(self.points)):
+            var at = self.points[i].back_to(place, self.window)
+            if at > best:
+                best = at
+                needed = i
+        return needed
+
+    def closest_point(self, but: Int = -1) -> Int:
+        """The one that is missed least: without it, its neighbours are not far apart. Not the one with the number `but`; -1 if there is no
+        other."""
+        var closest = -1
         var least = Int.max
         for i in range(len(self.points)):
+            if i == but:
+                continue
             var before = self.points[i - 1].end if i else 0
             var after = self.points[min(i + 1, len(self.points) - 1)].end
             if after - before < least:
