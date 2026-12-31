@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -83,11 +84,12 @@ def vram():
     return int(subprocess.run(ask_for, capture_output=True, text=True).stdout)
 
 
-def start():
-    env = os.environ | {"ENGINE_API_KEY": KEY}
+def start(*settings, key=KEY):
+    env = os.environ | {"ENGINE_API_KEY": key}
     cli = ROOT / "data/cargo/release/llm-cli"
     command = [cli, "serve", "--port", str(PORT), "--idle", str(IDLE / 60)]
     command += ["--disk", str(ROOT / "data/tests/conversations")]  # not among the user's own
+    command += settings
     if not REAL:
         env |= pretending
         command += ["--think-limit", "10"]
@@ -95,6 +97,23 @@ def start():
     threading.Thread(target=lambda: said.extend(p.stdout), daemon=True).start()
     wait_for(lambda: p.poll() is not None or any("ready at" in s for s in said), 120)
     return p
+
+
+def own_address():
+    """This PC's address in its network, which a container calls."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.0.2.1", 9))  # this sends nothing
+        return s.getsockname()[0]
+
+
+def speaks(address, source):
+    """Whether the server speaks with somebody who calls this address from that one."""
+    try:
+        c = http.client.HTTPConnection(address, PORT, timeout=5, source_address=(source, 0))
+        c.request("GET", "/health")
+        return c.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
 
 
 def together(*jobs):
@@ -273,6 +292,22 @@ try:
     server.kill()
     server.wait()
     check("the server is killed: the engine ends too", wait_for(lambda: not engines(), 15))
+
+    pc = own_address()
+    said.clear()
+    server = start()
+    check("only 127.0.0.1 answers", speaks("127.0.0.1", "127.0.0.1") and not speaks(pc, pc))
+    server.terminate()
+    server.wait(20)
+    said.clear()
+    server = start("--containers", "on", key="")
+    check(
+        "for containers there must be a key", server.wait(10) == 1 and "ENGINE_API_KEY" in "".join(said), said
+    )
+    said.clear()
+    server = start("--containers", "on")
+    check("with --containers the PC's own address, too", speaks("127.0.0.1", "127.0.0.1") and speaks(pc, pc))
+    check("but not for a caller with another one", not speaks(pc, "127.0.0.1"))
 finally:
     if server.poll() is None:
         server.terminate()
