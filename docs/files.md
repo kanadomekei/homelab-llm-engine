@@ -16,7 +16,7 @@
 | `prepare/gguf.rs`、`gpu.rs` | GGUFの先頭だけを読み、準備できないファイルを理由付きで断る、GPUの種類を調べる |
 | `template.rs` | 会話を、モデルが学習した形の1つの文章に組み立てる（[minijinja](https://github.com/mitsuhiko/minijinja)） |
 | `limited.rs` | `systemd-run` によるRAM・CPU・ネットワークの制限と、メモリの見張り |
-| `bin/llm-checks.rs` | `pixi run test`。使う人のプログラム（`llm-cli`）には入らない |
+| `bin/skiff-checks.rs` | `pixi run test`。使う人のプログラム（`skiff`）には入らない |
 
 | `engine/` | 内容 |
 |---|---|

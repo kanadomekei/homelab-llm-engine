@@ -1,20 +1,20 @@
 [package]
-name = "llm-cli"
+name = "skiff"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "The commands, the chat in the terminal and the HTTP server: prepares models, and starts and stops the engine"
 
 [lib]
-name = "llm_cli"
+name = "skiff"
 
 [[bin]]
-name = "llm-cli"
+name = "skiff"
 path = "src/main.rs"
 
 [[bin]]
-name = "llm-checks"
-path = "src/bin/llm-checks.rs"
+name = "skiff-checks"
+path = "src/bin/skiff-checks.rs"
 
 [dependencies]
 http-body-util = "0.1"  # reading and passing on what requests and answers contain

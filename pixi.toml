@@ -1,6 +1,6 @@
 # The whole development environment: `pixi install` fetches Mojo, MAX and Python in the versions that pixi.lock names.
 [workspace]
-name = "homelab-llm-engine"
+name = "skiff"
 channels = ["https://conda.modular.com/max", "conda-forge"]
 platforms = [{ name = "home", subdir = "linux-64", cuda = "13" }]
 requires-pixi = ">=0.87"
@@ -37,22 +37,22 @@ OTEL_SDK_DISABLED = "true"
 
 # For daily use. MODEL is a part of a model's name, such as gpt-oss
 [tasks]
-chat = { cmd = "data/cargo/release/llm-cli chat", depends-on = ["_cli"], description = "A chat in the terminal: MODEL [settings]" }
-serve = { cmd = "data/cargo/release/llm-cli serve", depends-on = ["_cli"], description = "Answers programs made for OpenAI's API: [MODEL] [settings]" }
-say = { cmd = "data/cargo/release/llm-cli say", depends-on = ["_cli"], description = "Answers once and shows the speed: MODEL TEXT" }
-prepare = { cmd = "data/cargo/release/llm-cli prepare", depends-on = ["_cli"], description = "Prepares a model again, after a change in models/ or kernels/: MODEL [--fp8-kv on|off]" }
-models = { cmd = "data/cargo/release/llm-cli models", depends-on = ["_cli"], description = "Shows the models: [the folders they are in, only the first time]" }
+chat = { cmd = "data/cargo/release/skiff chat", depends-on = ["_cli"], description = "A chat in the terminal: MODEL [settings]" }
+serve = { cmd = "data/cargo/release/skiff serve", depends-on = ["_cli"], description = "Answers programs made for OpenAI's API: [MODEL] [settings]" }
+say = { cmd = "data/cargo/release/skiff say", depends-on = ["_cli"], description = "Answers once and shows the speed: MODEL TEXT" }
+prepare = { cmd = "data/cargo/release/skiff prepare", depends-on = ["_cli"], description = "Prepares a model again, after a change in models/ or kernels/: MODEL [--fp8-kv on|off]" }
+models = { cmd = "data/cargo/release/skiff models", depends-on = ["_cli"], description = "Shows the models: [the folders they are in, only the first time]" }
 
 # For development
 check = { depends-on = ["check-light", "test-quick"], description = "All checks that need no GPU" }
-test = { cmd = "data/cargo/release/llm-checks", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms places template text calls kernels numbers answers reuse saved drafts walk room]" }
-test-quick = { cmd = "data/cargo/release/llm-checks", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
-test-operations = { cmd = "data/cargo/release/llm-cli limit python -m tests.operations", depends-on = ["_cli"], env = { MEM = "16", WATCH = "1" }, description = "Checks our GPU operations against plain calculations, without a model: [attention distance mixing choose delta experts dense]" }
+test = { cmd = "data/cargo/release/skiff-checks", depends-on = ["_cli"], description = "Checks the engine with a model, on the GPU: MODEL [picking forms places template text calls kernels numbers answers reuse saved drafts walk room]" }
+test-quick = { cmd = "data/cargo/release/skiff-checks", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
+test-operations = { cmd = "data/cargo/release/skiff limit python -m tests.operations", depends-on = ["_cli"], env = { MEM = "16", WATCH = "1" }, description = "Checks our GPU operations against plain calculations, without a model: [attention distance mixing choose delta experts dense]" }
 test-server = { cmd = "python tests/server/api.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }
 test-hours = { cmd = "python tests/server/endurance.py", depends-on = ["_cli"], description = "Uses the server for hours, with badly behaved clients: [HOURS] [MODEL...]" }
 test-memory = { cmd = "python tests/server/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }
 test-alone = { cmd = "tests/without_python.sh", depends-on = ["_cli"], description = "Whether the engine runs in plain Ubuntu, without Python: MODEL" }
-layers = { cmd = "data/cargo/release/llm-cli limit python tools/new_model/layers.py", depends-on = ["_cli"], env = { MEM = "24", CPUS = "20", WATCH = "1" }, description = "Compares a new model layer by layer with a plain calculation: MODEL [LAYERS]" }
+layers = { cmd = "data/cargo/release/skiff limit python tools/new_model/layers.py", depends-on = ["_cli"], env = { MEM = "24", CPUS = "20", WATCH = "1" }, description = "Compares a new model layer by layer with a plain calculation: MODEL [LAYERS]" }
 cases = { cmd = "python tools/new_model/make_cases.py", description = "Records a model's own tokenizer and chat template for the tests: MODEL.gguf TOKENIZER.json NAME" }
 reference = { cmd = "python tools/new_model/make_reference.py", description = "Records llama.cpp's answers for the tests: MODEL [again]" }
 bench = { cmd = "python tools/measure/servers.py", description = "Times a running server: [URL] [KEY] [ROUNDS]" }
@@ -62,7 +62,7 @@ sizes = { cmd = "du -shc data/* .pixi", description = "What takes how much room 
 clean = { cmd = "rm -rf data/tests data/cache data/bin", description = "Deletes what is made again by itself; models and test cases stay" }
 
 [feature.light.tasks]
-_cli = { cmd = "cargo build --release --locked --quiet --manifest-path cli/Cargo.toml", inputs = ["cli/Cargo.toml", "cli/Cargo.lock", "cli/src/**", "format/*"], outputs = ["data/cargo/release/llm-cli", "data/cargo/release/llm-checks"] }
+_cli = { cmd = "cargo build --release --locked --quiet --manifest-path cli/Cargo.toml", inputs = ["cli/Cargo.toml", "cli/Cargo.lock", "cli/src/**", "format/*"], outputs = ["data/cargo/release/skiff", "data/cargo/release/skiff-checks"] }
 test-serving = { cmd = "python tests/server/serving.py", depends-on = ["_cli"], description = "Checks that the server starts, changes and stops the engine as it should: [MODEL_A MODEL_B]" }
 test-chat = { cmd = "python tests/server/chatting.py", depends-on = ["_cli"], description = "Checks the chat in the terminal, with an engine that only pretends" }
 test-cli-code = { cmd = "cd cli && cargo fmt --check && cargo clippy --release --locked --all-targets -- -D warnings && cargo test --release --locked", description = "Checks the Rust code" }

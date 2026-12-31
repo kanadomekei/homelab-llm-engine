@@ -142,7 +142,7 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
 
 /// Runs the engine with a model until its input ends. Questions come in and answers go out there (engine/front/service.mojo).
 pub fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
-    let [name, rest @ ..] = args else { return Err("usage: llm-cli engine MODEL [settings]".into()) };
+    let [name, rest @ ..] = args else { return Err("usage: skiff engine MODEL [settings]".into()) };
     let start = get_ready(root, name)?;
     let mut command =
         words([&start.bin, &start.model.file, &"--prepared", &prepared::folder(root, &start.model.name), &"--data", &root.join("data")]);

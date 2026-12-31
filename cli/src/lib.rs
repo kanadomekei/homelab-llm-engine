@@ -6,7 +6,7 @@
 //!   template.rs  makes one text of a conversation, as the model has learned it
 //!   prepare/     finds the models, prepares them, and compiles the engine
 //!   limited.rs   runs a command with limits
-//!   main.rs      the commands; bin/llm-checks.rs: `pixi run test`, a program of its own
+//!   main.rs      the commands; bin/skiff-checks.rs: `pixi run test`, a program of its own
 
 pub mod chat;
 pub mod engine;

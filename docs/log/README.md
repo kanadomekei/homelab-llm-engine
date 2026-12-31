@@ -27,7 +27,7 @@
 | `engine/front/chat.mojo`、`terminal.mojo`、`requests.mojo` | `cli/src/chat/`、`cli/src/http/openai.rs` |
 | `engine/text/template.mojo` | `cli/src/template.rs` |
 | `engine/runtime/loader.mojo` | `engine/runtime/experts.mojo`、`words.mojo` |
-| `tests/run.sh`、`cli/src/checks.rs` | `cli/src/bin/llm-checks.rs` |
+| `tests/run.sh`、`cli/src/checks.rs` | `cli/src/bin/skiff-checks.rs` |
 | `cli/src/` の `front.rs`、`openai.rs` | `cli/src/http/` |
 | `cli/src/engine.rs` | `cli/src/engine/` の `running.rs`、`process.rs`、`lines.rs` |
 | `cli/src/` の `chat.rs`、`terminal.rs`、`client.rs` | `cli/src/chat/` |

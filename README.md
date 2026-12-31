@@ -1,10 +1,10 @@
-# homelab-llm-engine
+# Skiff
 
-Running a mixture-of-experts model larger than VRAM on one home GPU: every expert stays in pinned RAM, and a cache
+**Big models, small GPU.** Running a mixture-of-experts model larger than VRAM on one home GPU: every expert stays in pinned RAM, and a cache
 keeps the recently used ones in VRAM. The models are put together from Modular MAX's parts and our own, the engine and the GPU's work are written in Mojo, and an
 OpenAI-compatible server makes it usable. Python only prepares a model, once. With Qwen3.6, gpt-oss-20b and Gemma 4 it is faster than llama.cpp at the same VRAM. A learning project; the docs are in Japanese.
 
-VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジンです。
+VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジンです。Skiff（スキフ）は小さな舟のこと。大きな荷を、少しずつ運びます（2026年12月31日までの名前は homelab-llm-engine）。
 エキスパート（MoEの計算部品）は全部RAMに置き、最近よく使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。
 モデルは [Modular MAX](https://docs.modular.com/max) の部品と自作の部品で組み立て、エンジンとGPUの処理はMojoで書いています。Pythonは、モデルを最初に1回準備するときだけ使います。MAX本体は改造していません。学習・研究用です。
 
@@ -91,7 +91,7 @@ pixi run serve
 {
   "model": "engine/gpt-oss",
   "providers": { "engine": {
-    "name": "homelab-llm-engine",
+    "name": "Skiff",
     "package": "@opencode/ai/providers/openai-compatible",
     "settings": { "baseURL": "http://127.0.0.1:8090/v1", "apiKey": "none" },
     "models": { "gpt-oss": {

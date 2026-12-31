@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Behaves like `llm-cli engine FILE`, but has no model: always the same answer, and a long one for long questions.
+"""Behaves like `skiff engine FILE`, but has no model: always the same answer, and a long one for long questions.
 
 What the lines mean that come in and go out is said in engine/front/service.mojo.
 """

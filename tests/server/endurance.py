@@ -215,7 +215,7 @@ def free():
 def needs(model):
     """MiB of RAM that must be free before the model is started: its file, and some more."""
     out = subprocess.run(
-        [ROOT / "data/cargo/release/llm-cli", "model-find", model],
+        [ROOT / "data/cargo/release/skiff", "model-find", model],
         check=True,
         capture_output=True,
         text=True,
@@ -234,7 +234,7 @@ def main():
     log = open(ROOT / "data/tests/endurance.log", "w")
     server = subprocess.Popen(
         [
-            *(ROOT / "data/cargo/release/llm-cli", "serve", "--port", str(PORT), "--idle", str(IDLE)),
+            *(ROOT / "data/cargo/release/skiff", "serve", "--port", str(PORT), "--idle", str(IDLE)),
             *("--disk", ROOT / "data/tests/conversations"),  # not among the user's own
         ],
         env=os.environ | {"ENGINE_API_KEY": KEY, "WATCH": "1"},
