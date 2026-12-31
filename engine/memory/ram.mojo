@@ -75,8 +75,24 @@ struct Ram(Movable):
             bytes += layers.bytes(layers.far, 0, other) + 2 * layers.one_point()
         return bytes <= self.limit
 
+    def make_room_for_both(mut self, mut vram: Vram, other: Int) raises -> Bool:
+        """Until `has_room_for_both`, forgets return points of the conversation in VRAM: a long one has many, and goes on without them. The one
+        for its next question stays. If that is not enough all stay, and it is False."""
+        if self.has_room_for_both(vram, other):
+            return True
+        var all = vram.now.points.copy()
+        while not self.has_room_for_both(vram, other):
+            var i = vram.now.closest_point(but=vram.now.next_goes_back_to())
+            if i < 0:
+                vram.now.points = all^
+                return False
+            _ = vram.now.points.pop(i)
+        vram.layers.gpu.synchronize()  # copies may be under way
+        _ = all^
+        return True
+
     def keep_waiting(mut self, mut vram: Vram) raises:
-        """`keep`, for one that goes on later. After `has_room_for_both`."""
+        """`keep`, for one that goes on later. After `make_room_for_both`."""
         self.keep(vram)
         self.pauses += 1
         self.kept[len(self.kept) - 1].waits = self.pauses

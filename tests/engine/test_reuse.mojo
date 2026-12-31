@@ -75,6 +75,57 @@ def in_turns(mut e: Engine, before: List[Int], both: List[List[Int]], limit: Int
     return (ended, lost, changes)
 
 
+def after_many_turns(mut e: Engine, limit: Int, turns: Int) raises -> Tuple[Bool, Int, Int, Int]:
+    """A conversation goes on for so many turns, each of which leaves return points. While it writes its last answer a short question comes,
+    three times. Whether there was RAM for both each time, how many tokens the conversation read again, how many its next question had to
+    read beside what was new, and how many return points were left."""
+    e.past.forget()
+    var usual = (e.past.ram.limit, e.past.sparse)
+    e.past.ram.limit = limit
+    e.past.sparse = reads_between_points(e.past.vram.layers, limit)
+
+    def write(mut e: Engine, mut all: List[Int], n: Int) raises:
+        """As in front/answering.mojo: a token is read when the next one is wanted, so the last one has not been."""
+        for _ in range(n):
+            var at = len(e.past.held())
+            e.past.overwrite(at, len(all))
+            e.past.written(Span(all)[at:], at)
+            all.append((len(all) * 13) % 1000)
+
+    var ids = List[Int]()
+    var all = List[Int]()
+    for turn in range(turns):
+        for i in range(150):
+            ids.append((i * 7 + turn) % 1000)
+        var r = Reading(e, ids.copy())
+        while not in_name_only(r, e):
+            pass
+        all = ids.copy()
+        all.append(1)
+        write(e, all, 20)
+    var both = True
+    var again = 0
+    for t in range(3):
+        var short = List[Int](length=60, fill=t + 1)
+        if not e.past.pause(len(short)):
+            both = False
+            break
+        var r = Reading(e, short^)
+        while not in_name_only(r, e):
+            pass
+        again += len(all) - 1 - e.past.resume(all, asked=len(ids))
+        write(e, all, 20)
+    var points = len(e.past.vram.now.points)
+    var asked = len(ids)
+    for i in range(150):  # what it has written looks different now
+        ids.append((i * 7 + turns) % 1000)
+    var beside = asked - e.past.recall(ids)
+    e.past.forget()
+    e.past.ram.limit = usual[0]
+    e.past.sparse = usual[1]
+    return (both, again, beside, points)
+
+
 def main() raises:
     var about = Prepared(String(argv()[1]), String(argv()[2]))
     about.chunk = CHUNK
@@ -210,5 +261,13 @@ def main() raises:
     checks.say(
         stuck == 0 and in_vain == 0 and changed_turns > 0,
         String("two long questions in turns, with little RAM to much, ", tried, " times: ", stuck, " never ended, ", in_vain, " read something in vain; ", changed_turns, " changes"),
+    )
+    # a long conversation has a return point for every turn; those must not keep a short question waiting
+    var turns_before = 40
+    var last_one = layers.bytes(layers.far, 0, 150 * turns_before + 400) + 6 * layers.one_point()
+    var how = after_many_turns(e, last_one, turns_before)
+    checks.say(
+        how[0] and how[1] == 0 and how[2] <= max(tail, 4),
+        String("a short question three times after ", turns_before, " turns: ", "let in" if how[0] else "NOT let in", ", ", how[1], " tokens read again, then ", how[2], " before the next question; ", how[3], " return points"),
     )
     checks.end()
