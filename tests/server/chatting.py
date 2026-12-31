@@ -1,4 +1,4 @@
-"""Types into `llm-cli chat` as in a terminal, and looks at what appears: with an engine of its own, and through the server.
+"""Types into `skiff chat` as in a terminal, and looks at what appears: with an engine of its own, and through the server.
 
 Usage: pixi run test-chat    with an engine that only pretends (pretend_engine.py): needs no GPU, half a minute
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from tests.server.pretend_engine import pretend_root
 
-CLI = Path(__file__).resolve().parents[2] / "data/cargo/release/llm-cli"
+CLI = Path(__file__).resolve().parents[2] / "data/cargo/release/skiff"
 PORT = 8098
 failed = 0
 
@@ -30,7 +30,7 @@ class Chat:
     def __init__(self, *settings):
         self.pid, self.screen = pty.fork()
         if self.pid == 0:
-            os.execve(CLI, ["llm-cli", "chat", "model-a", "--port", str(PORT), *settings], env)
+            os.execve(CLI, ["skiff", "chat", "model-a", "--port", str(PORT), *settings], env)
         self.seen = ""  # since the last key
 
     def until(self, text, seconds=10):

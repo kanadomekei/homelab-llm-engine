@@ -86,7 +86,7 @@ def vram():
 
 def start(*settings, key=KEY):
     env = os.environ | {"ENGINE_API_KEY": key}
-    cli = ROOT / "data/cargo/release/llm-cli"
+    cli = ROOT / "data/cargo/release/skiff"
     command = [cli, "serve", "--port", str(PORT), "--idle", str(IDLE / 60)]
     command += ["--disk", str(ROOT / "data/tests/conversations")]  # not among the user's own
     command += settings

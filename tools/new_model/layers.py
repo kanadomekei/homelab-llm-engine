@@ -158,7 +158,7 @@ def compare(path, layers, made):
 
 def main(name, layers=8):
     path = subprocess.run(
-        [ROOT / "data/cargo/release/llm-cli", "model-find", name],
+        [ROOT / "data/cargo/release/skiff", "model-find", name],
         check=True,
         capture_output=True,
         text=True,

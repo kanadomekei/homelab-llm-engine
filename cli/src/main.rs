@@ -1,22 +1,22 @@
 //! The command behind `pixi run`, and the server that programs made for OpenAI's API talk to.
 //!
-//!   llm-cli chat MODEL [settings]         a chat in the terminal
-//!   llm-cli say MODEL TEXT... [settings]  asks one thing after the other, and shows where the time goes
-//!   llm-cli serve [MODEL] [settings]      the server, for one model or for all that are prepared
-//!   llm-cli prepare MODEL [--fp8-kv on|off]
-//!   llm-cli models [FOLDER...]
-//!   llm-cli model-find NAME               the file of a model, for scripts
-//!   llm-cli model-folder NAME             where its prepared files are, for scripts
-//!   llm-cli model-ram NAME                how many GB of RAM the engine may take with it, for scripts
-//!   llm-cli limit COMMAND [ARGS...]       any command with limits: MEM, CPUS, NET, WATCH
-//!   llm-cli engine FILE [settings]        an engine for the server itself
+//!   skiff chat MODEL [settings]         a chat in the terminal
+//!   skiff say MODEL TEXT... [settings]  asks one thing after the other, and shows where the time goes
+//!   skiff serve [MODEL] [settings]      the server, for one model or for all that are prepared
+//!   skiff prepare MODEL [--fp8-kv on|off]
+//!   skiff models [FOLDER...]
+//!   skiff model-find NAME               the file of a model, for scripts
+//!   skiff model-folder NAME             where its prepared files are, for scripts
+//!   skiff model-ram NAME                how many GB of RAM the engine may take with it, for scripts
+//!   skiff limit COMMAND [ARGS...]       any command with limits: MEM, CPUS, NET, WATCH
+//!   skiff engine FILE [settings]        an engine for the server itself
 
 use std::ffi::OsString;
 
-use llm_cli::prepare::{self, models, prepared};
-use llm_cli::{Problem, chat, http, limited, template};
+use skiff::prepare::{self, models, prepared};
+use skiff::{Problem, chat, http, limited, template};
 
-const USAGE: &str = "usage: llm-cli chat|say|serve|prepare|models|limit ...";
+const USAGE: &str = "usage: skiff chat|say|serve|prepare|models|limit ...";
 
 fn main() {
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();

@@ -68,7 +68,7 @@ class Server:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        cli = ROOT / "data/cargo/release/llm-cli"
+        cli = ROOT / "data/cargo/release/skiff"
         env = {k: v for k, v in os.environ.items() if k != "ENGINE_API_KEY"}
         self.process = subprocess.Popen(
             [cli, "serve", self.name, "--port", str(self.port), "--disk", "off"],

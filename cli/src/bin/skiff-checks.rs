@@ -1,6 +1,6 @@
 //! `pixi run test`: compiles the engine's checks when something has changed, and runs them.
 //!
-//!   llm-checks [MODEL [NAME...]]
+//!   skiff-checks [MODEL [NAME...]]
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -10,10 +10,10 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use llm_cli::Problem;
-use llm_cli::limited::{self, Limits};
-use llm_cli::prepare::{self, models, models::Model, prepared};
-use llm_cli::template::{self, Template};
+use skiff::Problem;
+use skiff::limited::{self, Limits};
+use skiff::prepare::{self, models, models::Model, prepared};
+use skiff::template::{self, Template};
 
 const AT_ONCE: usize = 4; // compilers
 
@@ -157,7 +157,7 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
             eprintln!("compiling {}", from.strip_prefix(root)?.display());
             let _ = fs::remove_file(stamp);
             // each in a process of its own, as one process can limit one program at a time
-            let mut command = Command::new(std::env::current_exe()?.with_file_name("llm-cli"));
+            let mut command = Command::new(std::env::current_exe()?.with_file_name("skiff"));
             command.args(["limit", "mojo", "build", "-I"]).arg(root.join("engine")).arg("-I").arg(root).arg(from).arg("-o").arg(program);
             running.push((command.env("MEM", "6").stdin(Stdio::null()).spawn()?, stamp, number));
         }

@@ -91,7 +91,7 @@ impl Front {
             (&Method::GET, "/v1/models") => {
                 let (now, length) = self.engine.now().unwrap_or_default();
                 let about = |m: &Model| {
-                    let mut one = json!({"id": m.name, "object": "model", "created": 0, "owned_by": "homelab-llm-engine"});
+                    let mut one = json!({"id": m.name, "object": "model", "created": 0, "owned_by": "skiff"});
                     if m.name == now {
                         one["max_model_len"] = length.into();
                     }
