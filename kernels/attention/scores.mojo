@@ -1,4 +1,4 @@
-"""What a score depends on besides query and key. Each way is a struct here, and all that attention (../nvidia/attention_tile.mojo) asks of it
+"""What a score depends on besides query and key. Each way is a struct here, and all that attention (../device/nvidia/attention_tile.mojo) asks of it
 is in `Scores`. A new one needs a struct, and an operation in step.mojo that hands over what it reads.
 """
 

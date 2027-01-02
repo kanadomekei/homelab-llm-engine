@@ -96,10 +96,10 @@ def _kernel[
 ):
     """With MANY_ROWS each block writes the `y` of its tokens. With fewer ROWS all tokens are in each block, and it writes `pieces` for `_join_kernel`.
 
-    What a score depends on besides query and key, `given` says (../attention/scores.mojo).
+    What a score depends on besides query and key, `given` says (../../attention/scores.mojo).
     `held` positions fit in `kv`; position p is at p modulo `held`.
     """
-    comptime assert is_nvidia_gpu(), "there is no attention for this maker's GPUs yet: see kernels/device.mojo"
+    comptime assert is_nvidia_gpu(), "there is no attention for this maker's GPUs yet: see kernels/device/__init__.mojo"
     ref scores = rebind[S](given)
     comptime AWAY = S.AWAY
     comptime MANY = ROWS == MANY_ROWS

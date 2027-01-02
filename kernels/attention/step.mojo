@@ -1,4 +1,4 @@
-"""Attention over the memory of a conversation, as operations of a MAX graph. How it is computed is in ../nvidia/attention_tile.mojo.
+"""Attention over the memory of a conversation, as operations of a MAX graph. How it is computed is in ../device/nvidia/attention_tile.mojo.
 
 It reads the memory in place and only the positions in use. The standard ops first copy the whole memory, then score every
 position and hide the unused ones.

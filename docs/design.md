@@ -29,10 +29,10 @@ LLVMは、いろいろな言語といろいろなCPUの間に共通の層を1つ
 | モデルの定義と名前の対応（1モデル約50〜330行） | **書く** | そのまま |
 | 部品の呼び出し、会話の記憶、窓口 | そのまま（新しい種類の層があれば足す） | そのまま |
 | 計算に要るVRAM | 準備のときに自動で測る | 準備のときに自動で測る |
-| GPUの処理 | 32個ごとに目盛りを持つ4bitの形式なら `shared/forms/` に部品を1つと `format/weights.json` に1行、ほかの形式は掛け算も直す。新しい活性化は `numbers.mojo` に部品を1つ足す。どちらも `tests/engine/gpu_code.mojo` に1行足す | NVIDIAのRTX 30系以降: そのまま（準備し直すだけ）。ほかのメーカー: **`kernels/device/nvidia/` と `engine/device/nvidia.mojo` に当たるものを書く** |
+| GPUの処理 | 新しい重みの形式は、32個ごとに目盛りを持つなら `shared/forms/` に部品を足す（ほかに直す所は、`shared/forms/__init__.mojo` の冒頭に順に書いてある）。ほかの形式は掛け算も直す。新しい活性化は `numbers.mojo` に部品を1つと、`tests/engine/gpu_code.mojo` に1行足す | NVIDIAのRTX 30系以降: そのまま（準備し直すだけ）。ほかのメーカー: **`kernels/device/nvidia/` と `engine/device/nvidia.mojo` に当たるものを書く** |
 
 ### 別のGPUで動かすには
-1つのメーカーのGPU専用のコードは、`kernels/device/nvidia/` と `engine/device/nvidia.mojo` にだけある。ほかの場所にないことを、検査（`pixi run check`）が確かめる。
+1つのメーカーのGPU専用のコードは、`kernels/device/nvidia/` と `engine/device/nvidia.mojo` にだけある。`kernels/` と `shared/` のほかの場所にないことを、検査（`pixi run check`）が確かめる。
 
 - **NVIDIAの別の世代。** 設計図はGPUの種類ごとにコンパイルするので、準備したものは `data/prepared/モデル/sm_89/` のように分けて置く。GPUが替わると、自動で準備し直す。GPUの処理を全部使う検査用のプログラムは、sm_80、sm_86（RTX 30系）、sm_89、sm_120（RTX 50系）向けにコンパイルが通る。実際に動かしたのはsm_89（RTX 4070）だけ。RTX 20系以前（sm_75以下）向けは、使う命令がなく、コンパイルが通らない。
 - **AMDやApple。** 行列専用の回路の使い方がメーカーごとに違うので、たくさんのトークンの掛け算（`product_tile.mojo`）と注意機構（`attention_tile.mojo`）を書く必要がある。この2つの中身を空にすると、残りはAMD（gfx1100、gfx1201）とApple（m4）向けにもコンパイルが通った（2026-12-28、動かしてはいない）。エンジンの側では、GPUに聞くこと（`engine/device/`）と、MAXの記録・再生（CUDA Graph）の代わりが要る。

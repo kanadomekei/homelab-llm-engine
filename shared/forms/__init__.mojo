@@ -1,6 +1,15 @@
 """The forms of weights. All that Mojo knows about a form is in its file here: how a GGUF file has it (`Blocks`), how the engine lays it out in
-RAM (`Blocks.pack`), and how the kernels read that (`Weights`). A new one needs its two structs, a place in
-`PACKED` and in `FILES`, and a line in format/weights.json.
+RAM (`Blocks.pack`), and how the kernels read that (`Weights`).
+
+What a new form for experts needs, if every 32 weights have a scale:
+
+1. format/weights.json: GGUF's number, the size of a block, and the form in which the kernels read it. If that is a new one, too, also its
+   16 weights' bytes in format/shared.json (`kernel_forms`).
+2. Here: its `Blocks`, in FILES. And if the kernels read it as it is and not in 8 bits, its `Weights`, in PACKED.
+3. format/families.json: the families whose experts may have it.
+4. models/gguf/forms.py: UNPACK, and PACK for `pixi run layers`. If it has numbers beside its weights (BESIDE), models/graph/modules.py, too.
+5. The checks: `meant` in tests/engine/test_packing.mojo. For new `Weights` also `plain` and `weights` in test_kernels.mojo, lines in
+   gpu_code.mojo, and `random_matrix` in tests/operations/experts.py.
 
 A matrix of [n, k] is laid out as all its weights, row by row, then all its scales. Every 32 weights are a group with a scale of its own, and
 in 4 bits 16 weights take 9 bytes. `scales` points to the scales.
