@@ -10,7 +10,7 @@ from base.json import *
 from base.system import read_text, seconds
 from text.calls import CallForm
 from text.forms import NOWHERE
-from text.picking import Chance, Logits, Picker
+from text.picking import Logits, Picker, RandomNumbers
 from text.pieces import Says
 from text.readers import AnswerReader
 from text.tokenizer import Tokenizer
@@ -102,7 +102,7 @@ def usable(name: String, arguments: String, tools: Value) -> Bool:
     return False
 
 
-def write(tok: Tokenizer, ids: List[Int], tools: Value, slips: List[Int], mut chance: Chance, logits: Logits, often: Float64) raises -> Written:
+def write(tok: Tokenizer, ids: List[Int], tools: Value, slips: List[Int], mut chance: RandomNumbers, logits: Logits, often: Float64) raises -> Written:
     """Writes `ids`, and in its calls a slip now and then, which only `CallForm.pick` can stop."""
     var out = Written()
     var reader = AnswerReader(tok, [], tools)
@@ -300,7 +300,7 @@ def main() raises:
     slips.append(tok.answer_ends[0])
     var numbers = List[Float32](length=len(tok.is_mark_), fill=0)
     var logits = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(numbers.unsafe_ptr())), length=len(numbers))
-    var chance = Chance(1)
+    var chance = RandomNumbers(1)
     var wrong = 0
     var calls = 0
     var held = 0

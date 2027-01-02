@@ -1,6 +1,6 @@
 """Holds an answer to a form: any JSON object, or one that fits a JSON schema.
 
-A form is a grammar over bytes (grammar.mojo). While the model writes, `Form` knows everything that may come next, and `Form.pick` takes
+A form is a grammar over bytes (grammar.mojo). While the model writes, `TextForm` knows everything that may come next, and its `pick` takes
 the likeliest token that fits it. So the answer can always be read by a program, whatever the model would rather say.
 """
 
@@ -20,7 +20,7 @@ comptime NOWHERE = -1
 comptime NO_TEXT = -2  # a token that is no text, but may come
 
 
-struct Form(Movable):
+struct TextForm(Movable):
     """Everything that may come next in a grammar. A state is a set of stacks: what is still to be written, nearest first."""
 
     var g: Grammar

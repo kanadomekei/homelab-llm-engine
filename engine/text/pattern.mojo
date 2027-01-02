@@ -4,7 +4,7 @@ and without repeating what a group has found.
 
 from base.json import letter_at, letter_length
 from text.grammar import ALWAYS, Grammar
-from text.ranges import LAST_LETTER, Letters
+from text.ranges import LAST_LETTER, LetterRanges
 
 comptime MOST = 1000  # times that something may be asked for, else the grammar gets too large
 comptime DEEPEST_GROUP = 50
@@ -129,7 +129,7 @@ struct Pattern(Movable):
                 raise self.wrong("a '(' without its ')'")
             return inside
         if c == ord("."):
-            return Letters([(10, 10), (13, 13), (0x2028, 0x2029)]).others().written(g)
+            return LetterRanges([(10, 10), (13, 13), (0x2028, 0x2029)]).others().written(g)
         if c == ord("["):
             return self.set().written(g)
         if c == ord("\\"):
@@ -138,12 +138,12 @@ struct Pattern(Movable):
             raise self.wrong("nothing to repeat")
         if c == ord("^"):
             raise self.wrong("a '^' that is not at its beginning")
-        return Letters([(c, c)]).written(g)
+        return LetterRanges([(c, c)]).written(g)
 
-    def set(mut self) raises -> Letters:
+    def set(mut self) raises -> LetterRanges:
         """After a '['."""
         var others = self.takes("^")
-        var out = Letters()
+        var out = LetterRanges()
         while not self.takes("]"):
             var first = self.member()
             if self.comes("-") and self.at + 1 < len(self.s) and self.s[self.at + 1] != ord("]"):
@@ -151,32 +151,32 @@ struct Pattern(Movable):
                 var last = self.member()
                 if not is_one(first) or not is_one(last) or last.ranges[0][0] < first.ranges[0][0]:
                     raise self.wrong("a range in '[]' that has no beginning or no end")
-                first = Letters([(first.ranges[0][0], last.ranges[0][0])])
+                first = LetterRanges([(first.ranges[0][0], last.ranges[0][0])])
             out.add(first)
         return out.others() if others else out^
 
-    def member(mut self) raises -> Letters:
+    def member(mut self) raises -> LetterRanges:
         var c = self.next()
-        return self.escaped(in_set=True) if c == ord("\\") else Letters([(c, c)])
+        return self.escaped(in_set=True) if c == ord("\\") else LetterRanges([(c, c)])
 
-    def escaped(mut self, in_set: Bool) raises -> Letters:
+    def escaped(mut self, in_set: Bool) raises -> LetterRanges:
         """After a backslash."""
         var c = self.next()
         var name = chr(c)
         if name == "d" or name == "D":
-            var out = Letters([(48, 57)])
+            var out = LetterRanges([(48, 57)])
             return out.others() if name == "D" else out^
         if name == "w" or name == "W":
-            var out = Letters([(48, 57), (65, 90), (95, 95), (97, 122)])
+            var out = LetterRanges([(48, 57), (65, 90), (95, 95), (97, 122)])
             return out.others() if name == "W" else out^
         if name == "s" or name == "S":
-            var out = Letters([(9, 13), (32, 32), (160, 160), (0x1680, 0x1680), (0x2000, 0x200A), (0x2028, 0x2029), (0x202F, 0x202F), (0x205F, 0x205F), (0x3000, 0x3000), (0xFEFF, 0xFEFF)])
+            var out = LetterRanges([(9, 13), (32, 32), (160, 160), (0x1680, 0x1680), (0x2000, 0x200A), (0x2028, 0x2029), (0x202F, 0x202F), (0x205F, 0x205F), (0x3000, 0x3000), (0xFEFF, 0xFEFF)])
             return out.others() if name == "S" else out^
         for pair in [("t", 9), ("n", 10), ("v", 11), ("f", 12), ("r", 13)]:
             if name == pair[0]:
-                return Letters([(pair[1], pair[1])])
+                return LetterRanges([(pair[1], pair[1])])
         if name == "b" and in_set:
-            return Letters([(8, 8)])
+            return LetterRanges([(8, 8)])
         if name == "x" or name == "u":
             var n = 0
             for _ in range(2 if name == "x" else 4):
@@ -184,15 +184,15 @@ struct Pattern(Movable):
                 if not digit:
                     raise self.wrong(String("a '\\", name, "' without a number"))
                 n = 16 * n + digit.value()
-            return Letters([(n, n)])
+            return LetterRanges([(n, n)])
         if is_digit(c) or 65 <= c <= 90 or 97 <= c <= 122:
             raise self.wrong(String("'\\", name, "' is not supported"))
-        return Letters([(c, c)])
+        return LetterRanges([(c, c)])
 
 
 def is_digit(c: Int) -> Bool:
     return 48 <= c <= 57
 
 
-def is_one(l: Letters) -> Bool:
+def is_one(l: LetterRanges) -> Bool:
     return len(l.ranges) == 1 and l.ranges[0][0] == l.ranges[0][1]

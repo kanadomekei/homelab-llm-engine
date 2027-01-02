@@ -9,7 +9,7 @@ from runtime.engine import Engine
 from runtime.reading import Reading
 from runtime.runner import TRIED
 from text.calls import CallForm
-from text.forms import Form, NOWHERE
+from text.forms import NOWHERE, TextForm
 from text.limit import ThoughtLimit
 from text.picking import Logits, Picker
 from text.readers import AnswerReader, Piece
@@ -19,7 +19,7 @@ from text.tokenizer import Tokenizer
 struct Answering(Movable):
     var reading: Reading
     var picker: Picker
-    var form: Optional[Form]  # what the answer must look like
+    var form: Optional[TextForm]  # what the answer must look like
     var calls: Optional[CallForm]  # and what its calls must look like, if there are tools
     var openings: List[List[Int]]  # the answer must begin with one of these
     var reader: AnswerReader
@@ -42,7 +42,7 @@ struct Answering(Movable):
         var ids: List[Int],
         most: Int,
         var picker: Picker,
-        var form: Optional[Form] = None,
+        var form: Optional[TextForm] = None,
         var reader: Optional[AnswerReader] = None,
         var calls: Optional[CallForm] = None,
         var openings: List[List[Int]] = [],

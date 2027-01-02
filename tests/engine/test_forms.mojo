@@ -17,9 +17,9 @@ def main() raises:
     for i in range(len(cases)):
         var schema = cases[i][0]
         var name = String(schema.json()[byte=0 : min(70, schema.json().byte_length())])
-        var form: Form
+        var form: TextForm
         try:
-            form = Form(schema.copy() if schema.exists() else Value(Kind.MISSING))
+            form = TextForm(schema.copy() if schema.exists() else Value(Kind.MISSING))
         except e:
             var ok = cases[i][1].kind == Kind.TEXT and cases[i][1].text == String(e)
             wrong += Int(not ok)

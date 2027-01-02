@@ -8,7 +8,7 @@ so each says what one looks like (`Family.form`). The next token is picked as al
 from std.collections import Dict
 
 from base.json import *
-from text.forms import END, Form, LONGEST_HEADER, NOWHERE
+from text.forms import END, LONGEST_HEADER, NOWHERE, TextForm
 from text.grammar import Grammar, allowed
 from text.picking import Logits, Picker, likeliest
 from text.pieces import Says, without
@@ -17,7 +17,7 @@ from text.tokenizer import Tokenizer
 
 
 struct CallForm(Movable):
-    var form: Form
+    var form: TextForm
     var call: Int  # the state where a call begins; with headers, where the tool's name does
     var arguments: Dict[String, Int]  # with headers: the state where the arguments of each tool begin
     var state: Int  # NOWHERE outside of a call, or if something was written that did not come from here
@@ -30,7 +30,7 @@ struct CallForm(Movable):
         if reader.family.headers:
             for i in range(len(tools)):
                 starts.append(g.object_with(allowed(tools[i])))
-        self.form = Form(g^, starts)
+        self.form = TextForm(g^, starts)
         self.call = self.form.begin(starts[0])
         self.arguments = Dict[String, Int]()
         for i in range(1, len(starts)):

@@ -90,7 +90,7 @@ def the_likeliest(logits: Logits) -> Int:
     return 0  # not a number anywhere
 
 
-struct Chance(Movable):
+struct RandomNumbers(Movable):
     """Random numbers of its own, so that one answer does not change another's (SplitMix64)."""
 
     var state: UInt64
@@ -116,7 +116,7 @@ struct Picker(Movable):
     var top_k: Int
     var top_p: Float64
     var min_p: Float64
-    var random: Chance
+    var random: RandomNumbers
 
     def __init__(out self, temperature: Float64 = 0, top_k: Int = 0, top_p: Float64 = 1, min_p: Float64 = 0, start: Int = -1):
         """`start`: the same number gives the same answer again; -1 for a new one each time."""
@@ -125,7 +125,7 @@ struct Picker(Movable):
         self.top_k = top_k
         self.top_p = top_p
         self.min_p = min_p
-        self.random = Chance(start)
+        self.random = RandomNumbers(start)
 
     def pick(mut self, logits: Logits) -> Int:
         if not self.chance:

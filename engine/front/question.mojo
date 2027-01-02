@@ -3,7 +3,7 @@ of its messages (cli/src/template.rs). What only the tokenizer or the grammar ca
 
 from base.json import *
 from text.calls import CallForm
-from text.forms import Form
+from text.forms import TextForm
 from text.picking import Picker
 from text.readers import AnswerReader
 from text.tokenizer import Tokenizer
@@ -31,7 +31,7 @@ struct Question(Movable):
     var top_p: Float64
     var min_p: Float64
     var seed: Int  # of the random numbers, -1 for any
-    var form: Optional[Form]  # what the answer must look like
+    var form: Optional[TextForm]  # what the answer must look like
     var reader: Optional[AnswerReader]  # always there; `Service.begin` takes these three out
     var calls: Optional[CallForm]  # and what its calls must look like, if there are tools
     var openings: List[List[Int]]
@@ -45,7 +45,7 @@ struct Question(Movable):
         if form.exists():
             var schema = form.get("schema")
             try:
-                self.form = Form(schema)
+                self.form = TextForm(schema)
             except problem:
                 raise Refusal(String("response_format: ", problem))
             if begin.true():  # a call has a form of its own

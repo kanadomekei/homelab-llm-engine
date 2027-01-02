@@ -46,7 +46,7 @@ from front.question import Question, Refusal
 from runtime.engine import Engine
 from runtime.experts import Counters
 from text.calls import CallForm
-from text.forms import Form
+from text.forms import TextForm
 from text.pieces import Piece
 from text.tokenizer import Tokenizer
 
@@ -218,7 +218,7 @@ struct Service(Movable):
         var job = self.queue.pop(0)
         self.pipe.send(job.number, "begin", new_object())
         ref q = job.question
-        var form = q.form.take() if q.form else Optional[Form]()
+        var form = q.form.take() if q.form else Optional[TextForm]()
         var calls = q.calls.take() if q.calls else Optional[CallForm]()
         try:
             var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), form^, q.reader.take(), calls^, q.openings.copy(), q.thought)
