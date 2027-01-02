@@ -72,7 +72,7 @@
 |---|---|
 | `families/gemma4.py`、`gpt_oss.py`、`qwen36.py`、`qwen4.py`、`lfm25.py`、`inkling.py` | そのモデルだけのもの。大きさ、層の組み立て、重みの名前 |
 | `families/qwen.py` | Qwen3.6とQwen4に共通のもの |
-| `__main__.py` | 準備の全体。設計図と重みを、エンジンが読む形で保存する |
+| `__main__.py` | 準備の全体。設計図と重みを、エンジンが読む形で保存する。測って入れ替えるのは `cli/src/prepare/mod.rs` |
 | `gguf/file.py`、`forms.py`、`weights.py` | GGUFを読む（誰も読まなかった名前も分かる）、重みの形式（普通の数に戻す、GPUの計算が読む並びにする）、部品が受け取る形にし、設計図と合うかを比べる |
 | `graph/sizes.py`、`definition.py`、`whole.py` | どのモデルにも共通の骨組み。大きさ、グラフの入力の名前、層を順に通る道 |
 | `graph/modules.py`、`operations.py` | 層の部品、GPUの計算の呼び出し |

@@ -11,8 +11,8 @@ Python and MAX's Python library are good at putting a model together from parts,
     chat.json      the chat template, with which the CLI makes one text of a conversation
     ready.json     what the CLI wants to know before it starts the engine. It comes last: without it the folder is not complete
 
-Everything is made in a folder beside OUT_DIR and takes the old files' place at the end. Until then the old ones can be used. With --only-text,
-the last three and ready.json are made again, and the rest stays.
+But they come into the folder OUT_DIR.new: the CLI measures there what a step needs of the GPU's memory, and only then do they take the old files'
+place (cli/src/prepare/). Until then the old ones can be used. With --only-text, only the last three before ready.json are made again.
 
 What takes long comes late: first the texts, then the graph, in some seconds. The graph knows which weights it needs, in which shape and type,
 so each is compared when it is read. The compiler comes last.
@@ -40,8 +40,6 @@ from models.saving.sources import model_sources, number_of, text_sources, tools
 from models.saving.tokens import save_chat, save_tokens
 
 VERSION = AGREED["prepared"]  # of these files
-TEXT_FILES = "tokens.bin", "tokens.json", "chat.json"
-MODEL_FILES = "graph.mef", "weights.bin", "model.json"
 
 
 class Pieces:
@@ -66,19 +64,6 @@ def save_text(meta, out):
     save_chat(meta, out / "chat.json")
 
 
-def put_in_place(new, out, files):
-    """Moves the finished files to where the engine looks for them. While they are moved, the folder counts as not complete."""
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "ready.json").unlink(missing_ok=True)
-    if (
-        "graph.mef" in files
-    ):  # another graph may need another part of the GPU's memory: the CLI has that measured next
-        (out / "measured.json").unlink(missing_ok=True)
-    for name in (*files, "ready.json"):
-        (new / name).rename(out / name)
-    new.rmdir()
-
-
 def main(path, out, *settings):
     if settings not in ((), ("--fp8-kv",), ("--only-text",)):
         raise SystemExit(__doc__)
@@ -92,8 +77,6 @@ def main(path, out, *settings):
         save_text(GGUF(path).meta, new)
         ready["sources"]["text"] = text_sources()
         (new / "ready.json").write_text(json.dumps(ready))
-        put_in_place(new, out, TEXT_FILES)
-        print(f"ready: {out}", flush=True)
         return
     made = definition_of(path)(path, fp8_kv=bool(settings))
     f = made.file
@@ -129,8 +112,6 @@ def main(path, out, *settings):
         "tools": tools(),
     }
     (new / "ready.json").write_text(json.dumps(ready))
-    put_in_place(new, out, (*MODEL_FILES, *TEXT_FILES))
-    print(f"ready: {out}", flush=True)
 
 
 if __name__ == "__main__":

@@ -69,7 +69,7 @@ pub fn prepare(root: &Path, args: &[String]) -> Result<i32, Problem> {
         let old = ready.old(root);
         if old == ["text"] {
             // this takes seconds, all of it a minute or two
-            let code = make(root, &model, &folder, Some("--only-text"))?;
+            let code = make_text(root, &model, &folder)?;
             if code != 0 {
                 return Ok(code);
             }
@@ -82,30 +82,60 @@ pub fn prepare(root: &Path, args: &[String]) -> Result<i32, Problem> {
     make_ready(root, &model, fp8_kv)
 }
 
-/// All steps: the check of the file, what models/ does, and the measurement of what a step needs of the GPU's memory.
+/// All steps: the check of the file, what models/ does, the measurement of what a step needs of the GPU's memory, and the change from the old
+/// files to the new ones.
 fn make_ready(root: &Path, model: &Model, fp8_kv: bool) -> Result<i32, Problem> {
     if let Some(problem) = gguf::problem(&model.file) {
         return Err(format!("{} cannot be prepared: {problem}", model.name).into());
     }
     let folder = prepared::folder_with(root, &model.name, fp8_kv);
     eprintln!("preparing {}, once{}", model.name, if fp8_kv { " (conversations in 8 bits)" } else { "" });
-    if !prepared::ready_in(root, &folder).is_some_and(|r| !r.measured && r.old(root).is_empty()) {
-        let code = make(root, model, &folder, fp8_kv.then_some("--fp8-kv"))?;
-        if code != 0 {
-            return Ok(code);
-        }
-    } // else only the measurement is left, which was interrupted the last time
-    let ready = prepared::ready_in(root, &folder).ok_or("the model is not ready, although it was prepared")?;
-    eprintln!("measuring how much of the GPU's memory it needs");
-    let command = words([&engine(root)?, &model.file, &"--prepared", &folder, &"--measure", &"on"]);
-    let from_env = Limits::from_env()?;
-    let code = limited::run(&command, &Limits { memory: from_env.memory.or(Some(ready.engine_ram())), stdin: false, ..from_env })?;
+    let measure = |new: &Path, ram| {
+        eprintln!("measuring how much of the GPU's memory it needs");
+        let command = words([&engine(root)?, &model.file, &"--prepared", &new, &"--measure", &"on"]);
+        let from_env = Limits::from_env()?;
+        limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram)), stdin: false, ..from_env })
+    };
+    let code = renew(root, &folder, || make(root, model, &folder, fp8_kv.then_some("--fp8-kv")), measure)?;
     if code == 0 {
         prepared::choose(root, &model.name, &folder)?;
     }
     Ok(code)
 }
 
+/// `make` writes the new files beside the folder, and `measure` measures there. Only what has come through both takes the old files' place:
+/// whatever goes wrong before, they can still be used.
+fn renew(
+    root: &Path,
+    folder: &Path,
+    make: impl FnOnce() -> Result<i32, Problem>,
+    measure: impl FnOnce(&Path, u64) -> Result<i32, Problem>,
+) -> Result<i32, Problem> {
+    if !prepared::waits(root, folder) {
+        let code = make()?;
+        if code != 0 {
+            return Ok(code);
+        }
+    } // else only the measurement is left, which was interrupted or failed the last time
+    let new = prepared::beside(folder);
+    let ready = prepared::ready_in(root, &new).ok_or("the model is not ready, although it was prepared")?;
+    let code = measure(&new, ready.engine_ram())?;
+    if code == 0 {
+        prepared::put_in_place(folder)?;
+    }
+    Ok(code)
+}
+
+/// Only what turns text into tokens, for a model that can be used.
+fn make_text(root: &Path, model: &Model, folder: &Path) -> Result<i32, Problem> {
+    let code = make(root, model, folder, Some("--only-text"))?;
+    if code == 0 {
+        prepared::put_in_place(folder)?;
+    }
+    Ok(code)
+}
+
+/// What models/ does. Its files come beside the folder.
 fn make(root: &Path, model: &Model, folder: &Path, setting: Option<&str>) -> Result<i32, Problem> {
     let _ = fs::create_dir_all(root.join("data/prepared").join(&model.name));
     let mut command = words([&"python", &"-u", &"-m", &"models", &model.file, &folder]);
@@ -164,7 +194,7 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
     bring_up_to_date(
         root,
         &model.name,
-        || make(root, &model, &prepared::folder(root, &model.name), Some("--only-text")),
+        || make_text(root, &model, &prepared::folder(root, &model.name)),
         || make_ready(root, &model, prepared::fp8_kv(root, &model.name)),
     )?;
     let ram = prepared::ready(root, &model.name).ok_or("the model is not ready, although it was prepared")?.engine_ram();
@@ -233,13 +263,65 @@ mod tests {
     }
 
     #[test]
+    fn the_old_files_stay_until_the_new_ones_are_measured() {
+        let root = std::env::temp_dir().join(format!("llm-renew-{}", std::process::id()));
+        let place = prepared::folder_with(&root, "m", false);
+        let new = prepared::beside(&place);
+        fs::create_dir_all(&place).unwrap();
+        let write = |folder: &Path, graph: &str| {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("graph.mef"), graph).unwrap();
+            let about = serde_json::json!({"version": crate::AGREED["prepared"], "ram": 1, "fp8_kv": false, "sources": {}, "tools": ""});
+            fs::write(folder.join("ready.json"), about.to_string()).unwrap();
+        };
+        write(&place, "old");
+        fs::write(place.join("measured.json"), "old").unwrap();
+        let made = Cell::new(0);
+        let make = |graph: &'static str| {
+            let (made, write, new) = (&made, &write, &new);
+            move || {
+                made.set(made.get() + 1);
+                let _ = fs::remove_dir_all(new);
+                write(new, graph);
+                Ok(0)
+            }
+        };
+        let measure = |new: &Path, ram| {
+            assert_eq!(ram, 8);
+            fs::write(new.join("measured.json"), "new")?;
+            Ok(0)
+        };
+        let used = || {
+            let usable = prepared::ready(&root, "m").is_some();
+            (usable, ["graph.mef", "measured.json"].map(|name| fs::read_to_string(place.join(name)).unwrap_or_default()).join(" "))
+        };
+        let mut seen = vec![];
+        let results = [
+            renew(&root, &place, || Ok(1), |_, _| panic!("there is nothing to measure")).unwrap(),
+            renew(&root, &place, make("new"), |_, _| Ok(1)).unwrap(), // such as when other programs have the GPU's memory
+        ];
+        seen.push(used());
+        let stopped = renew(&root, &place, never, |_, _| Err("no engine".into())).is_err(); // no need to make them once more
+        seen.push(used());
+        let last = renew(&root, &place, never, measure).unwrap();
+        seen.push(used());
+        let left = new.exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((results, stopped, last, made.get(), left), ([1, 1], true, 0, 1, false));
+        assert_eq!(
+            seen.iter().map(|(usable, files)| (*usable, files.as_str())).collect::<Vec<_>>(),
+            [(true, "old old"), (true, "old old"), (true, "new new")]
+        );
+    }
+
+    #[test]
     fn two_at_the_same_time_make_it_once() {
         let (root, place) = root_with_old_text("twice");
         let (begun, has_begun) = std::sync::mpsc::channel();
         std::thread::scope(|all| {
             all.spawn(|| {
                 let make = || {
-                    fs::remove_file(place.join("ready.json"))?; // as models/ does
+                    fs::remove_file(place.join("ready.json"))?; // as `put_in_place` does
                     begun.send(())?;
                     std::thread::sleep(Duration::from_millis(300));
                     fs::write(place.join("ready.json"), about("new"))?;
