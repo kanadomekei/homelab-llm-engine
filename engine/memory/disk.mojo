@@ -122,9 +122,9 @@ struct Disk(Movable):
                     best.point = p
         return best^
 
-    def slot_for(self, tokens: List[Int], taken: List[Int]) -> Tuple[Int, Bool]:
+    def slot_for(self, tokens: List[Int], taken: List[Int], replace: Bool = True) -> Tuple[Int, Bool]:
         """Where a conversation belongs, and whether it must be written there: in the place of its own earlier state, in a free one, or in
-        that of the one written longest ago."""
+        that of the one written longest ago. Without `replace` not in that: then there may be no place, which is -1."""
         var oldest = -1
         var used = taken.copy()
         for i in range(len(self.files)):
@@ -142,7 +142,7 @@ struct Disk(Movable):
         for slot in range(SLOTS):
             if slot not in used:
                 return (slot, True)
-        return (self.files[oldest].slot if oldest >= 0 else -1, True)
+        return (self.files[oldest].slot if oldest >= 0 and replace else -1, True)
 
     def write(self, slot: Int, tokens: List[Int], asked: Int, firsts: List[Int], ends: List[Int], bytes: Int, more: Some[def(mut w: Writer) raises -> None]) raises:
         """`more` writes the layers, `bytes` in all. Until everything is there, the file has another name.

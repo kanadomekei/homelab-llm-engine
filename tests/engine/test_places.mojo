@@ -699,7 +699,8 @@ def rewritten(gpu: DeviceContext[], kind: String) raises -> Bool:
     push out other conversations: not from the SSD, and it is the first to go from RAM."""
     var folder = String("/tmp/skiff-rewritten.", external_call["getpid", Int32](), "/")
     var good = True
-    for answers in [True, False]:
+    for how in range(3):
+        var answers = how != 1
         var past = small(gpu, kind, 1 << 20, folder)
         if not answers:
             past.sparse = 1000  # then the only way back is far from the end, and the old state is not the first to go
@@ -707,8 +708,11 @@ def rewritten(gpu: DeviceContext[], kind: String) raises -> Bool:
         for i in range(SLOTS):
             talks.append(some_talk(1000 * (i + 2), 1000))
             _ = ask(past, talks[i], 50)
+        if how == 2:  # the engine starts again: then the others are only on the SSD
+            _ = past.store()
+            past = small(gpu, kind, 1 << 20, folder)
         if answers:
-            for i in [0, 1, 0]:
+            for i in [2, 3, 2, 3] if how == 2 else [0, 1, 0, 1]:
                 talks[i].extend(List[Int](length=60, fill=i))  # where there was an answer
                 _ = ask(past, talks[i], 50)
         else:

@@ -93,7 +93,9 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
                 continue  # an earlier state of the one in VRAM
             if copies != is_nearly_in_a_newer_one(vram, ram, i):
                 continue
-            var place = disk.slot_for(k.tokens, taken)
+            var place = disk.slot_for(k.tokens, taken, replace=not copies)
+            if place[0] < 0:
+                continue  # a file may be all that is left of another conversation
             taken.append(place[0])
             if place[1]:
                 var which = best_points(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
