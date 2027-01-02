@@ -162,11 +162,12 @@ pixi.toml     道具の版と、命令の一覧
 
 | 命令 | すること | 目安 |
 |---|---|---|
-| `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 1分 |
-| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms places template text calls answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
+| `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 3分 |
+| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms places packing template text calls answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
 | `pixi run -e light check-light` | そのうち、MojoもGPUも要らないもの。GitHubも、変更のたびにこれを動かす（`.github/workflows/check.yml`） | 1分 |
 | `pixi run test-operations` | GPUの計算を1つずつ、NumPyの素直な計算と比べる（注意機構、混ぜ合わせ、選択、線形の注意機構、エキスパートの置き場、MLP）。モデルは要らない。`kernels/` を変えたらこれ | 1分 |
 | `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で。置き場所が分からず検査しなかったモデルは、名前を出す | 30秒 |
+| `pixi run test-unchanged` | **整理の前後で、GPUに渡すものが変わっていないか。** 準備したモデルの計算の設計図（MLIR）と、`kernels/` の機械語を、記録と比べる。GPUは使わないので、チャットを止めなくてよい。後ろにモデルの名前か `kernels` を付けるとそれだけ、`weights` を付けるとエキスパート以外の重みも（モデルごとに10秒〜3分）。わざと変えたときは `again` で記録し直す（[説明](docs/design.md#整理しても同じかを確かめる)） | 40秒 |
 | `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
 | `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 1分 |
 | `pixi run test-chat` | ターミナルの会話。偽のエンジンを使い、キーを打って画面を見る | 30秒 |
@@ -193,6 +194,7 @@ pixi.toml     道具の版と、命令の一覧
 | `forms` | JSONの形に合う文章の判定 | `tests/cases/` に記録した例 |
 | `template` | 会話を1つの文章に組み立てる | `tests/cases/` に記録した、Jinja2の結果 |
 | `places` | 会話のどこから続けるかの判断。でたらめな順の質問を、層の種類ごとに3,000問。会話に使うRAMの上限、RAMが少ないときの動き、短い質問で始まった会話が残るか、起動の設定の間違いも見る | 遅くて素朴な数え方 |
+| `packing` | 重みをファイルの形からGPU用に詰め直しても、元の数のままか。8つの形式すべて | 形式の説明どおりに、検査の中で1つずつ計算した数 |
 | `text` | 文字の変換、答えの仕分け | `tests/cases/` に記録した例 |
 | `calls` | 道具の呼び出しが、いつも使える形か（ある道具か、読めるJSONか）。わざと間違いを混ぜて書かせる | モデル自身のひな形で書いた呼び出し |
 | `answers` | 答えが正しいか、GPUに置いたエキスパートがRAMのものと同じか | llama.cpp の答え（先に `pixi run reference` で記録する）。揺れやすいモデルでは、llama.cpp自身の揺れとも比べる |
