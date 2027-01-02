@@ -170,6 +170,11 @@ impl Engine {
         self.ready(|r| (r.model.clone(), r.about.length))
     }
 
+    /// Which parts of the model that is ready were prepared with older files of ours: "model", "text".
+    pub fn old(&self) -> Vec<String> {
+        self.ready(|r| r.about.old.clone()).unwrap_or_default()
+    }
+
     /// The model with which an engine is just starting.
     pub fn starting(&self) -> Option<String> {
         if let State::Starting(model) = &*self.state.borrow() { Some(model.clone()) } else { None }

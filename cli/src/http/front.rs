@@ -6,7 +6,8 @@
 //!   POST /v1/messages            and of Anthropic's, which Claude Code speaks (messages.rs)
 //!   GET  /stats                  what the running engine has in VRAM, and how quick it has been so far
 //!   POST /unload                 stops the engine, to have the GPU for something else
-//!   GET  /health                 also says which model is running, and which one is just starting
+//!   GET  /health                 also says which model is running, which one is just starting, and which parts of the running one were
+//!                                prepared with older files of ours ("model", "text"): it works, but not as the code says now
 //!
 //! For our own chat in the terminal (chat/client.rs), which so need not start a second engine:
 //!
@@ -81,7 +82,8 @@ impl Front {
         let path = request.uri().path().to_string();
         if request.method() == Method::GET && path == "/health" {
             let (running, starting) = (self.engine.now().map(|now| now.0), self.engine.starting());
-            return Ok(whole(StatusCode::OK, json!({"status": "ok", "running": running, "starting": starting})));
+            let about = json!({"status": "ok", "running": running, "starting": starting, "prepared_with_older_files": self.engine.old()});
+            return Ok(whole(StatusCode::OK, about));
         }
         if request.method() == Method::POST && path == "/v1/messages" {
             let answer = self.answer_messages(request).await;

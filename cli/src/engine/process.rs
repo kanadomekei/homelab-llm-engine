@@ -63,7 +63,8 @@ pub async fn start(root: &Path, settings: &[String], model: Model, quiet: bool, 
     match engine.and_then(|engine| Ok((engine, Template::read(root, &model.name).map_err(|e| e.to_string())?))) {
         Ok((engine, template)) => {
             let length = engine["length"].as_u64().unwrap_or(0);
-            let about = About { length, thinking: template.thinking().into(), engine };
+            let old = prepared::ready(root, &model.name).map(|ready| ready.old(root).into_iter().map(String::from).collect());
+            let about = About { length, thinking: template.thinking().into(), engine, old: old.unwrap_or_default() };
             Ok(Running::new(model, about, template, input, asking, stats, ended))
         }
         Err(problem) => {

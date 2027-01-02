@@ -404,8 +404,11 @@ try:
         file.write_text("broken")
         said.clear()
         server = start()
+        check("nothing runs, so nothing is old", call("GET", "/health")[1]["prepared_with_older_files"] == [])
         for _ in range(2):
             ask(A, logit_bias={"7": 12345})
+        old = call("GET", "/health")[1]["prepared_with_older_files"]
+        check("prepared with older files", old == ["model"], old)
         text = "".join(said)
         check("it is said that the PC has too little RAM", "this model needs about 9999" in text, text)
         first, again = ask(B), ask(B)

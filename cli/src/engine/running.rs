@@ -19,6 +19,7 @@ pub struct About {
     pub length: u64,      // tokens a conversation can have
     pub thinking: String, // whether the model can do without it: "free", "always" or "fixed"
     pub engine: Value,    // what it said of itself when it was ready; null if the server has it
+    pub old: Vec<String>, // parts that were prepared with older files of ours, as `Ready::old` names them; empty if the server has it
 }
 
 /// How a question was taken.
@@ -38,7 +39,7 @@ pub enum Taken {
 impl About {
     pub fn parse(content: &str) -> Option<About> {
         let v: Value = serde_json::from_str(content).ok()?;
-        Some(About { length: v["length"].as_u64()?, thinking: v["thinking"].as_str()?.into(), engine: Value::Null })
+        Some(About { length: v["length"].as_u64()?, thinking: v["thinking"].as_str()?.into(), ..About::default() })
     }
 }
 
