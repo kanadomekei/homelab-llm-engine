@@ -8,4 +8,6 @@ comptime FIXED = "fixed"  # a kind of memory
 comptime DELTA_HEADS = 32
 comptime DELTA_KEYS = 16
 comptime DELTA_HEAD = 128
+comptime SEEN_BLOCK = 4
+comptime SEEN_NUMBER = 64
 comptime CACHE_STATE = 1544  # numbers for each layer

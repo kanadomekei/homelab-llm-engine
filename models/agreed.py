@@ -21,6 +21,7 @@ def in_mojo():
         f"comptime ENGINE_SETTINGS = [{quoted(AGREED['engine_settings'])}]",
         *(f'comptime {name.upper()} = "{name}"  # a kind of memory' for name in AGREED["memories"]),
         *(f"comptime DELTA_{name.upper()} = {n}" for name, n in AGREED["delta"].items()),
+        *(f"comptime SEEN_{name.upper()} = {n}" for name, n in AGREED["seen"].items()),
         f"comptime CACHE_STATE = {AGREED['cache_state']}  # numbers for each layer",
     ]
     return "\n".join(lines) + "\n"

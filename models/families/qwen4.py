@@ -23,7 +23,7 @@ from models.graph import modules
 from models.graph.definition import Definition
 from models.graph.memories import ALL, FIXED, Memory
 from models.graph.modules import Linear
-from models.graph.operations import BF, F32, choose, mix_with_last, mixer_up_mix
+from models.graph.operations import BF, F32, SEEN_BLOCK, choose, mix_with_last, mixer_up_mix
 from models.graph.whole import Stack
 
 SHORT = 128  # numbers in a short key, as in kernels/attention/chosen.mojo
@@ -38,7 +38,7 @@ class Config(qwen.Config):
         m = self.m
         self.rows = m("hyper_connection.count")  # of numbers between the layers, for each token
         self.rank = m("hyper_connection.low_rank")
-        self.budget = m("attention.indexer.top_k") // 4  # blocks of four tokens that the attention looks at
+        self.budget = m("attention.indexer.top_k") // SEEN_BLOCK  # blocks that the attention looks at
         sizes = m("attention.indexer.key_length"), m("attention.indexer.head_count")
         assert sizes == (SHORT, SHORT_QUERIES), "kernels/attention/chosen.mojo is made for other sizes"
         (self.with_pairs,) = m("ple.layers")

@@ -194,12 +194,16 @@ def hold(
     )
 
 
+# So many positions have a bit in what `choose` gives, and so many a number
+SEEN_BLOCK, SEEN_NUMBER = (AGREED["seen"][name] for name in ("block", "number"))
+
+
 @F.functional
 def choose(x: TensorValue, memory: BufferValue, extra: TensorValue, freq, start: TensorValue, budget):
     """Which blocks of earlier positions each new token looks at, for `attend`. See kernels/attention/chosen.mojo."""
     n, positions = x.shape[0], memory.shape[1]
     speed = ops.constant(np.asarray(freq, np.float32), F32, device=GPU)
-    types = [TensorType(U16, [n, (positions + 63) // 64], GPU)]
+    types = [TensorType(U16, [n, (positions + SEEN_NUMBER - 1) // SEEN_NUMBER], GPU)]
     return changing("attention.choose", [x, memory, extra, speed, on_gpu(start), number(budget)], types)[0]
 
 

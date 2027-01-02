@@ -21,8 +21,8 @@ trait Scores(DevicePassable, TrivialRegisterPassable):
         return 0
 
     @always_inline
-    def seen(self, token: Int, sixty_four: Int) -> Int32:
-        """A bit for every 4 of the 64 positions from 64 * `sixty_four` on."""
+    def seen(self, token: Int, number: Int) -> Int32:
+        """A bit for every SEEN_BLOCK of the SEEN_NUMBER positions from `number` * SEEN_NUMBER on."""
         return -1
 
     @always_inline
@@ -76,8 +76,8 @@ struct OverChosen(Scores):
         self.words = words
 
     @always_inline
-    def seen(self, token: Int, sixty_four: Int) -> Int32:
-        return self.bits[unsafe_offset=token * self.words + sixty_four].cast[DType.int32]()
+    def seen(self, token: Int, number: Int) -> Int32:
+        return self.bits[unsafe_offset=token * self.words + number].cast[DType.int32]()
 
 
 struct ByDistance[WIDE: Int](Scores):

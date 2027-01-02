@@ -7,6 +7,9 @@ needs a folder beside it with the same names, and here a choice between the two:
 - `_kernel`: attention, for many tokens or for a part of the positions of a few (`_few_rows`), with `_threads` threads a block. `_join_kernel` joins these parts.
 - `dp4a`: a single instruction, which also has a slower way that works everywhere.
 
+All other files count on warps of 32 threads, as all these GPUs have: a thread's warp is its number // 32, and its place there % 32 (chosen, delta,
+hold, turn, states, one_token, mixer). For GPUs that run another number of threads together, these have to change.
+
 What has to be known besides, such as how much memory is free, is in engine/device/.
 """
 
