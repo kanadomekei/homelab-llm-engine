@@ -32,9 +32,10 @@ pub struct Ready {
 /// Whether a model can be used, and if not, why.
 pub enum State {
     Ready(Ready),
-    OfBefore,    // prepared for other versions of this engine, Mojo or MAX, or for another GPU
-    InPart,      // that was interrupted, or is going on right now
-    NotMeasured, // all but the last step is done
+    OfBefore,      // prepared for other versions of this engine, Mojo or MAX, or for another GPU
+    OfAnotherFile, // the model's file is not the one that was prepared (`models::state`)
+    InPart,        // that was interrupted, or is going on right now
+    NotMeasured,   // all but the last step is done
     Never,
 }
 
@@ -44,6 +45,7 @@ impl State {
         match self {
             State::Ready(_) => "",
             State::OfBefore => "it was prepared for another version of this engine, Mojo or MAX, or for another GPU",
+            State::OfAnotherFile => "its file is another one than the one that was prepared",
             State::InPart => "it was prepared only in part, or is being prepared right now",
             State::NotMeasured => "how much of the GPU's memory it needs was not measured yet",
             State::Never => "it was never prepared",

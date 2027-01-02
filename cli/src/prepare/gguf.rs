@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
@@ -17,6 +19,8 @@ struct Header {
     numbers: BTreeMap<String, u64>, // the whole ones, such as gemma4.block_count
     tensors: Vec<(String, u32)>,    // with GGUF's number of the form of its weights
 }
+
+type Look = (u64, SystemTime); // a file's size, and when it was written
 
 /// Why this file cannot be prepared, if so.
 pub fn problem(file: &Path) -> Option<String> {
@@ -88,9 +92,26 @@ fn read_all(file: &Path) -> Result<Header, Problem> {
 
 /// Another one if the file was replaced by one that says something else of itself, even if it has the same name and size. Weights alone that
 /// are others do not show: to read them all takes too long. As in models/__main__.py.
+///
+/// It is asked for at every question, so it is read only once while the files keep their sizes and times. But not if they were written just
+/// now: the clock for files is coarse, and they could change once more at the same time.
 pub fn number(file: &Path) -> Result<String, Problem> {
+    static KNOWN: Mutex<BTreeMap<PathBuf, (Vec<Look>, String)>> = Mutex::new(BTreeMap::new());
+    let parts = parts_of(file);
+    let now = parts.iter().map(|part| part.metadata().and_then(|m| Ok((m.len(), m.modified()?)))).collect::<Result<Vec<_>, _>>()?;
+    if let Some((_, number)) = KNOWN.lock().unwrap().get(file).filter(|(then, _)| *then == now) {
+        return Ok(number.clone());
+    }
+    let number = number_in(parts)?;
+    if now.iter().all(|(_, time)| time.elapsed().is_ok_and(|ago| ago > Duration::from_secs(1))) {
+        KNOWN.lock().unwrap().insert(file.into(), (now, number.clone()));
+    }
+    Ok(number)
+}
+
+fn number_in(parts: Vec<PathBuf>) -> Result<String, Problem> {
     let mut all = String::new();
-    for part in parts_of(file) {
+    for part in parts {
         let mut from = BufReader::new(File::open(part)?);
         read(&mut from, &mut Header::default())?;
         let end = from.stream_position()?;

@@ -53,14 +53,22 @@ pub fn all_gguf(root: &Path) -> Result<Vec<Model>, Problem> {
     Ok(out)
 }
 
+/// Whether this model can be used, and if not, why.
+fn state(root: &Path, m: &Model) -> State {
+    match prepared::state(root, &m.name) {
+        State::Ready(ready) if !ready.is_from(&m.file) => State::OfAnotherFile,
+        state => state,
+    }
+}
+
 /// All models that can start at once, sorted by name.
 pub fn ready(root: &Path) -> Result<Vec<Model>, Problem> {
-    Ok(all_gguf(root)?.into_iter().filter(|m| prepared::ready(root, &m.name).is_some()).collect())
+    Ok(all_gguf(root)?.into_iter().filter(|m| matches!(state(root, m), State::Ready(_))).collect())
 }
 
 /// Why a model cannot start at once, and what to do about it. None if it can.
 pub fn problem(root: &Path, m: &Model) -> Option<String> {
-    let state = prepared::state(root, &m.name);
+    let state = state(root, m);
     if let State::Ready(_) = state {
         return None;
     }
@@ -122,13 +130,13 @@ pub fn list_models(root: &Path, folders: &[String]) -> Result<(), Problem> {
         fs::write(root.join("data/model_folder"), lines)?;
     }
     let all = all_gguf(root)?;
-    let (ready, others): (Vec<_>, Vec<_>) = all.iter().partition(|m| prepared::ready(root, &m.name).is_some());
+    let (ready, others): (Vec<_>, Vec<_>) = all.iter().partition(|m| matches!(state(root, m), State::Ready(_)));
     for m in ready {
         println!("ready  {}", m.name);
     }
     let (usable, unusable): (Vec<_>, Vec<_>) = others.into_iter().map(|m| (m, gguf::problem(&m.file))).partition(|(_, problem)| problem.is_none());
     for (m, _) in usable {
-        match prepared::state(root, &m.name) {
+        match state(root, m) {
             State::Never => println!("new    {}", m.name),
             state => println!("again  {}: {}", m.name, state.problem()),
         }

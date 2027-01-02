@@ -141,8 +141,7 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     }
     if failed.is_empty() {
         if let ([_, ..], [model]) = (args, &with[..]) {
-            let names = chosen.iter().map(|c| if first && c.given == Given::Numbers { "numbers(only recorded)" } else { c.name });
-            note(root, &model.name, &files, &names.collect::<Vec<_>>())?;
+            note(root, &model.name, &files, &chosen, first)?;
         }
         println!("all is right");
         return Ok(0);
@@ -170,13 +169,15 @@ fn numbers_of(root: &Path, model: &Model) -> PathBuf {
 }
 
 /// Adds a line to data/cases/MODEL/passed.txt: GitHub cannot run the checks on the GPU, so only this says later which have passed with what.
-fn note(root: &Path, model: &str, files: &str, names: &[&str]) -> Result<(), Problem> {
+/// `first`: there were no numbers to compare with.
+fn note(root: &Path, model: &str, files: &str, checks: &[&Check], first: bool) -> Result<(), Problem> {
+    let names = checks.iter().map(|c| if first && c.given == Given::Numbers { "numbers(only recorded)" } else { c.name });
     let date = Command::new("date").arg("+%Y-%m-%d %H:%M").output()?;
     let date = String::from_utf8_lossy(&date.stdout);
     let folder = root.join("data/cases").join(model);
     fs::create_dir_all(&folder)?;
     let mut all = fs::OpenOptions::new().create(true).append(true).open(folder.join("passed.txt"))?;
-    writeln!(all, "{} {files}: {}", date.trim(), names.join(" "))?;
+    writeln!(all, "{} {files}: {}", date.trim(), names.collect::<Vec<_>>().join(" "))?;
     Ok(())
 }
 
@@ -371,15 +372,18 @@ mod tests {
         seen.push(commit(&root));
         fs::write(root.join("new"), "").unwrap();
         seen.push(commit(&root));
-        note(&root, "m", &seen[1], &["numbers"]).unwrap();
-        note(&root, "m", &seen[2], &["kernels", "answers"]).unwrap();
+        let of = |names: &[&str]| CHECKS.iter().filter(|c| names.contains(&c.name)).collect::<Vec<_>>();
+        note(&root, "m", &seen[1], &of(&["numbers"]), false).unwrap();
+        note(&root, "m", &seen[2], &of(&["kernels", "answers"]), false).unwrap();
+        note(&root, "m", &seen[1], &of(&["numbers", "answers"]), true).unwrap();
         let noted = fs::read_to_string(root.join("data/cases/m/passed.txt")).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(seen[0], "no commit");
         assert!(seen[1].len() == 20 && seen[1].ends_with(" (clean)") && seen[2].ends_with(" (with changes)"), "{seen:?}");
         let lines: Vec<_> = noted.lines().collect();
-        assert!(lines.len() == 2 && lines[0].starts_with("20") && lines[0].ends_with(" (clean): numbers"), "{noted}");
+        assert!(lines.len() == 3 && lines[0].starts_with("20") && lines[0].ends_with(" (clean): numbers"), "{noted}");
         assert!(lines[1].ends_with(" (with changes): kernels answers"), "{noted}");
+        assert!(lines[2].ends_with(" (clean): numbers(only recorded) answers"), "{noted}");
     }
 
     #[test]

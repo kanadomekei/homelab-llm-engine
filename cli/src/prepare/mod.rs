@@ -158,11 +158,17 @@ fn make(root: &Path, model: &Model, folder: &Path, setting: Option<&str>) -> Res
 
 /// For the checks that need no GPU: only what turns text into tokens, if that is old.
 pub fn renew_text(root: &Path, model: &Model) -> Result<(), Problem> {
+    renew_text_with(root, model, || make_text(root, model, &prepared::folder(root, &model.name)))
+}
+
+/// Not if all new files wait for their measurement: to make the text again would remove them.
+fn renew_text_with(root: &Path, model: &Model, make_text: impl FnOnce() -> Result<i32, Problem>) -> Result<(), Problem> {
     let old = || prepared::ready(root, &model.name).is_some_and(|r| r.is_from(&model.file) && r.old(root).contains(&"text"));
-    if old() {
+    let waits = || prepared::waits(root, &prepared::folder(root, &model.name), &model.file);
+    if old() && !waits() {
         let _alone = prepared::alone(root, &model.name)?;
-        if old() {
-            make_text(root, model, &prepared::folder(root, &model.name))?;
+        if old() && !waits() {
+            make_text()?;
         }
     }
     Ok(())
@@ -406,6 +412,9 @@ mod tests {
         };
         bring_up_to_date(&root, &model, make, never).unwrap();
         bring_up_to_date(&root, &model, never, never).unwrap();
+        write(&place, "old", None).unwrap();
+        renew_text_with(&root, &model, make).unwrap(); // as the checks do
+        renew_text_with(&root, &model, never).unwrap();
         // but not while all new files only wait for their measurement: to make the text again would remove them
         write(&place, "old", None).unwrap();
         let new = prepared::beside(&place);
@@ -413,6 +422,7 @@ mod tests {
         fs::write(new.join("graph.mef"), "").unwrap();
         write(&new, "waiting", Some(gguf::number(&model.file).unwrap())).unwrap();
         bring_up_to_date(&root, &model, never, never).unwrap();
+        renew_text_with(&root, &model, never).unwrap();
         // and while another skiff measures them, no engine starts
         write(&place, "new", None).unwrap();
         let alone = prepared::alone(&root, "m").unwrap();
@@ -428,7 +438,7 @@ mod tests {
             early
         });
         fs::remove_dir_all(&root).unwrap();
-        assert!(made.get() == 1 && !early);
+        assert!(made.get() == 2 && !early);
     }
 
     #[test]

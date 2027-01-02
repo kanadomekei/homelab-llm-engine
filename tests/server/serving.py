@@ -428,7 +428,12 @@ try:
         shutil.copytree(about.parents[1], other)
         third = file.with_name("model-c.gguf")
         third.write_text("broken")
-        for model in ("model-c", B, "model-c", B):
+        both = [threading.Thread(target=ask, args=("model-c",)) for _ in range(2)]  # one waits for the other
+        for one in both:
+            one.start()
+        for one in both:
+            one.join()
+        for model in (B, "model-c", B):
             ask(model)
         starts = ["".join(said).count(f"starting {model}") for model in ("model-c", B)]
         check("nor is one of two such models, asked in turn", starts == [1, 1], starts)
@@ -536,6 +541,16 @@ try:
         check("the same in /v1/messages", status == 400 and A in a["error"]["message"], a)
         check("an unknown one", call("POST", "/v1/chat/completions", question("nothing"))[0] == 404)
         check("nothing has started for these, either", not engines())
+        ready = pretended / B / "pretend/ready.json"
+        about = ready.read_text()
+        ready.write_text(
+            json.dumps(json.loads(about) | {"header": "0"})
+        )  # as if it came from another file of this name
+        status, a = call("POST", "/v1/chat/completions", question(B))
+        seen = (status, a, call("GET", "/v1/models")[1]["data"])
+        right = status == 400 and "another one than" in str(a) and not seen[2] and not engines()
+        check("one whose file was replaced is not prepared during a question", right, seen)
+        ready.write_text(about)
         (pretended / B / "pretend/measured.json").unlink()
         server.terminate()
         server.wait(20)
