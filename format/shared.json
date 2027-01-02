@@ -1,6 +1,5 @@
 {
   "prepared": 8,
-  "engine_settings": ["data", "prepared", "measure", "length", "vram", "keep", "disk", "spec", "chunk"],
   "styles": ["gemma", "gpt-oss", "qwen", "lfm", "inkling"],
   "memories": ["all", "window", "fixed"],
   "kernel_forms": {"q4_0": 9, "mxfp4": 9, "q4_k": 9, "nvfp4": 9, "q8_0": 17},

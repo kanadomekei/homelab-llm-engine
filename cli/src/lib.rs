@@ -27,7 +27,8 @@ pub static AGREED: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(inclu
 
 /// The engine's settings that are for people, as they are written: "data", "prepared" and "measure" are not.
 pub static ENGINE_SETTINGS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let all = AGREED["engine_settings"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let told: Value = serde_json::from_str(include_str!("../../format/engine.json")).expect("format/ is JSON");
+    let all = told["settings"].as_array().into_iter().flatten().filter_map(Value::as_str);
     all.filter(|name| !["data", "prepared", "measure"].contains(name)).map(|name| format!("--{name}")).collect()
 });
 pub const PORT: u16 = 8090;

@@ -42,7 +42,7 @@
 | `text/kinds.mojo` | JSON Schemaが、どの種類の値（文字、数、一覧など）を許すか。引用符なしで書かれるQwenの引数を、正しい種類に直すのにも使う |
 | `text/ranges.mojo`、`pattern.mojo` | 数の範囲と文字の範囲、正規表現（`pattern`）を文法に直す |
 | `text/picking.mojo` | 次の言葉を選ぶ |
-| `front/arguments.mojo` | 起動のときの設定を読む |
+| `front/arguments.mojo`、`agreed.mojo` | 起動のときの設定を読む、設定の名前（`format/engine.json` から `pixi run agree` で作る） |
 | `front/service.mojo`、`question.mojo` | CLIとの1行ずつのやりとり、2つの答えの交代、会話をSSDに書く時機、質問を計算の仕事に直す |
 | `front/answering.mojo`、`drafts.mojo` | 1つの答えを書き進める、続きの予想 |
 | `base/json.mojo`、`system.mojo` | JSON、ファイルとメモリ |
@@ -79,11 +79,12 @@
 | `graph/memories.py` | 層が会話の何を覚えるか（全部・最近の分・決まった大きさ）。エンジンも同じ3つの名前を使う |
 | `saving/graph.py`、`about.py` | 設計図を書き出す、エンジンが読む `model.json` を書く |
 | `saving/tokens.py`、`sources.py` | 文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
-| `agreed.py` | `format/` の約束を読み、Mojo用のファイル（`shared/agreed.mojo`）にする |
+| `agreed.py` | `format/` の約束を読み、Mojo用のファイル（`shared/agreed.mojo`、`engine/front/agreed.mojo`）にする |
 
 | `format/` | 内容 |
 |---|---|
 | `shared.json` | 版、番号で呼ぶものの名前、大きさ |
+| `engine.json` | エンジンの設定の名前。変えても、準備したモデルは古くならない |
 | `weights.json` | GGUFの重みの形式。番号、大きさ、エキスパートをどの形でGPUに渡すか |
 | `families.json` | 対応するモデルの系統。定義の場所、使えるエキスパートの形、準備できないファイルの条件と理由 |
 | `lines.txt` | CLIとエンジンの伝言の見本 |

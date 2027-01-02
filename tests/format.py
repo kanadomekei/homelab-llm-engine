@@ -6,10 +6,11 @@ Usage: pixi run test-format
 import contextlib
 import io
 import json
+import re
 import sys
 
-from models.agreed import AGREED, MOJO, in_mojo
-from models.saving.sources import ROOT, number_of, what_matters
+from models.agreed import AGREED, ENGINE, in_mojo
+from models.saving.sources import ROOT, model_sources, number_of, text_sources, what_matters
 from tests.server import pretend_engine
 
 failed = 0
@@ -23,8 +24,18 @@ def check(name, ok, seen=""):
 
 for text, number in AGREED["numbers_of"].items():
     check(f"the number of {text!r}", number_of(text.encode()) == number, number_of(text.encode()))
-check("what Mojo is told", MOJO.read_text() == in_mojo(), "pixi run agree")
+for file, text in in_mojo().items():
+    check(f"what Mojo is told in {file.relative_to(ROOT)}", file.read_text() == text, "pixi run agree")
 code = AGREED["code"]
+operations = {
+    name for p in ROOT.glob("kernels/**/*.mojo") for name in re.findall(r'register\("(.*?)"\)', p.read_text())
+}
+used = [
+    p
+    for p in model_sources(operations) | text_sources()
+    if f'"{ENGINE["settings"][-1]}"' in (ROOT / p).read_text()
+]
+check("another setting of the engine makes no prepared model old", operations and not used, used)
 check("what matters in a program", what_matters(code["text"].encode()) == code["matters"].encode())
 
 lines = (ROOT / "format/lines.txt").read_text().splitlines()
