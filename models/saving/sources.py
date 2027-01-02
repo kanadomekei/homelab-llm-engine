@@ -34,35 +34,68 @@ def text_sources():
     return numbers(TEXT)
 
 
+NO_CODE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|#.*')  # texts and notes
+IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+(\.*)([\w.]*)[ \t]+)?import[ \t]+(\([^)]*\)|[^\n;(\\]+)$", re.M)
+NOT_OURS = "std", "max", "extensibility", "layout"  # they come with Mojo and MAX, whose versions `tools` has
+
+
+def imported(path, root=ROOT):
+    """The files of ours that a Mojo file takes something from. A way of writing it that is not known here stops everything: else a kernel
+    could change, and nobody would say that the models with it are old."""
+    code = NO_CODE.sub("", path.read_text())
+    found = list(IMPORT.finditer(code))
+    if len(found) != len(re.findall(r"\bimport\b", code)):
+        raise SystemExit(f"{path} has an import that models/saving/sources.py cannot read")
+    out = set()
+    for dots, package, names in (one.groups() for one in found):
+        names = [name.split()[0] for name in names.strip("() \t\n").split(",") if name.strip()]
+        if package is None:  # import a.b, c as d
+            wanted = [(root, name.split("."), []) for name in names]
+        else:
+            base = path.parents[len(dots) - 1] if dots else root
+            wanted = [(base, package.split(".") if package else [], names)]
+        for base, parts, names in wanted:
+            if base == root and parts[:1] and parts[0] in NOT_OURS:
+                continue
+            place = base.joinpath(*parts)
+            # what is taken from a folder can be a file in it
+            places = [place / name for name in names if name != "*"] if place.is_dir() else []
+            files = [file for file in map(file_of, [place, *places]) if file]
+            if not file_of(place) or (base == root and parts[0] not in ("kernels", "shared")):
+                raise SystemExit(f"{path} imports {place}, which models/saving/sources.py does not find")
+            out.update(files)
+    return out
+
+
+def file_of(place):
+    """Of a module or package."""
+    return next((f for f in (place / "__init__.mojo", place.with_suffix(".mojo")) if f.exists()), None)
+
+
+def operations():
+    """{name: the file that registers it} of all operations in kernels/."""
+    files = (ROOT / "kernels").rglob("*.mojo")
+    return {name: p for p in files for name in re.findall(r'register\("(.*?)"\)', p.read_text())}
+
+
 def kernel_files(names):
     """The files in kernels/ and shared/ that these operations are made of: those that register them, and what these take from others."""
-    kernels = ROOT / "kernels"
-    files = {
-        name: p for p in kernels.rglob("*.mojo") for name in re.findall(r'register\("(.*?)"\)', p.read_text())
-    }
+    files = operations()
     found, todo = set(), [files[name] for name in names]
     while todo:
         p = todo.pop()
         if p in found:
             continue
         found.add(p)
-        others = [
-            p.parents[len(dots) - 1].joinpath(*place.split("."))
-            for dots, place in re.findall(r"^\s*from (\.+)([\w.]+) import", p.read_text(), re.M)
-        ]
-        others += [
-            ROOT / "shared" / place
-            for place in re.findall(r"^from shared\.(\w+) import", p.read_text(), re.M)
-        ]
-        todo += [o / "__init__.mojo" if o.is_dir() else o.with_suffix(".mojo") for o in others]
+        todo += imported(p)
     return found
 
 
-def model_sources(operations):
-    """What a graph with these operations of ours was made from: the Python files that this program has loaded from models/, but not what
+def model_sources(names):
+    """What a graph with the operations of these names was made from: the Python files that this program has loaded from models/, but not what
     only makes tokens, and the operations' own files."""
     loaded = {Path(m.__file__) for m in list(sys.modules.values()) if getattr(m, "__file__", None)}
-    ours = {p for p in loaded if p.is_relative_to(ROOT / "models")} | kernel_files(operations)
+    ours = {p for p in loaded if p.is_relative_to(ROOT / "models")} | kernel_files(names)
     ours |= {ROOT / "models/__main__.py", ROOT / "format/shared.json", ROOT / "format/weights.json"}
     return numbers({str(p.relative_to(ROOT)) for p in ours} - {"models/saving/tokens.py"})
 
