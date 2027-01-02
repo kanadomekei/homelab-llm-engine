@@ -8,6 +8,8 @@ from text.picking import Picker
 from text.readers import AnswerReader
 from text.tokenizer import Tokenizer
 
+comptime FIELDS = ["prompt", "plain", "least", "tools", "begin", "form", "most", "thought", "temperature", "top_k", "top_p", "min_p", "seed"]  # see service.mojo
+
 
 struct Refusal(Copyable, Movable):
     """Why a question cannot be answered, in words for whoever asked."""
@@ -38,6 +40,9 @@ struct Question(Movable):
 
     def __init__(out self, asked: Value, tok: Tokenizer, length: Int) raises Refusal:
         """`asked`: see service.mojo."""
+        for name in asked.keys[]:
+            if name not in materialize[FIELDS]():  # else whoever asks would think that it is heeded
+                raise Refusal(String("the engine does not know '", name, "' in a question"))
         self.form = None
         self.openings = List[List[Int]]()
         var form = asked.get("form")

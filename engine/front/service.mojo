@@ -20,7 +20,7 @@ Out:
     NUMBER end {...}             the answer is over. "complete": whether the model has said so. The rest are numbers about it
     NUMBER failed {...}          there is no answer, or no more of it: "status" as in HTTP, "code" and "message"
 
-A question has
+A question has these, and is refused if it has others
 
     prompt                       the whole conversation, as the text that the model has learned to go on with
     plain                        places in it, as bytes, where no mark begins though its name stands there: somebody has only written it

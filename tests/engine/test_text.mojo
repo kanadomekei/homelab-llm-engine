@@ -164,6 +164,7 @@ def main() raises:
 
     var refused = Tally("questions that are refused")
     for pair in [
+        ('"top_n": 5', "the engine does not know 'top_n' in a question"),
         ('"seed": 1.5', "'seed' must be a whole number"),
         ('"seed": 1e300', "'seed' must be a whole number"),
         ('"most": "many"', "'most' must be a whole number"),
