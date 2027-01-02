@@ -3,12 +3,11 @@
 A new form in shared/forms/ needs its line in `plain`, written from the form's description and not from the kernel.
 """
 
-from kernels.device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _few_rows, _join_kernel, _kernel, _threads
 from kernels.attention.scores import Everything
-from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
-from kernels.pointers import as_imm, as_mut
-from kernels.device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
-from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
+from kernels.attention.step import _start
+from kernels.attention.turn import _turn
+from kernels.device import MANY_ROWS, MOST_BLOCKS, TILE, TILE_ROWS, TILE_THREADS, _few_rows, _product_tile
+from kernels.products.mixer import _up_mix
 from kernels.products.matrix import Matrix, Rows
 from kernels.products.numbers import Activation, ActivationOf, _rounded
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
@@ -304,18 +303,7 @@ def check_mixer(ctx: DeviceContext) raises -> Bool:
         var gn = on_gpu(ctx, normed)
         var gd = on_gpu(ctx, down)
         var gy = ctx.enqueue_create_buffer[F](tokens * DIM)
-        var warps = MIXER_THREADS // 32
-        ctx.enqueue_function[_up_mix_kernel[ROWS]](
-            as_mut(gy.unsafe_ptr()),
-            as_imm(gn.unsafe_ptr()),
-            as_imm(gd.unsafe_ptr()),
-            as_imm(gw.unsafe_ptr()),
-            Int32(tokens),
-            Int32(DIM),
-            Int32(RANK),
-            grid_dim=(tokens * DIM + warps - 1) // warps,
-            block_dim=MIXER_THREADS,
-        )
+        _up_mix[ROWS](gy.unsafe_ptr(), gn.unsafe_ptr().as_imm(), gd.unsafe_ptr().as_imm(), gw.unsafe_ptr().as_imm(), tokens, DIM, RANK, ctx)
         var got = back(ctx, gy)
         var inv_rows = Float64(1) / Float64(ROWS)
         for t in range(tokens):
@@ -365,87 +353,23 @@ def run_attention_path[KV: DType](
     var g_q_p = ctx.enqueue_create_buffer[DType.bfloat16](prefill * heads * HEAD)
     var g_y_p = ctx.enqueue_create_buffer[DType.bfloat16](prefill * heads * HEAD)
     var g_pieces = ctx.enqueue_create_buffer[F](MOST_BLOCKS // kv_heads * heads * (HEAD + 2))
-    var start0: List[Int64] = [Int64(0)]
-    var g_start0 = on_gpu(ctx, start0)
-    ctx.enqueue_function[_turn_kernel[HEAD, False, True, True, KV]](
-        as_mut(g_q_p.unsafe_ptr()),
-        as_mut(g_kv.unsafe_ptr()),
-        as_imm(g_qkv_p.unsafe_ptr()),
-        as_imm(g_extra.unsafe_ptr()),
-        as_imm(g_speed.unsafe_ptr()),
-        as_imm(g_start0.unsafe_ptr()),
-        Int32(prefill),
-        Int32(cols),
-        Int32(heads),
-        Int32(kv_heads),
-        Int32(held),
-        Int32(0),
-        grid_dim=(prefill * (cols // HEAD) + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
-        block_dim=TURN_THREADS,
-    )
-    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, MANY_ROWS, KV]](
-        as_mut(g_y_p.unsafe_ptr()),
-        as_mut(g_pieces.unsafe_ptr()),
-        as_imm(g_q_p.unsafe_ptr()),
-        as_imm(g_kv.unsafe_ptr()),
-        Int32(prefill),
-        Int32(heads),
-        Int32(kv_heads),
-        Int32(held),
-        as_imm(g_start0.unsafe_ptr()),
-        Int32(0),
-        Everything(),
-        grid_dim=(prefill + MANY_ROWS // SHARE - 1) // (MANY_ROWS // SHARE) * kv_heads,
-        block_dim=_threads(MANY_ROWS),
-    )
+
+    def run[ROWS: Int](qkv: DeviceBuffer[DType.bfloat16], mut q: DeviceBuffer[DType.bfloat16], mut y: DeviceBuffer[DType.bfloat16], place: Int, tokens: Int) raises {mut g_kv, mut g_pieces, imm}:
+        """Some tokens from a place in the conversation on."""
+        var start: List[Int64] = [Int64(place)]
+        var g_start = on_gpu(ctx, start)
+        var start_p = g_start.unsafe_ptr().as_imm()
+        var kv_p = g_kv.unsafe_ptr()
+        _turn[HEAD, False, True, True](
+            q.unsafe_ptr(), kv_p, qkv.unsafe_ptr().as_imm(), g_extra.unsafe_ptr().as_imm(), g_speed.unsafe_ptr().as_imm(), start_p,
+            tokens, cols, heads, kv_heads, held, False, ctx)
+        _start[HEAD, SHARE, True, ROWS](
+            y.unsafe_ptr(), g_pieces.unsafe_ptr(), q.unsafe_ptr().as_imm(), kv_p.as_imm(), start_p, tokens, heads, kv_heads, held, 0, Everything(), ctx)
+
+    run[MANY_ROWS](g_qkv_p, g_q_p, g_y_p, 0, prefill)
     var g_q_d = ctx.enqueue_create_buffer[DType.bfloat16](heads * HEAD)
     var g_y_d = ctx.enqueue_create_buffer[DType.bfloat16](heads * HEAD)
-    var start1: List[Int64] = [Int64(prefill)]
-    var g_start1 = on_gpu(ctx, start1)
-    ctx.enqueue_function[_turn_kernel[HEAD, False, True, True, KV]](
-        as_mut(g_q_d.unsafe_ptr()),
-        as_mut(g_kv.unsafe_ptr()),
-        as_imm(g_qkv_d.unsafe_ptr()),
-        as_imm(g_extra.unsafe_ptr()),
-        as_imm(g_speed.unsafe_ptr()),
-        as_imm(g_start1.unsafe_ptr()),
-        Int32(1),
-        Int32(cols),
-        Int32(heads),
-        Int32(kv_heads),
-        Int32(held),
-        Int32(0),
-        grid_dim=(cols // HEAD + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
-        block_dim=TURN_THREADS,
-    )
-    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, _few_rows(SHARE), KV]](
-        as_mut(g_y_d.unsafe_ptr()),
-        as_mut(g_pieces.unsafe_ptr()),
-        as_imm(g_q_d.unsafe_ptr()),
-        as_imm(g_kv.unsafe_ptr()),
-        Int32(1),
-        Int32(heads),
-        Int32(kv_heads),
-        Int32(held),
-        as_imm(g_start1.unsafe_ptr()),
-        Int32(0),
-        Everything(),
-        grid_dim=MOST_BLOCKS // kv_heads * kv_heads,
-        block_dim=_threads(_few_rows(SHARE)),
-    )
-    ctx.enqueue_function[_join_kernel[Everything, HEAD]](
-        as_mut(g_y_d.unsafe_ptr()),
-        as_imm(g_pieces.unsafe_ptr()),
-        Int32(1),
-        Int32(heads),
-        Int32(kv_heads),
-        Int32(held),
-        as_imm(g_start1.unsafe_ptr()),
-        Int32(0),
-        Everything(),
-        grid_dim=(heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS,
-        block_dim=JOIN_THREADS,
-    )
+    run[_few_rows(SHARE)](g_qkv_d, g_q_d, g_y_d, prefill, 1)
     var out_p = back(ctx, g_y_p)
     var out_d = back(ctx, g_y_d)
     var res_p = List[Float32]()

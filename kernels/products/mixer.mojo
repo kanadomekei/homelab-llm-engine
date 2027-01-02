@@ -13,7 +13,7 @@ from std.math import exp
 from std.utils import StaticTuple
 
 from shared.forms import _packed
-from ..pointers import imm_ptr, mut_ptr, size
+from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, size
 
 comptime MIXER_THREADS = 128  # 4 warps per block, 1 warp per output column
 
@@ -64,6 +64,33 @@ def _up_mix_kernel[
         y[unsafe_offset=t * Int(dim) + d] = acc * inv_rows
 
 
+def _up_mix[
+    ROWS: Int
+](
+    y: MutPointer[Float32, _],
+    normed: ImmPointer[Float32, _],
+    down: ImmPointer[Float32, _],
+    up: ImmPointer[UInt8, _],
+    tokens: Int,
+    dim: Int,
+    rank: Int,
+    ctx: DeviceContext,
+) raises:
+    """Starts the kernel: for the operation, and for tests/engine/test_kernels.mojo."""
+    comptime WARPS = MIXER_THREADS // 32
+    ctx.enqueue_function[_up_mix_kernel[ROWS]](
+        as_mut(y),
+        as_imm(normed),
+        as_imm(down),
+        as_imm(up),
+        Int32(tokens),
+        Int32(dim),
+        Int32(rank),
+        grid_dim=(tokens * dim + WARPS - 1) // WARPS,
+        block_dim=MIXER_THREADS,
+    )
+
+
 @extensibility.register("mixer.up_mix")
 struct MixerUpMix:
     """Fused Mixer epilogue: `normed` [tokens, rows * dim], `down` [tokens, rank], `up` [rows * dim, bytes]: a packed matrix in Q8_0, for `rank` numbers."""
@@ -83,15 +110,4 @@ struct MixerUpMix:
         fits = fits and size[1](up) == _packed(rank, 8) and rank % 256 == 0
         if not fits:
             raise Error("mixer.up_mix: shapes do not fit")
-        var warps = MIXER_THREADS // 32
-        ctx.enqueue_function[_up_mix_kernel[ROWS]](
-            mut_ptr[.float32](y),
-            imm_ptr[.float32](normed),
-            imm_ptr[.float32](down),
-            imm_ptr[.uint8](up),
-            Int32(tokens),
-            Int32(dim),
-            Int32(rank),
-            grid_dim=(tokens * dim + warps - 1) // warps,
-            block_dim=MIXER_THREADS,
-        )
+        _up_mix[ROWS](mut_ptr[.float32](y), imm_ptr[.float32](normed), imm_ptr[.float32](down), imm_ptr[.uint8](up), tokens, dim, rank, ctx)

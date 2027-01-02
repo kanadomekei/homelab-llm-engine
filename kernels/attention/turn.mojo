@@ -11,7 +11,7 @@ from max.gpu.host import DeviceContext
 from std.math import cos, sin, sqrt
 from std.utils import StaticTuple
 
-from ..pointers import imm_ptr, mut_ptr, size
+from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, size
 
 comptime THREADS = 128
 
@@ -101,6 +101,36 @@ def _turn_kernel[
             to_k[unsafe_offset=i + HALF] = x1.cast[KV]()
 
 
+def _turn[
+    KV: DType, //, HEAD: Int, BIASED: Bool, NORMED: Bool, VALUES: Bool
+](
+    q: MutPointer[BFloat16, _],
+    kv: MutPointer[Scalar[KV], _],
+    qkv: ImmPointer[BFloat16, _],
+    extra: ImmPointer[Float32, _],
+    speed: ImmPointer[Float32, _],
+    start: ImmPointer[Int64, _],
+    tokens: Int,
+    columns: Int,
+    heads: Int,
+    kv_heads: Int,
+    held: Int,
+    circle: Bool,
+    ctx: DeviceContext,
+) raises:
+    """Starts the kernel: for the operation, and for tests/engine/test_kernels.mojo."""
+    comptime WARPS = THREADS // 32
+    ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED, VALUES, KV]](
+        as_mut(q),
+        as_mut(kv),
+        as_imm(qkv),
+        as_imm(extra),
+        as_imm(speed),
+        as_imm(start),
+        Int32(tokens), Int32(columns), Int32(heads), Int32(kv_heads), Int32(held), Int32(Int(circle)),
+        grid_dim=(tokens * (columns // HEAD) + WARPS - 1) // WARPS, block_dim=THREADS)
+
+
 @extensibility.register("attention.turn")
 struct AttentionTurn:
     """`qkv` [tokens, columns] holds each token's heads one after the other: queries, keys, values. Without values, they are the keys before their norm.
@@ -137,12 +167,11 @@ struct AttentionTurn:
             fits = fits and size[0](extra) == 2 * HEAD + 1
         if not fits:
             raise Error("attention.turn: shapes do not fit")
-        ctx.enqueue_function[_turn_kernel[HEAD, BIASED, NORMED, VALUES, KV]](
+        _turn[HEAD, BIASED, NORMED, VALUES](
             mut_ptr[.bfloat16](q),
             mut_ptr[KV](kv),
             imm_ptr[.bfloat16](qkv),
             imm_ptr[.float32](extra),
             imm_ptr[.float32](speed),
             imm_ptr[.int64](start),
-            Int32(tokens), Int32(columns), Int32(heads), Int32(kv_heads), Int32(size[1](kv)), Int32(Int(circle)),
-            grid_dim=(tokens * (columns // HEAD) + THREADS // 32 - 1) // (THREADS // 32), block_dim=THREADS)
+            tokens, columns, heads, kv_heads, size[1](kv), circle != 0, ctx)

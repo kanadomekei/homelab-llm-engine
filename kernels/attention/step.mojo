@@ -9,7 +9,7 @@ from extensibility import Input, MutableInput, Output, Tensor
 from extensibility.workspace import Workspace
 from max.gpu.host import DeviceContext
 
-from ..pointers import imm_ptr, mut_ptr, size, ws_mut
+from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, size, ws_mut
 from ..device import FEW_ROWS, JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _few_rows, _join_kernel, _kernel, _threads
 from .scores import ByDistance, Everything, OverChosen, Scores, WithSinks
 
@@ -18,6 +18,35 @@ def _pieces_bytes[HEAD: Int](q: Some[Tensor], kv: Some[Tensor]) -> Int:
     """Working space for what blocks find that share the positions. Many tokens need none."""
     var few = _few_rows(size[0](q) * (size[1](q) // size[2](kv))) > 0
     return MOST_BLOCKS // size[2](kv) * (size[0](q) if few else 1) * size[1](q) * (HEAD + 2) * 4
+
+
+def _start[
+    S: Scores, KV: DType, //, HEAD: Int, SHARE: Int, SCALED: Bool, ROWS: Int
+](
+    y: MutPointer[BFloat16, _],
+    pieces: MutPointer[Float32, _],
+    q: ImmPointer[BFloat16, _],
+    kv: ImmPointer[Scalar[KV], _],
+    start: ImmPointer[Int64, _],
+    tokens: Int,
+    heads: Int,
+    kv_heads: Int,
+    held: Int,
+    window: Int,
+    scores: S,
+    ctx: DeviceContext,
+) raises:
+    """Starts the kernels, with ROWS queries a block: for the operations, and for tests/engine/test_kernels.mojo."""
+    comptime TOKENS = MANY_ROWS // SHARE  # of a block, if there are many
+    ctx.enqueue_function[_kernel[S, HEAD, SHARE, SCALED, ROWS, KV]](
+        as_mut(y), as_mut(pieces), as_imm(q), as_imm(kv),
+        Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), as_imm(start), Int32(window), scores,
+        grid_dim=(tokens + TOKENS - 1) // TOKENS * kv_heads if ROWS == MANY_ROWS else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(ROWS))
+    comptime if ROWS < MANY_ROWS:  # blocks shared the positions
+        ctx.enqueue_function[_join_kernel[S, HEAD]](
+            as_mut(y), as_imm(pieces),
+            Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), as_imm(start), Int32(window), scores,
+            grid_dim=(tokens * heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS, block_dim=JOIN_THREADS)
 
 
 def _attend[
@@ -43,28 +72,23 @@ def _attend[
         raise Error("attention: the shapes must be [tokens, heads, HEAD] and [2, positions, kv_heads, HEAD]")
     if tokens > held:
         raise Error("attention: too many positions")
-    var y_p = mut_ptr[.bfloat16](y)
-    var pieces_p = ws_mut[.float32](ws, _pieces_bytes[HEAD](q, kv))
-    var at = imm_ptr[.int64](start)
 
     def send[ROWS: Int]() raises {imm}:
-        ctx.enqueue_function[_kernel[S, HEAD, SHARE, SCALED, ROWS, KV]](
-            y_p, pieces_p, imm_ptr[.bfloat16](q), imm_ptr[KV](kv),
-            Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), scores,
-            grid_dim=(tokens + MANY_ROWS // SHARE - 1) // (MANY_ROWS // SHARE) * kv_heads if ROWS == MANY_ROWS else MOST_BLOCKS // kv_heads * kv_heads, block_dim=_threads(ROWS))
+        _start[HEAD, SHARE, SCALED, ROWS](
+            mut_ptr[.bfloat16](y),
+            ws_mut[.float32](ws, _pieces_bytes[HEAD](q, kv)),
+            imm_ptr[.bfloat16](q),
+            imm_ptr[KV](kv),
+            imm_ptr[.int64](start),
+            tokens, heads, kv_heads, held, Int(window), scores, ctx)
 
     var few = _few_rows(tokens * SHARE)
     if not few:
         send[MANY_ROWS]()
+    elif few == FEW_ROWS:
+        send[FEW_ROWS]()
     else:
-        if few == FEW_ROWS:
-            send[FEW_ROWS]()
-        else:
-            send[16]()
-        ctx.enqueue_function[_join_kernel[S, HEAD]](
-            y_p, pieces_p.as_imm(),
-            Int32(tokens), Int32(heads), Int32(kv_heads), Int32(held), at, Int32(Int(window)), scores,
-            grid_dim=(tokens * heads * HEAD // 2 + JOIN_THREADS - 1) // JOIN_THREADS, block_dim=JOIN_THREADS)
+        send[16]()
 
 
 @extensibility.register("attention.step")
