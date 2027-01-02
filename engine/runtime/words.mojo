@@ -21,7 +21,7 @@ struct Words(Movable):
         self.dim = about.dim
         var bytes = self.table.rows * self.table.row_bytes()
         self.rows = Room(bytes)
-        if not File(about.paths[self.table.file]).read(self.rows.address, bytes, self.table.place):
+        if not File(about.paths[self.table.file]).read(self.rows.part(0, bytes), self.table.place):
             raise Error("cannot read the word table")
         self.beside = None
         if about.pairs:

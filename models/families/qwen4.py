@@ -18,12 +18,11 @@ from max.tensor import Tensor
 
 from models.families import qwen
 from models.families.qwen import Experts, LinearAttention, add_attention, add_common, add_linear
-from models.gguf.weights import Weights
 from models.graph import modules
 from models.graph.definition import Definition
 from models.graph.memories import ALL, FIXED, Memory
 from models.graph.modules import Linear
-from models.graph.operations import BF, F32, choose, mix_with_last, mixer_up_mix
+from models.graph.operations import BF, F32, SEEN_BLOCK, choose, mix_with_last, mixer_up_mix
 from models.graph.whole import Stack
 
 SHORT = 128  # numbers in a short key, as in kernels/attention/chosen.mojo
@@ -38,7 +37,7 @@ class Config(qwen.Config):
         m = self.m
         self.rows = m("hyper_connection.count")  # of numbers between the layers, for each token
         self.rank = m("hyper_connection.low_rank")
-        self.budget = m("attention.indexer.top_k") // 4  # blocks of four tokens that the attention looks at
+        self.budget = m("attention.indexer.top_k") // SEEN_BLOCK  # blocks that the attention looks at
         sizes = m("attention.indexer.key_length"), m("attention.indexer.head_count")
         assert sizes == (SHORT, SHORT_QUERIES), "kernels/attention/chosen.mojo is made for other sizes"
         (self.with_pairs,) = m("ple.layers")
@@ -185,8 +184,8 @@ class Qwen4(Definition):
         c = self.c
         return Rows(c, [Layer(l, c) for l in range(c.layers)])
 
-    def weights(self):
-        f, c, out = self.file, self.c, Weights(self.file)
+    def weights(self, out):
+        f, c = self.file, self.c
 
         def mixer(name, files, down, last=False):
             out[name + "weight"] = f.floats(files + "norm.weight")
@@ -215,7 +214,6 @@ class Qwen4(Definition):
                 out.matrix(name + "attention.short", *(f"{blk}indexer.{m}_proj.weight" for m in "qk"))
                 norms = (f"{blk}indexer.{m}_norm.weight" for m in "qk")
                 out.norms(name + "attention.short_extra", *norms, eps=c.eps)
-        return out
 
     def pairs(self, tensor):
         m = lambda k: self.c.m("ple." + k)

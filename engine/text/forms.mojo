@@ -1,14 +1,14 @@
 """Holds an answer to a form: any JSON object, or one that fits a JSON schema.
 
-A form is a grammar over bytes (grammar.mojo). While the model writes, `Form` knows everything that may come next, and `Form.pick` takes
+A form is a grammar over bytes (grammar.mojo). While the model writes, `TextForm` knows everything that may come next, and its `pick` takes
 the likeliest token that fits it. So the answer can always be read by a program, whatever the model would rather say.
 """
 
 from std.collections import Dict
 
 from base.json import *
-from text.grammar import ALL, ANY, Grammar, NAMED, ONE
-from text.picking import Picker, likeliest
+from text.grammar import Grammar
+from text.picking import NO_TOKEN_FITS, Picker
 from text.pieces import Says
 from text.readers import AnswerReader
 from text.schema import Schema
@@ -20,7 +20,7 @@ comptime NOWHERE = -1
 comptime NO_TEXT = -2  # a token that is no text, but may come
 
 
-struct Form(Movable):
+struct TextForm(Movable):
     """Everything that may come next in a grammar. A state is a set of stacks: what is still to be written, nearest first."""
 
     var g: Grammar
@@ -91,26 +91,26 @@ struct Form(Movable):
                 continue
             var top = self.tops[stack]
             var rest = self.rests[stack]
+            var parts = self.g.all[top].parts.copy()
             var kind = self.g.all[top].kind
-            if kind == ONE:
-                out.append(stack)
-            elif kind == ALL:
-                var parts = self.g.all[top].parts.copy()
-                for i in range(len(parts) - 1, -1, -1):
-                    rest = self.push(parts[i], rest)
-                todo.append(rest)
-            elif kind == ANY or kind == NAMED:
-                var parts = self.g.all[top].parts.copy()
-                for p in parts:
-                    if self.can[p]:
-                        todo.append(self.push(p, rest))
-            else:
-                if self.g.all[top].low == 0:
+            match kind:
+                case .one:
+                    out.append(stack)
+                case .every:
+                    for i in range(len(parts) - 1, -1, -1):
+                        rest = self.push(parts[i], rest)
                     todo.append(rest)
-                if self.g.all[top].high != 0 and self.can[self.g.all[top].parts[0]]:
-                    var less = self.g.after_one(top)
-                    var again = self.push(less, rest)
-                    todo.append(self.push(self.g.all[top].parts[0], again))
+                case .any | .named:
+                    for p in parts:
+                        if self.can[p]:
+                            todo.append(self.push(p, rest))
+                case .times:
+                    if self.g.all[top].low == 0:
+                        todo.append(rest)
+                    if self.g.all[top].high != 0 and self.can[parts[0]]:
+                        var less = self.g.after_one(top)
+                        var again = self.push(less, rest)
+                        todo.append(self.push(parts[0], again))
         sort(out)
         var name = String()
         for s in out:
@@ -149,9 +149,9 @@ struct Form(Movable):
         var written = tok.word(token)
         return self.after(self.state, written) if len(written) else NOWHERE
 
-    def pick(mut self, logits: Span[Float32, MutUntrackedOrigin], tok: Tokenizer, reader: AnswerReader, marks: Tuple[Int, Int], mut picker: Picker) raises -> Int:
-        """Picks a token like `picker`, but in the answer only one that fits. `reader` says what is being written. `marks`: those of a
-        thought and of a call that may come instead of the answer's beginning, or -1."""
+    def pick[o: MutOrigin](mut self, logits: Span[Float32, o], tok: Tokenizer, reader: AnswerReader, marks: Tuple[Int, Int], mut picker: Picker) raises -> Int:
+        """Picks a token like `picker`, but in the answer only one that fits, or NO_TOKEN_FITS. `reader` says what is being written. `marks`:
+        those of a thought and of a call that may come instead of the answer's beginning, or -1."""
         if reader.family.headers and reader.inside and len(reader.inside.value()) >= LONGEST_HEADER:
             return reader.close  # it has lost its way in there
         if self.called or not reader.answering():
@@ -161,23 +161,16 @@ struct Form(Movable):
                     if not after_call or end in tok.answer_ends:
                         logits[end] = Float32.min
             return picker.pick(logits)
-        for n in [16, 1024, len(logits)]:  # nearly always one of the first few fits
-            var fitting = List[Int]()
-            var states = List[Int]()
-            for token in likeliest(logits, n):
-                var state = self.fits(tok, token, marks)
-                if state != NOWHERE:
-                    fitting.append(token)
-                    states.append(state)
-                    if not picker.chance:
-                        break
-            if len(fitting) == 0:
-                continue
-            var token = picker.among(logits, fitting)
-            for i in range(len(fitting)):
-                if fitting[i] == token and states[i] != NO_TEXT:
-                    self.state = states[i]
-                    self.begun = True
-            self.called = token == marks[1]  # a call has a form of its own
+
+        def fits(token: Int) {mut self, imm} -> Bool:
+            return self.fits(tok, token, marks) != NOWHERE
+
+        var token = picker.pick_fitting(logits, fits)
+        if token == NO_TOKEN_FITS:
             return token
-        raise Error("no token fits the form")
+        var state = self.fits(tok, token, marks)
+        if state != NO_TEXT:
+            self.state = state
+            self.begun = True
+        self.called = token == marks[1]  # a call has a form of its own
+        return token

@@ -1,6 +1,7 @@
 """Does the running engine's memory grow with use? Asks many questions of all lengths and watches the process.
 
-Usage: pixi run serve MODEL    and then, in another terminal,    pixi run test-memory PORT KEY ROUNDS [short]
+Usage: pixi run serve MODEL --disk off    and then, in another terminal,    pixi run test-memory PORT KEY ROUNDS [short]
+Without "--disk off" these questions take the place of your own conversations on the SSD, which has room for four of a model.
 short: many short questions, to see small leaks. KEY: anything, if the server has none.
 """
 
@@ -9,8 +10,9 @@ import subprocess
 import sys
 import urllib.request
 
+from tests.server.common import engines, server_at
+
 port, key, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
-pid = subprocess.run(["pgrep", "-x", "llm"], capture_output=True, text=True, check=True).stdout.split()[0]
 
 
 def ask(words, tokens, **more):
@@ -38,6 +40,8 @@ def now():
     return rss["RssAnon"], rss["VmRSS"], int(vram)
 
 
+ask("Say OK.", 10)  # so that there is an engine
+pid = engines(server_at(port))[0]
 print("requests  tokens read  written   own RAM MiB   all RAM MiB   VRAM MiB")
 read = written = asked = 0
 for r in range(rounds + 1):

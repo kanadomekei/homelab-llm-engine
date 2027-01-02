@@ -2,6 +2,7 @@
 
 import re
 import struct
+from collections import Counter
 
 import numpy as np
 
@@ -40,7 +41,10 @@ class Part:
                     shape.pop(0)
                 self.at[name] = shape, one("I"), one("Q")  # rows first, as in NumPy
             step = self.meta.get("general.alignment", 32)
-            base = -(-f.tell() // step) * step
+            end = f.tell()
+            base = -(-end // step) * step
+            f.seek(0)
+            self.header = f.read(end)
         self.path, self.base = path, base
         self.data = np.memmap(path, np.uint8, "r", offset=base) if tensors else None
 
@@ -53,11 +57,39 @@ def parts_of(path):
     return [f"{found[1]}-{i + 1:05}-of-{found[2]}.gguf" for i in range(int(found[2]))]
 
 
+class Noted(dict):
+    """Something that a file says, by names. It notes which of them somebody asked for."""
+
+    def __init__(self, *what):
+        super().__init__(*what)
+        self.asked = set()
+
+    def __getitem__(self, name):
+        self.asked.add(name)
+        return super().__getitem__(name)
+
+    def get(self, name, default=None):
+        return self[name] if name in self else default
+
+    def __missing__(self, name):
+        raise SystemExit(f"the model's file has no {name}, which its definition in models/families/ needs")
+
+
 class GGUF:
     def __init__(self, path):
         self.parts = [Part(p) for p in parts_of(path)]
-        self.meta = self.parts[0].meta
-        self.at = {name: (*at, p) for p in self.parts for name, at in p.at.items()}
+        self.meta = Noted(self.parts[0].meta)
+        self.at = Noted({name: (*at, p) for p in self.parts for name, at in p.at.items()})
+
+    def unread(self):
+        """The names that nobody has asked for so far, of what may count in the calculation: (settings, weights). Those of a layer stand
+        there once, with the number of layers."""
+        kind = self.meta["general.architecture"]
+        settings = [
+            k for k in self.meta if k not in self.meta.asked and k.startswith((f"{kind}.", "tokenizer."))
+        ]
+        names = (re.sub(r"^blk\.\d+\.", "blk.*.", name) for name in self.at if name not in self.at.asked)
+        return settings, [f"{name} ({n})" if "*" in name else name for name, n in Counter(names).items()]
 
     def place(self, name):
         """The number of the file that has this tensor, and its first byte there."""

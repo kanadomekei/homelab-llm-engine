@@ -13,7 +13,7 @@ struct AnswerReader(Movable):
     var family: Family
     var kind: Says  # what is being written
     var bytes: List[UInt8]  # of a character whose other tokens are still to come
-    var types: Value  # of the tools' arguments: {tool: {argument: schema}}
+    var types: Value  # what the tools say of their arguments: {tool: parameters}
     var inside: Optional[List[Int]]  # the tokens of a header, or of a call, that is being written
     var name: String  # what is still to come of `Family.thought_begins`
     var first: Bool  # whether empty lines still belong to the mark before
@@ -58,7 +58,7 @@ struct AnswerReader(Movable):
         self.called = tok.mark(self.family.call[1])
         for i in range(len(tools)):
             var f = tools[i]["function"]
-            self.types.put(f["name"].text, f.get("parameters").get("properties"))
+            self.types.put(f["name"].text, f.get("parameters"))
         for i in range(len(prompt) - 1, -1, -1):
             if prompt[i] == self.close:
                 break

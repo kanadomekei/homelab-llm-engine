@@ -2,7 +2,7 @@
 
 1. resolve: marks the experts in use, finds them in the slot table, and gives each missing
    expert a slot that this call does not need: the one whose expert has been used least.
-2. copy: reads each missing expert straight from pinned host memory into its slot.
+2. copy (in moe_steps.mojo): reads each missing expert straight from pinned host memory into its slot.
 
 How much an expert has been used is a sum over the tokens that used it, in which each counts FADE times as much as the one after it. With 1
 only the number of uses would count, with 0 only the last one (LRU, which copies up to 10% more: docs/log/inkling.md). To fade all sums at
@@ -133,12 +133,6 @@ def _resolve_kernel(
         if turn == 0:
             state[unsafe_offset=TOTAL_NEED] = state[unsafe_offset=TOTAL_NEED] + Int32(needed)
         state[unsafe_offset=TOTAL_MISS] = state[unsafe_offset=TOTAL_MISS] + Int32(misses)
-
-
-# The copying itself is in moe.mojo, by this many threads
-comptime COPY_BLOCK = 256
-comptime COPY_GRID = 16
-"""Blocks reading at once. More is slower: with 256, too many reads compete for the PCIe link."""
 
 
 def _resolve(

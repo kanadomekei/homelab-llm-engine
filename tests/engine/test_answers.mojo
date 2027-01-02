@@ -13,7 +13,7 @@ from shared.cache_state import STATE_WIDTH
 from runtime.engine import *
 from runtime.reading import Reading
 from base.json import *
-from text.picking import Logits, highest, likeliest
+from text.picking import highest, likeliest
 from base.system import read_text
 
 comptime LENGTH = 4096
@@ -44,7 +44,7 @@ struct Tally(Movable):
 
     def add(mut self, e: Engine, top: Value, its: Float64, its_same: Bool) raises:
         """`top`: llama.cpp's [token, log-probability] pairs, the likeliest first. `its`: how far it is from itself here; -1 if not known."""
-        var logits = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(e.runner.logits.unsafe_ptr())), length=e.about.vocab)
+        var logits = e.runner.logits_after(0)
         var best = Float64(highest(logits))
         var sum = 0.0
         for v in logits:

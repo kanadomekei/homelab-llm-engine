@@ -5,7 +5,9 @@ What the lines mean that come in and go out is said in engine/front/service.mojo
 """
 
 import json
+import os
 import queue
+import signal
 import sys
 import threading
 import time
@@ -34,6 +36,26 @@ def pretend_root(folder, names):
     (root / "models/not-prepared.gguf").touch()
     (root / "data/model_folder").write_text(f"{root}/models\n")
     return {"PIXI_PROJECT_ROOT": str(root), "ENGINE_CMD": __file__, "LLM_GPU": "pretend"}
+
+
+def as_installed(folder):
+    """The same, but the CLI compiles the engine and has systemd run it, as it does with the real one: only the compiler pretends, too. What it
+    makes starts this file."""
+    mojo = Path(folder) / "bin/mojo"
+    mojo.parent.mkdir()
+    llm = mojo.with_name("llm")
+    llm.write_text(f'#!/bin/sh\nexec {sys.executable} {__file__} engine "$@"\n')
+    mojo.write_text(f'#!/bin/sh\nfor new; do :; done\ncp {llm} "$new"\n')
+    for program in mojo, llm:
+        program.chmod(0o755)
+    path = f"{mojo.parent}:{os.environ['PATH']}"
+    return {
+        "PIXI_PROJECT_ROOT": str(folder),
+        "LLM_GPU": "pretend",
+        "PATH": path,
+        "MODULAR_HOME": "none",
+        "MEM": "1",
+    }
 
 
 TOO_LONG = {"status": 400, "code": "context_length_exceeded", "message": "the question is too long"}
@@ -66,6 +88,23 @@ def answer(number, asked):
     if asked["least"] > 1 and len(messages) > 5:
         return tell(number, "failed", TOO_LONG)
     tell(number, "begin", {})
+    if "mumble" in text:
+        say(number, 'answer "only half')
+        while not left & {number, "all"}:  # it has other things to do only when it is told that nobody waits
+            time.sleep(0.02)
+        return None
+    if "rubbish" in text:
+        for pipe in (sys.stdout, sys.stderr):
+            pipe.buffer.write(b"\xff\xfe is no UTF-8\n")
+            pipe.flush()
+    if "crash" in text:
+        os.kill(os.getpid(), signal.SIGSEGV)
+    if "all RAM" in text:
+        taken = []
+        while True:
+            taken.append(b"x" * (16 << 20))
+    if "slow end" in text:
+        slow.add(number)
     if "think" in text:
         for _ in range(min(20, asked["thought"] or 20)):
             time.sleep(0.02)
@@ -87,12 +126,19 @@ def answer(number, asked):
     return tell(number, "end", {"complete": number not in enough} | numbers)
 
 
-questions, left, enough = queue.Queue(), set(), set()
+questions, left, enough, slow = queue.Queue(), set(), set(), set()
 if __name__ == "__main__":
     assert sys.argv[1] == "engine"
     print("pretending with", sys.argv[2], file=sys.stderr, flush=True)
+    if Path(sys.argv[2]).read_bytes() == b"broken":
+        sys.exit("this model is broken")
     time.sleep(1.5)
     threading.Thread(target=listen, daemon=True).start()
     say("ready", json.dumps({"length": LENGTH}))
     while question := questions.get():
         answer(*question)
+    if slow:
+        time.sleep(3)
+    if "--data" in sys.argv:  # the real one puts its conversations there
+        time.sleep(0.5)
+        Path(sys.argv[sys.argv.index("--data") + 1], "saved").touch()

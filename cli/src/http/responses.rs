@@ -5,6 +5,21 @@ use serde_json::{Value, json};
 
 use super::parts::{Part, add_call, add_text, parts_in, text_of};
 
+/// The settings of a request that are read here. "metadata" only comes back with the answer, as there.
+pub const READ: &[&str] = &[
+    "model",
+    "instructions",
+    "input",
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+    "reasoning",
+    "tools",
+    "tool_choice",
+    "text",
+    "metadata",
+];
 const TEXT: &[&str] = &["input_text", "output_text", "text"];
 
 /// The same request for openai.rs, which checks what it says.
@@ -227,7 +242,9 @@ impl Stream {
         let name = if open.kind == "function_call" { "arguments" } else { "text" };
         let mut done = json!({"item_id": open.id, "output_index": place, "content_index": 0});
         done[name] = open.text.as_str().into();
-        self.event(&format!("{}.done", open.event()), done, out);
+        if open.kind != "function_call" || status == "completed" {
+            self.event(&format!("{}.done", open.event()), done, out); // a call that was cut off is not to be carried out
+        }
         if let Some(part) = open.part() {
             self.event("response.content_part.done", json!({"item_id": open.id, "output_index": place, "content_index": 0, "part": part}), out);
         }
@@ -307,5 +324,30 @@ mod tests {
         assert_eq!((&out["status"], &out["id"], &out["created_at"]), (&json!("completed"), &json!("resp_1"), &json!(7)));
         assert_eq!(out["output"][2]["arguments"], "{\"a\":1}");
         assert_eq!(out["usage"]["input_tokens"], 5);
+    }
+
+    #[test]
+    fn a_call_that_was_cut_off_says_so() {
+        let cut = "{\"path\": \"a";
+        let calls = json!([{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": cut}}]);
+        let chat = json!({"id": "chatcmpl-1", "choices": [{"finish_reason": "length", "message": {"tool_calls": calls}}]});
+        let right = |response: &Value| {
+            assert_eq!((&response["status"], &response["incomplete_details"]["reason"]), (&json!("incomplete"), &json!("max_output_tokens")));
+            assert_eq!((&response["output"][0]["status"], &response["output"][0]["arguments"]), (&json!("incomplete"), &json!(cut)));
+        };
+        right(&whole(&chat, &json!({})));
+
+        let mut stream = Stream::new(&json!({}));
+        let all: Vec<_> = [
+            json!({"id": "chatcmpl-1", "choices": [{"delta": {"tool_calls": [{"id": "x", "function": {"name": "f", "arguments": cut}}]}}]}),
+            json!({"choices": [{"delta": {}, "finish_reason": "length"}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": 5}}),
+        ]
+        .iter()
+        .flat_map(|chunk| stream.add(chunk))
+        .collect();
+        let kinds: Vec<_> = all.iter().skip(2).map(|e| e["type"].as_str().unwrap().trim_start_matches("response.")).collect();
+        assert_eq!(kinds, ["output_item.added", "function_call_arguments.delta", "output_item.done", "incomplete"]);
+        right(&all[all.len() - 1]["response"]);
     }
 }

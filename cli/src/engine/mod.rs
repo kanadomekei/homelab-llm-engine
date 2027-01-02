@@ -2,7 +2,8 @@
 //!
 //! Whoever wants an answer holds `Use`, a share of a lock, until the answer is over. Changing or stopping the model takes the whole lock,
 //! so it waits until all answers are over. The lock is given in the order in which it was asked for: a question for another model gets its
-//! turn, even if questions for this one keep coming.
+//! turn, even if questions for this one keep coming. What the engine is doing is kept beside the lock (`State`), for those who only want to
+//! know it and cannot wait.
 //!
 //! The engine has no network. Questions go to its input and answers come from its output, one message a line: engine/front/service.mojo
 //! says which there are. When its input ends, it puts its conversations on the SSD and ends too.
@@ -19,25 +20,44 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot, watch};
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::prepare::models::Model;
 pub use lines::{End, Failure, Said};
-use running::Input;
 pub use running::{About, Question, Running, Taken};
+use running::{Input, Known};
 
 const LAST_ANSWERS: Duration = Duration::from_secs(5); // when the server itself ends
+const NEXT_TRY: Duration = Duration::from_secs(30); // after a start that failed
 
 pub type Use = OwnedRwLockReadGuard<Option<Running>>;
+
+/// What the engine is doing.
+enum State {
+    Idle,             // there is none
+    Starting(String), // with this model
+    Ready(Known),
+    Stopping,
+    Ending, // the server itself, so nothing is started any more; this is the last one
+}
 
 pub struct Engine {
     root: PathBuf,
     settings: Vec<String>,
     quiet: bool, // says only what happens until an engine is ready
     running: Arc<RwLock<Option<Running>>>,
+    state: watch::Sender<State>,
     input: RefCell<Option<Input>>, // of the one that runs, also for those without the lock
     last_use: Cell<Instant>,
+    failed: RefCell<Vec<Failed>>, // one for each model at most
+}
+
+/// A model's last start, if it failed. Programs ask again and again, and each try would take as long, and stop an engine that works.
+struct Failed {
+    model: Model,
+    when: Instant,
+    problem: String,
 }
 
 impl Engine {
@@ -47,8 +67,10 @@ impl Engine {
             settings,
             quiet,
             running: Arc::new(RwLock::new(None)),
+            state: watch::Sender::new(State::Idle),
             input: RefCell::new(None),
             last_use: Cell::new(Instant::now()),
+            failed: RefCell::default(),
         })
     }
 
@@ -64,27 +86,74 @@ impl Engine {
 
     async fn start_for(&self, model: Model) -> Result<Use, String> {
         let has_it = |running: &Option<Running>| running.as_ref().is_some_and(|r| r.model == model && r.alive());
-        let share = self.running.clone().read_owned().await;
+        let share = self.unless_ending(self.running.clone().read_owned()).await?;
         if has_it(&share) {
             return Ok(share);
         }
+        self.may_try(&model)?;
         drop(share);
-        let mut all: OwnedRwLockWriteGuard<_> = self.running.clone().write_owned().await;
+        let mut all: OwnedRwLockWriteGuard<_> = self.unless_ending(self.running.clone().write_owned()).await?;
         if !has_it(&all) {
-            if let Some(old) = all.take() {
-                self.say(format_args!("stopping {}", old.model.name));
-                old.end().await;
-            }
+            self.may_try(&model)?; // it may have failed while this question waited
+            self.stop_this(&mut all, "stopping").await;
+            self.unless_ending(async {}).await?; // that may have taken long
             let start = Instant::now();
             self.say(format_args!("starting {}", model.name));
-            let new = process::start(&self.root, &self.settings, model.clone(), self.quiet, &self.input)
-                .await
-                .inspect_err(|problem| self.say(format_args!("{} did not start: {problem}", model.name)))?;
+            self.becomes(State::Starting(model.name.clone()));
+            let new = process::start(&self.root, &self.settings, model.clone(), self.quiet, &self.input).await.inspect_err(|problem| {
+                self.becomes(State::Idle);
+                self.say(format_args!("{} did not start: {problem}", model.name));
+                let mut failed = self.failed.borrow_mut();
+                failed.retain(|other| other.model != model && other.when.elapsed() < NEXT_TRY);
+                failed.push(Failed { model: model.clone(), when: Instant::now(), problem: problem.clone() });
+            })?;
+            self.becomes(State::Ready(new.known()));
             self.say(format_args!("{} is ready after {:.1} s", new.model.name, start.elapsed().as_secs_f64()));
             *all = Some(new);
         }
         self.used();
         Ok(all.downgrade())
+    }
+
+    /// Not if this model failed to start a moment ago: then why it did.
+    fn may_try(&self, model: &Model) -> Result<(), String> {
+        let failed = self.failed.borrow();
+        let Some(Failed { when, problem, .. }) = failed.iter().find(|failed| failed.model == *model) else { return Ok(()) };
+        let ago = when.elapsed();
+        if ago >= NEXT_TRY {
+            return Ok(());
+        }
+        Err(format!("{problem} (that was {} s ago; the next try can be in {} s)", ago.as_secs(), (NEXT_TRY - ago).as_secs() + 1))
+    }
+
+    /// Waits for the lock, but not when the server ends: an engine for a question that waited would only be in the way then.
+    async fn unless_ending<T>(&self, lock: impl Future<Output = T>) -> Result<T, String> {
+        let mut state = self.state.subscribe();
+        tokio::select! {
+            biased;
+            _ = state.wait_for(|state| matches!(state, State::Ending)) => Err("the server is ending".into()),
+            lock = lock => Ok(lock),
+        }
+    }
+
+    /// Ends the engine that runs, if there is one.
+    async fn stop_this(&self, all: &mut Option<Running>, why: &str) {
+        if let Some(old) = all.take() {
+            self.say(format_args!("{why} {}", old.model.name));
+            self.becomes(State::Stopping);
+            old.end().await;
+            self.becomes(State::Idle);
+        }
+    }
+
+    fn becomes(&self, new: State) {
+        self.state.send_if_modified(|state| {
+            let goes_on = !matches!(state, State::Ending);
+            if goes_on {
+                *state = new;
+            }
+            goes_on
+        });
     }
 
     fn say(&self, what: std::fmt::Arguments) {
@@ -98,18 +167,33 @@ impl Engine {
         self.last_use.set(Instant::now());
     }
 
-    /// The model that is running, and how many tokens a conversation can have, if the lock is free enough to say.
+    /// The model that is ready, and how many tokens a conversation can have.
     pub fn now(&self) -> Option<(String, u64)> {
-        self.running.try_read().ok()?.as_ref().filter(|r| r.alive()).map(|r| (r.model.name.clone(), r.about.length))
+        self.ready(|r| (r.model.clone(), r.about.length))
     }
 
-    /// What the engine that runs says of itself and has done so far. Null if there is none, or if another one is just starting.
+    /// Which parts of the model that is ready were prepared with older files of ours: "model", "text".
+    pub fn old(&self) -> Vec<String> {
+        self.ready(|r| r.about.old.clone()).unwrap_or_default()
+    }
+
+    /// The model with which an engine is just starting.
+    pub fn starting(&self) -> Option<String> {
+        if let State::Starting(model) = &*self.state.borrow() { Some(model.clone()) } else { None }
+    }
+
+    /// What the engine that runs says of itself and has done so far. Null if none is ready.
     pub fn stats(&self) -> Value {
-        let share = self.running.try_read().ok();
-        share.as_ref().and_then(|all| all.as_ref()).filter(|r| r.alive()).map_or(Value::Null, |r| {
-            let (engine, so_far) = (&r.about.engine, r.stats.lock().unwrap().say());
-            json!({"model": r.model.name, "engine": engine, "since_start": so_far})
-        })
+        let about = |r: &Known| json!({"model": r.model, "engine": r.about.engine, "since_start": r.stats.lock().unwrap().say()});
+        self.ready(about).unwrap_or_default()
+    }
+
+    /// Of the engine that is ready, unless it has died.
+    fn ready<T>(&self, what: impl Fn(&Known) -> T) -> Option<T> {
+        match &*self.state.borrow() {
+            State::Ready(known) if !*known.ended.borrow() => Some(what(known)),
+            _ => None,
+        }
     }
 
     pub async fn stop_when_idle(self: Rc<Self>, idle: Duration) {
@@ -119,23 +203,21 @@ impl Engine {
                 continue;
             }
             let Ok(mut all) = self.running.try_write() else { continue }; // it is answering
-            if let Some(old) = all.take() {
-                self.say(format_args!("nobody has asked for a while: stopping {}", old.model.name));
-                old.end().await;
-            }
+            self.stop_this(&mut all, "nobody has asked for a while: stopping").await;
         }
     }
 
     /// Stops the engine once the answers that are being written are over.
-    pub async fn stop(&self) {
-        if let Some(old) = self.running.write().await.take() {
-            self.say(format_args!("asked to stop {}", old.model.name));
-            old.end().await;
-        }
+    pub async fn stop(self: &Rc<Self>) {
+        let mut all = self.running.clone().write_owned().await;
+        let engine = self.clone();
+        // In a task of its own: if the client leaves meanwhile, no other engine may start before this one has ended
+        let _ = tokio::task::spawn_local(async move { engine.stop_this(&mut all, "asked to stop").await }).await;
     }
 
-    /// Stops the engine at the server's own end: answers get a moment, but no more.
-    pub async fn end(&self) {
+    /// Stops the engine at the server's own end: answers get a moment, but no more. Whoever still waits for an engine gets none.
+    pub async fn end(self: &Rc<Self>) {
+        self.becomes(State::Ending);
         if timeout(LAST_ANSWERS, self.running.write()).await.is_err() {
             println!("an answer was cut off");
             if let Some(input) = &*self.input.borrow() {

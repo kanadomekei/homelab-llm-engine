@@ -7,7 +7,7 @@ from base.json import *
 from base.system import read_text, seconds
 from runtime.engine import *
 from runtime.reading import Reading
-from text.picking import Logits, likeliest
+from text.picking import likeliest
 
 
 comptime AT_ONCE = 64  # tokens of an answer that `follow` reads at once where nobody looks at the logits
@@ -104,7 +104,7 @@ def after(e: Engine, t: Talk, length: Int) -> List[Int]:
     return out^
 
 
-def compare(a: Followed, b: Followed) -> Tuple[Float64, Float64, Bool]:
+def compare(a: Followed, b: Followed) raises -> Tuple[Float64, Float64, Bool]:
     """How often the likeliest token is the same, how far the 20 likeliest ones' log-probabilities are apart, and whether all is equal."""
 
     def shares(x: List[Float32], tokens: List[Int]) -> List[Float64]:
@@ -123,10 +123,8 @@ def compare(a: Followed, b: Followed) -> Tuple[Float64, Float64, Bool]:
     var off = 0.0
     var equal = True
     for i in range(len(a.logits)):
-        var there = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(b.logits[i].unsafe_ptr())), length=len(b.logits[i]))
-        var here = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(a.logits[i].unsafe_ptr())), length=len(a.logits[i]))
-        var top = likeliest(there, 20)
-        same += Int(likeliest(here, 1)[0] == top[0])
+        var top = likeliest(b.logits[i], 20)
+        same += Int(likeliest(a.logits[i], 1)[0] == top[0])
         var x = shares(a.logits[i], top)
         var y = shares(b.logits[i], top)
         for k in range(20):

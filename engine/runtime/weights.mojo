@@ -21,7 +21,7 @@ def pack(kind: Int, source: Int, blocks: Int, to: Int, first: Int, all: Int) -> 
     return False
 
 
-def unpack(kind: Int, source: Int, blocks: Int, to: Int, by: Float32):
+def unpack(kind: Int, source: Int, blocks: Int, to: Int, by: Float32) raises:
     """One row of a matrix as float32, multiplied by `by`."""
     var out = MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=to)
     comptime for i in range(KINDS):
@@ -29,3 +29,5 @@ def unpack(kind: Int, source: Int, blocks: Int, to: Int, by: Float32):
         if kind == B.GGUF:
             for n in range(blocks):
                 B.numbers(source + B.BYTES * n, out.unsafe_offset(B.WEIGHTS * n), by)
+            return
+    raise Error("weights of GGUF type ", kind, " cannot be read as numbers")

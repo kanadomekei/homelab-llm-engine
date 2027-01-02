@@ -59,7 +59,7 @@ struct Runner(Movable):
     var rows_here: Int  # of `logits`
 
     def __init__(out self, about: Prepared) raises:
-        """After budget.fit, which tells MAX how much of the VRAM is its own."""
+        """After `allow`, which tells MAX how much of the VRAM is its own."""
         self.width = about.row_width()
         self.vocab = about.vocab
         var t = seconds()
@@ -88,7 +88,7 @@ struct Runner(Movable):
         return Int(self.rows.unsafe_ptr())
 
     def inputs(self, n: Int, rows: Int, ends: Int, start: Int, wanted: Int) raises -> Inputs:
-        """All that the graph asks for, by the names that `Definition.inputs` in models/ gives them: the addresses of what belongs to this
+        """All that the graph asks for, by the names that `step_inputs` in models/graph/whole.py gives them: the addresses of what belongs to this
         step of `n` tokens, and what stays."""
         ref m = self.model[].max[]
         var to = Inputs(m)
@@ -109,7 +109,7 @@ struct Runner(Movable):
 
     def step(mut self, n: Int, start: Int, logits: Bool, each: Bool) raises:
         """Reads the `n` tokens whose rows are there, the first of which is at position `start`. Brings back the logits if they are wanted,
-        with `each` those after every token."""
+        with `each` those after every token, which only the recorded sizes have."""
         self.start[0] = Int64(start)
         for i in range(len(materialize[RECORDED]())):
             if materialize[RECORDED]()[i] == n:
@@ -159,10 +159,9 @@ struct Runner(Movable):
         """The likeliest token after all that was read."""
         return self.predicted(self.made - 1)
 
-    def logits_after(self, i: Int) -> Span[Float32, MutUntrackedOrigin]:
-        """How likely every token is after the i-th that was tried."""
-        var row = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(self.logits.unsafe_ptr()) + i * self.vocab * NUMBER)
-        return Span[Float32, MutUntrackedOrigin](unsafe_ptr=row, length=self.vocab)
+    def logits_after(ref self, i: Int) -> type_of(self.logits.as_span()):
+        """How likely every token is after the i-th that was tried. Only who may change this runner can write to them."""
+        return self.logits.as_span()[i * self.vocab : (i + 1) * self.vocab]
 
-    def last_logits(self) -> Span[Float32, MutUntrackedOrigin]:
+    def last_logits(ref self) -> type_of(self.logits.as_span()):
         return self.logits_after(self.rows_here - 1)

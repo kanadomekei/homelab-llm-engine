@@ -133,7 +133,7 @@ def sizes(mut g: Grammar, low: Int, high: Optional[Int], over: Bool, under: Bool
 # Letters
 
 
-struct Letters(Copyable, Movable):
+struct LetterRanges(Copyable, Movable):
     """A set of letters, as ranges of their numbers in Unicode."""
 
     var ranges: List[Tuple[Int, Int]]
@@ -141,12 +141,12 @@ struct Letters(Copyable, Movable):
     def __init__(out self, var ranges: List[Tuple[Int, Int]] = []):
         self.ranges = ranges^
 
-    def add(mut self, other: Letters):
+    def add(mut self, other: LetterRanges):
         self.ranges.extend(Span(other.ranges))
 
-    def others(self) -> Letters:
+    def others(self) -> LetterRanges:
         """All that are not in it."""
-        var out = Letters()
+        var out = LetterRanges()
         var next = 0
         while next <= LAST_LETTER:
             var end = LAST_LETTER  # of the gap that begins here

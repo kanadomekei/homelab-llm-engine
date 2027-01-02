@@ -15,9 +15,9 @@ from ..device import TILE, _product_tile
 from ..products.matrix import Matrix, Rows
 from ..products.numbers import Activation
 from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole
-from .lookup import COPY_BLOCK, COPY_GRID
 
-comptime MOE_COPY_BLOCKS = COPY_GRID * COPY_BLOCK // MOE_THREADS  # as many reading threads as in lookup.mojo
+comptime MOE_COPY_BLOCKS = 4096 // MOE_THREADS
+"""So many threads read from RAM at once. More is slower: with 65,536, too many reads compete for the PCIe link."""
 comptime Columns[MANY: Bool] = TILE if MANY else MOE_TILE  # how many output columns a block makes
 
 

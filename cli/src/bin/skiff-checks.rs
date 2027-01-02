@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -21,7 +22,7 @@ const AT_ONCE: usize = 4; // compilers
 #[derive(Clone, Copy, PartialEq)]
 enum Given {
     Nothing,       // it needs no model either
-    Forms,         // tests/cases/forms.json, and no model
+    Cases,         // the file of its own name in tests/cases, and no model
     Format,        // the folder format/, and no model
     Texts,         // the recorded texts of this family of models
     Template,      // the same. This check is no program but in template.rs
@@ -41,7 +42,21 @@ struct Check {
 
 impl Check {
     fn needs_model(&self) -> bool {
-        !matches!(self.given, Given::Nothing | Given::Forms | Given::Format)
+        !matches!(self.given, Given::Nothing | Given::Cases | Given::Format)
+    }
+
+    /// The folders that its program is made of, besides its own: no program has the engine and the kernels in it.
+    fn folders(&self) -> [&'static str; 2] {
+        [if self.name == "kernels" { "kernels" } else { "engine" }, "shared"]
+    }
+
+    /// Its file, and a number for all that its program is made of.
+    fn sources(&self, root: &Path) -> Result<(PathBuf, String), Problem> {
+        let own = ["follow", "chance", &format!("test_{}", self.name)].map(|name| root.join(format!("tests/engine/{name}.mojo")));
+        let mut files: Vec<_> = self.folders().iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
+        files.extend_from_slice(&own);
+        let [.., from] = own;
+        Ok((from, prepared::number_of_files(root, &files)?))
     }
 }
 
@@ -50,11 +65,14 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 15] = [
+const CHECKS: [Check; 18] = [
     check("format", false, Given::Format),
     check("picking", false, Given::Nothing),
-    check("forms", false, Given::Forms),
+    check("forms", false, Given::Cases),
+    check("prepared", false, Given::Cases),
+    check("plan", false, Given::Nothing),
     check("places", false, Given::Nothing),
+    check("packing", false, Given::Nothing),
     check("template", false, Given::Template),
     check("text", false, Given::Texts),
     check("calls", false, Given::Texts),
@@ -93,8 +111,9 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
             (names.iter().map(one).collect::<Result<_, _>>()?, vec![models::find_file(root, model)?])
         }
     };
-    let programs = compile(root, &chosen)?;
-    let mut failed = vec![];
+    let files = commit(root); // now, as somebody may change them while the checks run
+    let first = with.first().is_some_and(|model| !numbers_of(root, model).exists());
+    let (programs, mut failed) = compile(root, &chosen)?;
     let mut unseen = vec![];
     if args.is_empty() {
         for name in prepared::names(root).into_iter().filter(|name| with.iter().all(|m| m.name != *name)) {
@@ -106,7 +125,8 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
             }
         }
     }
-    for check in chosen {
+    // one that cannot be compiled is said at the end, and keeps none of the others from running
+    for check in chosen.iter().filter(|c| c.given == Given::Template || programs.contains_key(c.name)) {
         let models: Vec<_> = if check.needs_model() { with.iter().map(Some).collect() } else { vec![None] };
         for model in models {
             let name = check.name.to_string() + &model.map(|m| format!(" with {}", m.name)).unwrap_or_default();
@@ -120,6 +140,9 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
         println!("NOT CHECKED, as their files are in none of your folders (pixi run models FOLDER...): {}", unseen.join(", "));
     }
     if failed.is_empty() {
+        if let ([_, ..], [model]) = (args, &with[..]) {
+            note(root, &model.name, &files, &chosen, first)?;
+        }
         println!("all is right");
         return Ok(0);
     }
@@ -127,57 +150,82 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     Ok(1)
 }
 
+/// What the files are that are checked: the last commit, and whether something has changed since.
+fn commit(root: &Path) -> String {
+    let git = |words: &[&str]| {
+        let out = Command::new("git").arg("--no-optional-locks").arg("-C").arg(root).args(words).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    match (git(&["rev-parse", "--short=12", "HEAD"]), git(&["status", "--porcelain"])) {
+        (Some(commit), Some(changes)) if changes.is_empty() => format!("{commit} (clean)"),
+        (Some(commit), _) => format!("{commit} (with changes)"),
+        _ => "no commit".into(),
+    }
+}
+
+/// What the check "numbers" compares with. The first time there is none, and it is only recorded.
+fn numbers_of(root: &Path, model: &Model) -> PathBuf {
+    root.join("data/cases").join(&model.name).join("numbers.logits")
+}
+
+/// Adds a line to data/cases/MODEL/passed.txt: GitHub cannot run the checks on the GPU, so only this says later which have passed with what.
+/// `first`: there were no numbers to compare with.
+fn note(root: &Path, model: &str, files: &str, checks: &[&Check], first: bool) -> Result<(), Problem> {
+    let names = checks.iter().map(|c| if first && c.given == Given::Numbers { "numbers(only recorded)" } else { c.name });
+    let date = Command::new("date").arg("+%Y-%m-%d %H:%M").output()?;
+    let date = String::from_utf8_lossy(&date.stdout);
+    let folder = root.join("data/cases").join(model);
+    fs::create_dir_all(&folder)?;
+    let mut all = fs::OpenOptions::new().create(true).append(true).open(folder.join("passed.txt"))?;
+    writeln!(all, "{} {files}: {}", date.trim(), names.collect::<Vec<_>>().join(" "))?;
+    Ok(())
+}
+
 fn unknown(name: &str) -> String {
     let all: Vec<_> = CHECKS.iter().map(|c| c.name).collect();
     format!("there is no check \"{name}\"; there are: {}", all.join(", "))
 }
 
-/// The checks as programs in data/tests. Those whose files have not changed since the last time are there already.
-fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathBuf>, Problem> {
+/// The checks as programs in data/tests, and what is to say of those that could not be compiled. Those whose files have not changed since the
+/// last time are there already.
+fn compile(root: &Path, checks: &[&Check]) -> Result<(HashMap<&'static str, PathBuf>, Vec<String>), Problem> {
     let out = root.join("data/tests");
     fs::create_dir_all(&out)?;
-    let shared: Vec<_> = ["engine", "kernels", "shared"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
-    let mut programs = HashMap::new();
-    let mut todo = vec![];
+    let (mut programs, mut failed, mut todo) = (HashMap::new(), vec![], vec![]);
     for check in checks.iter().filter(|c| c.given != Given::Template) {
-        let from = root.join(format!("tests/engine/test_{}.mojo", check.name));
+        let (from, number) = check.sources(root)?;
         let program = out.join(format!("test_{}", check.name));
-        let mut files = shared.clone();
-        files.extend([root.join("tests/engine/follow.mojo"), from.clone()]);
-        let number = prepared::number_of_files(root, &files)?;
         let stamp = program.with_extension("sources");
         if !(program.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number)) {
-            todo.push((from, program.clone(), stamp, number));
+            todo.push((check.name, from, program.clone(), stamp, number));
         }
         programs.insert(check.name, program);
     }
     for some in todo.chunks(AT_ONCE) {
         let mut running = vec![];
-        for (from, program, stamp, number) in some {
+        for (name, from, program, stamp, number) in some {
             eprintln!("compiling {}", from.strip_prefix(root)?.display());
             let _ = fs::remove_file(stamp);
             // each in a process of its own, as one process can limit one program at a time
             let mut command = Command::new(std::env::current_exe()?.with_file_name("skiff"));
             command.args(["limit", "mojo", "build", "-I"]).arg(root.join("engine")).arg("-I").arg(root).arg(from).arg("-o").arg(program);
-            running.push((command.env("MEM", "6").stdin(Stdio::null()).spawn()?, stamp, number));
+            running.push((command.env("MEM", "6").stdin(Stdio::null()).spawn()?, name, stamp, number));
         }
-        let mut bad = false;
-        for (mut child, stamp, number) in running {
+        for (mut child, name, stamp, number) in running {
             if child.wait()?.success() {
                 fs::write(stamp, number)?;
             } else {
-                bad = true;
+                programs.remove(name);
+                failed.push(format!("{name} (could not be compiled)"));
             }
         }
-        if bad {
-            return Err("a check could not be compiled".into());
-        }
     }
-    Ok(programs)
+    Ok((programs, failed))
 }
 
 fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<&Model>) -> Result<i32, Problem> {
     if let Some(model) = model {
+        prepare::renew_text(root, model)?; // takes seconds, and no GPU
         let ready = prepared::ready(root, &model.name).ok_or("the model is not prepared: pixi run prepare MODEL")?;
         // else this would check what the files were, not what they are. Without the GPU only what makes tokens matters
         if ready.old(root).iter().any(|part| check.gpu || *part == "text") {
@@ -194,8 +242,8 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
         return Ok(i32::from(template::check(root, &model.name, &texts(model)?)? > 0));
     };
     let mut command = vec![OsString::from(program)];
-    if check.given == Given::Forms {
-        command.push(cases.join("forms.json").into());
+    if check.given == Given::Cases {
+        command.push(cases.join(format!("{}.json", check.name)).into());
     }
     if check.given == Given::Format {
         command.push(root.join("format").into());
@@ -233,7 +281,7 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
         fs::remove_dir_all(folder)?;
     }
     if let (Given::Numbers, Some(model), Ok(0)) = (check.given, model, &code) {
-        let new = root.join("data/cases").join(&model.name).join("numbers.logits.new"); // the first time
+        let new = numbers_of(root, model).with_added_extension("new"); // the first time
         if new.exists() {
             fs::rename(&new, new.with_extension(""))?;
         }
@@ -263,15 +311,91 @@ mod tests {
         assert_eq!(there, ours);
     }
 
+    /// A change in the kernels must not compile all checks again, which takes minutes; but one that is missed would leave an old program.
+    #[test]
+    fn a_check_is_compiled_again_only_for_what_is_in_it() {
+        let root = std::env::temp_dir().join(format!("llm-checks-{}", std::process::id()));
+        let names = ["engine/a", "kernels/b", "shared/c", "tests/engine/follow", "tests/engine/chance", "tests/engine/test_kernels"];
+        for name in names.into_iter().chain(["tests/engine/test_places"]) {
+            let file = root.join(name).with_extension("mojo");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        }
+        let checks = ["kernels", "places"].map(|name| CHECKS.iter().find(|c| c.name == name).unwrap());
+        let mut before = checks.map(|c| c.sources(&root).unwrap());
+        let seen = ["engine/a", "kernels/b", "shared/c", "tests/engine/test_places"].map(|name| {
+            fs::write(root.join(name).with_extension("mojo"), "changed").unwrap();
+            let now = checks.map(|c| c.sources(&root).unwrap());
+            let changed = [0, 1].map(|i| now[i] != before[i]);
+            before = now;
+            changed
+        });
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(seen, [[false, true], [true, false], [true, true], [false, true]]);
+    }
+
+    #[test]
+    fn a_check_has_no_other_folders_in_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let engine: Vec<_> = fs::read_dir(root.join("engine")).unwrap().flatten().filter_map(|f| f.file_name().into_string().ok()).collect();
+        let uses = |file: &Path, folder: &str| {
+            let text = fs::read_to_string(file).unwrap();
+            let used = text.lines().filter_map(|line| line.trim_start().strip_prefix("from ").or(line.trim_start().strip_prefix("import ")));
+            let mut used = used.filter_map(|rest| rest.split(['.', ' ', ',']).next());
+            used.any(|name| if folder == "engine" { engine.iter().any(|e| e.trim_end_matches(".mojo") == name) } else { name == folder })
+        };
+        for check in CHECKS.iter().filter(|c| c.given != Given::Template) {
+            let other = if check.folders().contains(&"kernels") { "engine" } else { "kernels" };
+            let mut files: Vec<_> = check.folders().iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
+            files.push(check.sources(&root).unwrap().0);
+            files.extend((other == "kernels").then(|| root.join("tests/engine/follow.mojo")));
+            for file in files {
+                assert!(!uses(&file, other), "{} uses {other}/, so the check {} must look at it", file.display(), check.name);
+            }
+        }
+        assert!(uses(&root.join("tests/engine/test_kernels.mojo"), "kernels") && uses(&root.join("tests/engine/test_places.mojo"), "engine"));
+    }
+
+    #[test]
+    fn what_has_passed_is_noted() {
+        let root = std::env::temp_dir().join(format!("llm-passed-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let git = |words: &[&str]| {
+            let who = ["-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
+            assert!(Command::new("git").arg("-C").arg(&root).args(who).args(words).stdout(Stdio::null()).status().unwrap().success());
+        };
+        let mut seen = vec![commit(&root)];
+        git(&["init", "--quiet"]);
+        fs::write(root.join(".gitignore"), "/data/\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "--message", "one"]);
+        seen.push(commit(&root));
+        fs::write(root.join("new"), "").unwrap();
+        seen.push(commit(&root));
+        let of = |names: &[&str]| CHECKS.iter().filter(|c| names.contains(&c.name)).collect::<Vec<_>>();
+        note(&root, "m", &seen[1], &of(&["numbers"]), false).unwrap();
+        note(&root, "m", &seen[2], &of(&["kernels", "answers"]), false).unwrap();
+        note(&root, "m", &seen[1], &of(&["numbers", "answers"]), true).unwrap();
+        let noted = fs::read_to_string(root.join("data/cases/m/passed.txt")).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(seen[0], "no commit");
+        assert!(seen[1].len() == 20 && seen[1].ends_with(" (clean)") && seen[2].ends_with(" (with changes)"), "{seen:?}");
+        let lines: Vec<_> = noted.lines().collect();
+        assert!(lines.len() == 3 && lines[0].starts_with("20") && lines[0].ends_with(" (clean): numbers"), "{noted}");
+        assert!(lines[1].ends_with(" (with changes): kernels answers"), "{noted}");
+        assert!(lines[2].ends_with(" (clean): numbers(only recorded) answers"), "{noted}");
+    }
+
     #[test]
     fn no_folder_of_the_engine_uses_one_above_it() {
         let may_use = |folder: &str| match folder {
             "base" => vec!["base"],
-            "memory" => vec!["base", "memory"],
+            "plan" => vec!["base", "plan"],
+            "memory" => vec!["base", "plan", "memory"],
             "device" => vec!["base", "device"],
-            "runtime" => vec!["base", "device", "memory", "runtime"],
+            "runtime" => vec!["base", "plan", "device", "memory", "runtime"],
             "text" => vec!["base", "text"],
-            _ => vec!["base", "device", "memory", "runtime", "text", "front"],
+            _ => vec!["base", "plan", "device", "memory", "runtime", "text", "front"],
         };
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine");
         for file in prepared::mojo_files(&engine) {
@@ -282,20 +406,21 @@ mod tests {
                 if !used.is_empty() && engine.join(used).is_dir() {
                     assert!(may_use(folder).contains(&used), "{} uses {used}", place.display());
                 }
+                assert!(folder != "plan" || used != "max", "{} decides, and must not know MAX", place.display());
             }
         }
     }
 
     #[test]
     fn only_one_folder_of_the_kernels_is_for_one_maker() {
-        let kernels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kernels");
-        for file in prepared::mojo_files(&kernels) {
-            let place = file.strip_prefix(&kernels).unwrap().to_str().unwrap().to_string();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for file in ["kernels", "shared"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))) {
+            let place = file.strip_prefix(&root).unwrap().to_str().unwrap().to_string();
             let text = fs::read_to_string(&file).unwrap();
             let uses = |what: &str| text.lines().any(|line| !line.trim_start().starts_with('#') && line.contains(what));
-            if !place.starts_with("device/nvidia/") {
+            if !place.starts_with("kernels/device/nvidia/") {
                 assert!(!uses("inlined_assembly") && !uses("compute.mma"), "{place} has instructions of one maker's GPUs");
-                assert!(place == "device/__init__.mojo" || !uses("nvidia."), "{place} uses kernels/device/nvidia/ itself");
+                assert!(place == "kernels/device/__init__.mojo" || !uses("nvidia."), "{place} uses kernels/device/nvidia/ itself");
             }
         }
     }

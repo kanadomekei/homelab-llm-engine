@@ -1,10 +1,10 @@
 {
   "prepared": 8,
-  "engine_settings": ["data", "prepared", "measure", "length", "vram", "keep", "disk", "spec", "chunk"],
   "styles": ["gemma", "gpt-oss", "qwen", "lfm", "inkling"],
   "memories": ["all", "window", "fixed"],
   "kernel_forms": {"q4_0": 9, "mxfp4": 9, "q4_k": 9, "nvfp4": 9, "q8_0": 17},
   "delta": {"heads": 32, "keys": 16, "head": 128},
+  "seen": {"block": 4, "number": 64},
   "cache_state": 1544,
   "numbers_of": {"": "cbf29ce484222325", "abc": "e71fa2190541574b"},
   "code": {"text": "# a note\nx = 1  # one\n\n    # another\ny = 2\n", "matters": "x = 1  # one\ny = 2\n"}

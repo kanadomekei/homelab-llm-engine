@@ -1,4 +1,4 @@
-"""What the parts of a model remember of a conversation. The engine keeps it, and knows the same three kinds (engine/memory/layers.mojo)."""
+"""What the parts of a model remember of a conversation. The engine keeps it, and knows the same three kinds (engine/plan/shapes.mojo)."""
 
 from dataclasses import dataclass
 

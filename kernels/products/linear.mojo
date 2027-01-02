@@ -8,7 +8,7 @@ from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
 from std.utils import StaticTuple
 
-from shared.forms import FormOf, NOTHING, Weights, _packed, known_form
+from shared.forms import FormOf, NOTHING, Weights, _packed
 from ..pointers import as_imm, imm_ptr, mut_ptr, size, ws_mut
 from ..device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
 from .matrix import Matrix, Rows
@@ -60,7 +60,6 @@ struct ProductLinear:
         ctx: DeviceContext,
     ) raises:
         comptime D = type_of(x).dtype
-        comptime assert known_form(FORM), "there is no such form of weights"
         comptime Form: Weights = FormOf[FORM]
         comptime assert Form.BESIDE == NOTHING, "product.linear: this form needs more than the matrix"
         comptime assert N % TILE == 0 and K % Form.BLOCK == 0, "product.linear: this size of matrix does not work"

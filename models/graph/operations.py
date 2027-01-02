@@ -20,18 +20,13 @@ I8, U8, U16 = DType.int8, DType.uint8, DType.uint16
 GPU = DeviceRef.GPU()
 
 
-used = set()  # the operations in kernels/ that a graph was made with so far, by name
-
-
 def custom(name, values, out_types, **parameters):
     """One of the operations in kernels/, for tensors that stay as they are."""
-    used.add(name)
     return [y.tensor for y in ops.custom(name, GPU, values, out_types, parameters=parameters)]
 
 
 def changing(name, values, out_types, **parameters):
     """The same for one that also changes what it is given."""
-    used.add(name)
     return [y.tensor for y in ops.inplace_custom(name, GPU, values, out_types, parameters=parameters)]
 
 
@@ -157,7 +152,7 @@ def turn(
     """From the product with the attention's matrices, [tokens, all heads], to the queries [tokens, heads, head_dim].
 
     The keys and values go into the memory (see `attend`). `bias` is added first. `norms` [2 * head_dim + 1]: the weights of the
-    queries' and keys' RMS norm, and its epsilon; `norm_values`: the values get one without weights. Then queries and keys are turned by position as in `rope`.
+    queries' and keys' RMS norm, and its epsilon; `norm_values`: the values get one without weights. Then queries and keys are turned by position (RoPE), at the speeds `freq`.
     """
     d = 2 * len(freq)
     speed = ops.constant(np.append(freq, size).astype(np.float32), F32, device=GPU)
@@ -194,12 +189,16 @@ def hold(
     )
 
 
+# So many positions have a bit in what `choose` gives, and so many a number
+SEEN_BLOCK, SEEN_NUMBER = (AGREED["seen"][name] for name in ("block", "number"))
+
+
 @F.functional
 def choose(x: TensorValue, memory: BufferValue, extra: TensorValue, freq, start: TensorValue, budget):
     """Which blocks of earlier positions each new token looks at, for `attend`. See kernels/attention/chosen.mojo."""
     n, positions = x.shape[0], memory.shape[1]
     speed = ops.constant(np.asarray(freq, np.float32), F32, device=GPU)
-    types = [TensorType(U16, [n, (positions + 63) // 64], GPU)]
+    types = [TensorType(U16, [n, (positions + SEEN_NUMBER - 1) // SEEN_NUMBER], GPU)]
     return changing("attention.choose", [x, memory, extra, speed, on_gpu(start), number(budget)], types)[0]
 
 

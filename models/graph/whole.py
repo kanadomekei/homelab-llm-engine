@@ -47,7 +47,7 @@ def _places(l):
 
 
 def step_inputs(c):
-    """What a step of the graph is given, {name: type}. The engine finds the names in model.json (engine/runtime/engine.mojo)."""
+    """What a step of the graph is given, {name: type}. The engine finds the names in model.json (engine/runtime/runner.mojo)."""
     cpu = DeviceRef.CPU()
     out = {
         "rows": TensorType(F32, ["tokens", c.dim + c.beside], GPU),

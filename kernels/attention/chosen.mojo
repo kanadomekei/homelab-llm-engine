@@ -19,15 +19,16 @@ from std.math import cos, sin, sqrt
 from std.memory import bitcast, unsafe_stack_allocation
 from std.utils import StaticTuple
 
+from shared.agreed import SEEN_BLOCK, SEEN_NUMBER
 from ..pointers import as_imm, imm_ptr, mut_ptr, size, ws_mut
 
 comptime D = 128  # numbers in a short key or query
 comptime HEADS = 4  # queries of a token
 comptime TURNED = 64  # the first so many numbers of each turn with the position, as pairs (i, i + 32)
-comptime BLOCK = 4  # tokens with one key
+comptime BLOCK = SEEN_BLOCK  # tokens with one key
 comptime IN = (HEADS + 1) * D  # a token's queries, then its key
 comptime EXTRA = 2 * D + 1  # weights of the queries' and of the keys' norm, and its epsilon
-comptime BITS = 16  # blocks in one number of the answer
+comptime BITS = SEEN_NUMBER // BLOCK  # blocks in one number of the answer
 comptime THREADS = 128
 comptime PICKERS = 256
 comptime MOST = 8192  # blocks whose scores fit in the shared memory of the GPU's blocks
@@ -161,7 +162,7 @@ def _choose_kernel(
 struct AttentionChoose:
     """`x` [tokens, IN] is the product with the layer's matrix for short queries and keys; `memory` [2, positions, 1, D] the conversation's.
 
-    `seen` [tokens, positions / 64 rounded up]: a bit for every block of BLOCK positions, for `attention.step_over_chosen`.
+    `seen` [tokens, positions / SEEN_NUMBER rounded up]: a bit for every block of BLOCK positions, for `attention.step_over_chosen`.
     `extra` [EXTRA]; `speed` [TURNED / 2]: how far each pair turns from one position to the next. `asked` is working space.
     """
 

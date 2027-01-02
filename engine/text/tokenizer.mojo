@@ -128,6 +128,14 @@ struct Tokenizer(Movable):
                 same.insert(i, Int(x))
         for x in wholes:
             self.wholes[text_of(self.word(Int(x)))] = Int(x)
+        self.check_marks(self.family)
+
+    def check_marks(self, family: Family) raises:
+        """Each must be a token: else its first letter would be taken for it."""
+        for name in family.marks():
+            var ids = self.encode(name)
+            if len(ids) != 1 or not self.is_mark(ids[0]):
+                raise Error("the model's vocabulary has no mark ", name)
 
     # Tokens to text
 
@@ -277,6 +285,7 @@ struct Tokenizer(Movable):
         return out^
 
     def mark(self, text: String) -> Int:
+        """One of `Family.marks`."""
         return self.encode(text)[0]
 
     # Conversations

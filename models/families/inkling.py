@@ -16,7 +16,6 @@ from max.graph import TensorValue, ops
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.gguf.weights import Weights
 from models.graph.definition import Definition
 from models.graph.memories import ALL, FIXED, WINDOW, Memory
 from models.graph.modules import CachedExperts, Linear, TopRouter, norm
@@ -206,16 +205,12 @@ def filled(rows):
 class Inkling(Definition):
     Config = Config
 
-    def expert_files(self, l):
-        name = "blk.{}.ffn_{}_exps.weight".format
-        return [name(l, "gate_up")], [name(l, "down")]
-
     def stack(self):
         c = self.c
         return Loop(c, [Layer(l, c) for l in range(c.layers)])
 
-    def weights(self):
-        f, c, out = self.file, self.c, Weights(self.file)
+    def weights(self, out):
+        f, c = self.file, self.c
         out["model.words_norm.weight"] = f.floats("token_embd_norm.weight")
         out["model.asked"] = f.floats("output_res_query.weight").reshape(1, -1)
         out["model.last.weight"] = f.floats("output_norm.weight")
@@ -265,4 +260,3 @@ class Inkling(Definition):
                     for part in "down", "gain", "forget":
                         files = [f.floats(f"{blk}loop_{k}_ctrl_{part}.weight") for k in kinds]
                         out[f"{name}{ours}.{part}"] = np.concatenate(files)
-        return out

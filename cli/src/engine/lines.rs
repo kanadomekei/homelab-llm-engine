@@ -17,7 +17,13 @@ impl Failure {
 
     /// The engine has ended in the middle of an answer.
     pub fn ended() -> Failure {
-        Failure::new(502, "", "the engine ended before its answer")
+        Failure::ended_by(None)
+    }
+
+    /// The same, if it is known why.
+    pub fn ended_by(reason: Option<String>) -> Failure {
+        let reason = reason.map_or(String::new(), |reason| format!(": {reason}"));
+        Failure::new(502, "", format!("the engine ended before its answer{reason}"))
     }
 }
 

@@ -8,6 +8,7 @@ from .form import Blocks, Floats, Group, Weights, half, load, pack_rounded, put
 struct Whole8(Weights):
     """GGUF's Q8_0: signed bytes."""
 
+    comptime NAME = "q8_0"
     comptime BITS = 8
     comptime BLOCK = 64
     comptime FLOATS = True

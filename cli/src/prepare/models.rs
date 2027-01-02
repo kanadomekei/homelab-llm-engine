@@ -3,13 +3,21 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{gguf, prepared};
+use super::gguf;
+use super::prepared::{self, State};
 use crate::Problem;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub name: String,
     pub file: PathBuf,
+}
+
+impl Model {
+    /// Whether its name has this in it.
+    pub fn is_like(&self, name: &str) -> bool {
+        !name.is_empty() && self.name.to_lowercase().contains(&name.to_lowercase())
+    }
 }
 
 /// Returns whether a GGUF filename is a secondary split shard (`-00002-of-NNNNN.gguf` or higher).
@@ -45,9 +53,39 @@ pub fn all_gguf(root: &Path) -> Result<Vec<Model>, Problem> {
     Ok(out)
 }
 
+/// Whether this model can be used, and if not, why.
+fn state(root: &Path, m: &Model) -> State {
+    match prepared::state(root, &m.name) {
+        State::Ready(ready) if !ready.is_from(&m.file) => State::OfAnotherFile,
+        state => state,
+    }
+}
+
 /// All models that can start at once, sorted by name.
 pub fn ready(root: &Path) -> Result<Vec<Model>, Problem> {
-    Ok(all_gguf(root)?.into_iter().filter(|m| prepared::ready(root, &m.name).is_some()).collect())
+    Ok(all_gguf(root)?.into_iter().filter(|m| matches!(state(root, m), State::Ready(_))).collect())
+}
+
+/// Why a model cannot start at once, and what to do about it. None if it can.
+pub fn problem(root: &Path, m: &Model) -> Option<String> {
+    let state = state(root, m);
+    if let State::Ready(_) = state {
+        return None;
+    }
+    if let Some(problem) = gguf::problem(&m.file) {
+        return Some(format!("{} cannot be used: {problem}", m.name));
+    }
+    Some(format!("{} cannot start, as {}: pixi run prepare {}", m.name, state.problem(), m.name))
+}
+
+/// Those that have been prepared, even if they cannot start any more, such as after a new version of MAX.
+pub fn prepared_before(root: &Path, all: &[Model]) -> Vec<Model> {
+    all.iter().filter(|m| !matches!(prepared::state(root, &m.name), State::Never)).cloned().collect()
+}
+
+/// What is wrong with those of them that cannot start.
+pub fn not_any_more(root: &Path) -> Result<Vec<String>, Problem> {
+    Ok(prepared_before(root, &all_gguf(root)?).iter().filter_map(|m| problem(root, m)).collect())
 }
 
 /// The model with this name, or the only one whose name has this in it.
@@ -55,8 +93,7 @@ pub fn find<'a>(models: &'a [Model], name: &str) -> Option<&'a Model> {
     if let Some(m) = models.iter().find(|m| m.name == name) {
         return Some(m);
     }
-    let name = name.to_lowercase();
-    let mut like = models.iter().filter(|m| !name.is_empty() && m.name.to_lowercase().contains(&name));
+    let mut like = models.iter().filter(|m| m.is_like(name));
     like.next().filter(|_| like.next().is_none())
 }
 
@@ -93,18 +130,22 @@ pub fn list_models(root: &Path, folders: &[String]) -> Result<(), Problem> {
         fs::write(root.join("data/model_folder"), lines)?;
     }
     let all = all_gguf(root)?;
-    let (ready, others): (Vec<_>, Vec<_>) = all.iter().partition(|m| prepared::ready(root, &m.name).is_some());
+    let (ready, others): (Vec<_>, Vec<_>) = all.iter().partition(|m| matches!(state(root, m), State::Ready(_)));
     for m in ready {
         println!("ready  {}", m.name);
     }
     let (usable, unusable): (Vec<_>, Vec<_>) = others.into_iter().map(|m| (m, gguf::problem(&m.file))).partition(|(_, problem)| problem.is_none());
     for (m, _) in usable {
-        println!("new    {}", m.name);
+        match state(root, m) {
+            State::Never => println!("new    {}", m.name),
+            state => println!("again  {}: {}", m.name, state.problem()),
+        }
     }
     for (m, problem) in unusable {
         println!("-      {}: {}", m.name, problem.unwrap_or_default());
     }
-    println!("(\"ready\": prepared, starts at once. \"new\": will be prepared the first time, which takes a minute or two. \"-\": cannot be used.)");
+    println!("(\"ready\": prepared, starts at once. \"new\": will be prepared the first time, which takes a minute or two.");
+    println!("\"again\": will be prepared once more the next time. \"-\": cannot be used.)");
     Ok(())
 }
 

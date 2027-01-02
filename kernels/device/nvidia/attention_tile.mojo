@@ -19,6 +19,7 @@ from std.memory import unsafe_stack_allocation
 from std.sys.info import is_nvidia_gpu
 from std.utils import StaticTuple
 
+from shared.agreed import SEEN_BLOCK, SEEN_NUMBER
 from ...attention.scores import Scores
 
 comptime HIDDEN = Float32(-1e30)  # the score of a position that a token must not see
@@ -95,10 +96,10 @@ def _kernel[
 ):
     """With MANY_ROWS each block writes the `y` of its tokens. With fewer ROWS all tokens are in each block, and it writes `pieces` for `_join_kernel`.
 
-    What a score depends on besides query and key, `given` says (../attention/scores.mojo).
+    What a score depends on besides query and key, `given` says (../../attention/scores.mojo).
     `held` positions fit in `kv`; position p is at p modulo `held`.
     """
-    comptime assert is_nvidia_gpu(), "there is no attention for this maker's GPUs yet: see kernels/device.mojo"
+    comptime assert is_nvidia_gpu(), "there is no attention for this maker's GPUs yet: see kernels/device/__init__.mojo"
     ref scores = rebind[S](given)
     comptime AWAY = S.AWAY
     comptime MANY = ROWS == MANY_ROWS
@@ -227,13 +228,13 @@ def _kernel[
             var mine = at + min(Int(row[r]), rows - 1) // SHARE
             var bits = Int32(-1)
             comptime if S.CHOSEN:
-                comptime assert SPAN == 64, "`seen` gives 64 positions at once"
-                bits = scores.seen(first + min(Int(row[r]), rows - 1) // SHARE, p0 // 64)
+                comptime assert SPAN == SEEN_NUMBER, "a number of `seen` is for as many positions as are read at once"
+                bits = scores.seen(first + min(Int(row[r]), rows - 1) // SHARE, p0 // SEEN_NUMBER)
             comptime for i in range(WIDE):
                 var p = p0 + part * (SPAN // PARTS) + 8 * (i // 2) + lane % 4 * 2 + i % 2
                 var hidden = False
                 comptime if S.CHOSEN:
-                    hidden = bits >> Int32(p % 64 // 4) & 1 == 0
+                    hidden = bits >> Int32(p % SEEN_NUMBER // SEEN_BLOCK) & 1 == 0
                 if hidden or p > mine or p <= mine - window or (not MANY and p >= end):
                     score[r * WIDE + i] = HIDDEN
                 else:

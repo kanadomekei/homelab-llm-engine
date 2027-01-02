@@ -1,4 +1,5 @@
-"""MAX's documented C interface (max.modular.com/api/c), called from Mojo. Pointers travel as Int, which has the same size.
+"""MAX's documented C interface (max.modular.com/api/c), called from Mojo. MAX's own things, and what stays longer than
+a call, are addresses as Int, which has the same size.
 
 What MAX gives us must be given back. Every such thing is an `Owned` here, which does that by itself, also when a step fails half-way. What it
 was made from has to live longer, so `Model` holds on to `Max`, and `Recording` to `Model`.
@@ -21,6 +22,13 @@ comptime GPU = Int32(1)
 comptime Library = ArcPointer[OwnedDLHandle]
 
 
+def allow(bytes: Int):
+    """How much of the GPU's memory MAX may take. It must be said before MAX starts."""
+    comptime MANAGER = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_"
+    set_variable(MANAGER + "SIZE", String(bytes))
+    set_variable(MANAGER + "VMM_PAGE_MB", "2")  # it takes memory in pieces of this size
+
+
 struct Owned[give_back: StaticString](Movable):
     """Something of MAX's that belongs to us until `give_back` is called with it."""
 
@@ -36,7 +44,7 @@ struct Owned[give_back: StaticString](Movable):
             self.lib[].call[Self.give_back](self.address)
 
 
-comptime Tensor = Owned["M_freeTensor"]
+comptime MaxTensor = Owned["M_freeTensor"]
 comptime TensorMap = Owned["M_freeAsyncTensorMap"]
 
 
@@ -74,15 +82,14 @@ struct Max(Movable):
         self.lib[].call["M_synchronizeDevice"](self.gpu.address, self.status.address)
         self.check("the GPU")
 
-    def tensor(self, map: TensorMap, name: String) raises -> Tensor:
+    def tensor(self, map: TensorMap, name: String) raises -> MaxTensor:
         """One of a map. It has only borrowed the numbers: the map must stay as long as they are used."""
         var z = zero(name)
-        var out = Tensor(self.lib, self.lib[].call["M_getTensorByNameFrom", Int](map.address, Int(z.unsafe_ptr()), self.status.address))
-        _ = z^
+        var out = MaxTensor(self.lib, self.lib[].call["M_getTensorByNameFrom", Int](map.address, z.unsafe_ptr(), self.status.address))
         self.check(name)
         return out^
 
-    def data(self, tensor: Tensor) -> Int:
+    def data(self, tensor: MaxTensor) -> Int:
         """The address of its numbers."""
         return self.lib[].call["M_getTensorData", Int](tensor.address)
 
@@ -129,7 +136,7 @@ struct Inputs(Movable):
             m.lib, m.lib[].call["M_newTensorSpec", Int](Int(x.shape.unsafe_ptr()), Int64(len(x.shape)), x.dtype, Int(z.unsafe_ptr()), device.address)
         )
         m.lib[].call["M_borrowTensorInto"](self.map.address, x.address, spec.address, m.status.address)
-        _ = spec^
+        _ = spec^  # MAX does not say how long it reads these two
         _ = z^
         m.check(String("input ", self.count))
         self.count += 1
@@ -139,12 +146,12 @@ struct Made(Movable):
     """What a step has made."""
 
     var map: TensorMap
-    var tensors: List[Tensor]
+    var tensors: List[MaxTensor]
     var at: List[Int]  # the addresses of their numbers
 
     def __init__(out self, m: Max, var map: TensorMap, count: Int) raises:
         self.map = map^
-        self.tensors = List[Tensor]()
+        self.tensors = List[MaxTensor]()
         self.at = List[Int]()
         for i in range(count):
             self.tensors.append(m.tensor(self.map, String("output", i)))
@@ -183,7 +190,7 @@ struct Model(Movable):
         var config = [lib.call["M_newCompileConfig", Int]()]  # `M_compileModelSync` takes it from us
         lib.call["M_setModelPath"](config[0], Int(z.unsafe_ptr()))
         self.compiled = lib.call["M_compileModelSync", Int](m.ctx.address, Int(config.unsafe_ptr()), m.status.address)
-        _ = z^
+        _ = z^  # it is read while the graph is opened
         _ = config^
         m.check("opening the graph")
         self.graph = Owned["M_freeModel"](
@@ -212,9 +219,9 @@ struct Recording(Movable):
     var model: ArcPointer[Model]
     var key: List[UInt64]
     var inputs: Inputs
-    var given: List[Tensor]
+    var given: List[MaxTensor]
     var given_at: List[Int]
-    var made: List[Tensor]
+    var made: List[MaxTensor]
     var at: List[Int]  # the addresses of what it makes
 
     def __init__(out self, model: ArcPointer[Model], key: Int, var inputs: Inputs) raises:
@@ -223,12 +230,12 @@ struct Recording(Movable):
         self.model = model
         self.key = [UInt64(key)]
         self.inputs = inputs^
-        self.given = List[Tensor]()
+        self.given = List[MaxTensor]()
         self.given_at = List[Int]()
         for i in range(self.inputs.count):
             self.given.append(m.tensor(self.inputs.map, String("input", i)))
             self.given_at.append(self.given[i].address)
-        self.made = List[Tensor]()
+        self.made = List[MaxTensor]()
         self.at = List[Int]()
         var count = [0]
         var made = m.lib[].call["M_captureModelSync", Int](
@@ -236,7 +243,7 @@ struct Recording(Movable):
         )
         m.check("recording a step")
         for i in range(count[0]):
-            self.made.append(Tensor(m.lib, Int(peek[DType.int64](made, i))))
+            self.made.append(MaxTensor(m.lib, Int(peek[DType.int64](made, i))))
             self.at.append(m.data(self.made[i]))
         external_call["free", NoneType](made)
 

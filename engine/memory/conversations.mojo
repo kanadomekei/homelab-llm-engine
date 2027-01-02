@@ -4,20 +4,21 @@ A token's keys and values depend only on the tokens up to it, so whatever two co
 8,000 tokens takes about 15 ms, reading them again more than a second.
 
 One conversation is in VRAM (vram.mojo), others are in RAM (ram.mojo). When nobody asks for a while, and when the engine ends, the last ones
-go to the SSD (stored.mojo, disk.mojo), and the next engine finds them there. Where a conversation can go on is decided in places.mojo.
+go to the SSD (stored.mojo, disk.mojo), and the next engine finds them there. Where a conversation can go on is decided in plan/places.mojo.
 """
 
+from base.system import MIB
 from memory.disk import Disk, LEAST_SAVED, SLOTS
 from memory.layers import Layers
-from memory.places import Found, LEAST, TAIL, common
-from memory.ram import Ram, size_of
+from memory.ram import Ram, STAYS
 from memory.stored import load, store
-from memory.vram import Vram
+from memory.vram import Saved, Vram
+from plan.budget import reads_between_points
+from plan.places import Found, LEAST, Point, TAIL, common
 
 
-def reads_between_points(layers: Layers, limit: Int) -> Int:
-    """The less RAM, the fewer return points a long prompt gets."""
-    return 1 + 32 * layers.one_point() // max(limit, 1)
+comptime LONG = 8000  # tokens of a conversation that should have room in RAM
+comptime WORTH_IT = 64 * MIB  # a smaller growth helps nobody, and every one is said
 
 
 struct Conversations(Movable):
@@ -28,11 +29,32 @@ struct Conversations(Movable):
     var sparse: Int  # long prompts get a return point every so many reads
 
     def __init__(out self, var layers: Layers, limit: Int, var disk: Disk):
-        self.tail = TAIL if layers.fixed and limit else 0
-        self.sparse = reads_between_points(layers, limit)
+        self.tail = 0
+        self.sparse = 1
         self.vram = Vram(layers^)
         self.ram = Ram(limit)
         self.disk = disk^
+        self.set_limit(limit)
+
+    def set_limit(mut self, limit: Int):
+        """How many bytes of RAM conversations may take, and all that follows from it."""
+        ref shapes = self.vram.layers.shapes
+        self.ram.limit = limit
+        self.tail = TAIL if shapes.fixed and limit else 0
+        self.sparse = reads_between_points(shapes, limit)
+
+    def grow(mut self, limit: Int) -> Bool:
+        """Takes this limit if it is higher than the one so far by enough, and says whether it is."""
+        if limit < self.ram.limit + WORTH_IT:
+            return False
+        self.set_limit(limit)
+        return True
+
+    def forgets(self, length: Int) -> Bool:
+        """Whether not even one long conversation has room in RAM, where one can have `length` tokens. It takes the return point at its end, and
+        beside memories of fixed size the one for its next question."""
+        ref shapes = self.vram.layers.shapes
+        return shapes.far_bytes(min(length, LONG)) + (2 if shapes.fixed else 1) * shapes.one_point() > self.ram.limit
 
     def used(self) -> Int:
         """Bytes in RAM."""
@@ -60,18 +82,19 @@ struct Conversations(Movable):
 
     def resume(mut self, ids: List[Int], asked: Int) raises -> Int:
         """`recall` for the one that was put away first. Its question has the first `asked` tokens."""
-        self.ram.next_goes_on()
+        var began = self.ram.next_goes_on()
         var at = self.recall(ids)
         self.vram.now.asked = asked
+        self.vram.now.began = began
         return at
 
     # Going back
 
     def recall(mut self, ids: List[Int]) raises -> Int:
         """Brings back what is known of `ids`, and returns how many tokens that is. The next step must start there."""
-        ref layers = self.vram.layers
+        ref shapes = self.vram.layers.shapes
         var found = self.vram.now.find(self.ram.kept, ids)
-        var stored = self.disk.find(ids, layers.window, len(layers.near) > 0)
+        var stored = self.disk.find(ids, shapes.window, len(shapes.near) > 0)
         var same = common(self.vram.now.held, ids)
         var known = max(same, stored.same)  # so many tokens have been read before, whether there is a way back or not
         for k in self.ram.kept:
@@ -81,7 +104,7 @@ struct Conversations(Movable):
         var from_disk = stored.at >= max(found.tokens + LEAST, LEAST_SAVED)
         if from_disk:
             if worth_keeping:
-                self.ram.keep(self.vram)
+                _ = self.ram.keep(self.vram)
                 worth_keeping = False
             from_disk = load(self.vram, self.ram, self.disk, stored)
             if not from_disk:
@@ -94,28 +117,49 @@ struct Conversations(Movable):
         return at
 
     def bring_back(mut self, found: Found, keep_this: Bool) raises:
-        """Makes `found` the conversation in VRAM. `keep_this`: the one that is there goes to RAM first."""
+        """Makes `found` the conversation in VRAM. `keep_this`: the one that is there goes to RAM first, if it has room."""
         var at = found.tokens
         if found.kept < 0:
             if found.point >= 0:
                 var point = self.vram.now.points[found.point].copy()  # a copy: `keep` may forget it
                 if keep_this:
-                    self.ram.keep(self.vram)
+                    _ = self.ram.keep(self.vram)
                 self.vram.return_to(at, point.first, point.saved)
                 self.vram.layers.gpu.synchronize()
                 _ = point^
             elif keep_this:
-                self.ram.keep(self.vram)
+                _ = self.ram.keep(self.vram)
                 self.vram.layers.gpu.synchronize()
             return
-        var talk = self.ram.kept.pop(found.kept)  # nor may `keep` forget this one
+        var has_room = True
+        var place = found.kept
+        var waits = self.ram.kept[place].waits
         if keep_this:
-            self.ram.keep(self.vram, beside=size_of(talk))
-        self.vram.bring(talk, at)
+            self.ram.kept[place].waits = STAYS  # nor may `keep` forget this one
+            try:
+                has_room = self.ram.keep(self.vram)
+            finally:
+                place = 0
+                while self.ram.kept[place].waits != STAYS:
+                    place += 1
+                self.ram.kept[place].waits = waits
+        var talk = self.ram.kept.pop(place)
+        var back = List[Point[Saved]]()
         if found.point >= 0:
-            self.vram.return_to(at, talk.points[found.point].first, talk.points[found.point].saved)
+            back.append(talk.points[found.point].copy())  # `change_places` may forget it
+        # Else it need not stay in RAM, as it is in VRAM then
+        var stays = has_room or waits != 0 or not self.ram.change_places(self.vram, talk, at, found.point)
+        if stays:
+            self.vram.bring(talk, at)
+        if found.point >= 0:
+            self.vram.return_to(at, back[0].first, back[0].saved)
         self.vram.layers.gpu.synchronize()
-        self.ram.kept.append(talk^)  # it is now the last one used
+        _ = back^
+        if stays:
+            if len(talk.tokens) - at < LEAST:
+                self.ram.kept.insert(0, talk^)  # the first to go: nearly all of it is in VRAM, too
+            else:
+                self.ram.kept.append(talk^)  # the last one used
 
     # While the engine reads and writes
 
@@ -148,7 +192,7 @@ struct Conversations(Movable):
         """Called before the positions from `start` to `end` are written."""
         for place in self.vram.now.overwrite(start, end):
             if self.ram.limit:
-                self.ram.make_room(self.vram, self.vram.layers.bytes(self.vram.layers.near, place[0], place[1]))
+                self.ram.make_room(self.vram, self.vram.layers.shapes.point_bytes(place[0], place[1]))
                 self.vram.now.points.append(self.vram.new_point(place[0], place[1]))
 
     def held(self) -> ref[self.vram.now.held] List[Int]:
@@ -163,7 +207,7 @@ struct Conversations(Movable):
     # Trying tokens that may turn out wrong
 
     def can_undo_for_free(self) -> Bool:
-        return not self.vram.layers.fixed
+        return not self.vram.layers.shapes.fixed
 
     def mark(mut self) raises:
         self.vram.mark()

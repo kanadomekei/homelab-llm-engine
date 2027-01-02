@@ -4,17 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 
+use super::prepared::number_of;
 use crate::Problem;
 
 /// What we want to know of a file, or of all parts of one.
 #[derive(Default)]
 struct Header {
-    kind: String,                // general.architecture
-    tensors: Vec<(String, u32)>, // with GGUF's number of the form of its weights
+    kind: String,                   // general.architecture
+    numbers: BTreeMap<String, u64>, // the whole ones, such as gemma4.block_count
+    tensors: Vec<(String, u32)>,    // with GGUF's number of the form of its weights
 }
+
+type Look = (u64, SystemTime); // a file's size, and when it was written
 
 /// Why this file cannot be prepared, if so.
 pub fn problem(file: &Path) -> Option<String> {
@@ -30,6 +36,9 @@ fn refusal(header: &Header) -> Option<String> {
     let Some(family) = families.get(&header.kind) else {
         return Some(format!("there is no definition for models of the kind {:?}", header.kind));
     };
+    if let Some(why) = family["refused"].as_array().into_iter().flatten().find_map(|rule| refused_by(rule, header, &forms)) {
+        return Some(why);
+    }
     let forms: BTreeMap<u64, (&String, &Value)> =
         forms.as_object()?.iter().filter_map(|(name, form)| Some((form["gguf"].as_u64()?, (name, form)))).collect();
     let mut experts: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new(); // by layer, the forms in which the kernels would get them
@@ -54,12 +63,64 @@ fn refusal(header: &Header) -> Option<String> {
     None
 }
 
+/// What the family's definition in models/ cannot do, as format/families.json says it. A rule has "numbers", which must be 0 or missing, or
+/// "matrices", which must be in this "form"; with "if", only when this tensor is in it.
+fn refused_by(rule: &Value, header: &Header, forms: &Value) -> Option<String> {
+    let has = |key: &str, name: &str| rule[key].as_array().is_some_and(|all| all.iter().any(|one| one == name));
+    let why = rule["why"].as_str()?;
+    let in_family = |name: &str| name.split_once('.').map_or("", |(_, rest)| rest).to_string();
+    if header.numbers.iter().any(|(name, n)| *n != 0 && has("numbers", &in_family(name))) {
+        return Some(why.into());
+    }
+    let right = forms[rule["form"].as_str()?]["gguf"].as_u64()?;
+    let is_right = |form: u32| u64::from(form) == right;
+    if !rule["if"].is_null() && !header.tensors.iter().any(|(name, form)| rule["if"] == *name && is_right(*form)) {
+        return None;
+    }
+    let in_layer = |name: &str| name.strip_prefix("blk.").and_then(|rest| rest.split_once('.')).map_or(name.to_string(), |(_, rest)| rest.into());
+    let wrong = header.tensors.iter().find(|(name, form)| has("matrices", &in_layer(name)) && !is_right(*form));
+    wrong.map(|(name, _)| format!("{why} ({name} is not)"))
+}
+
 fn read_all(file: &Path) -> Result<Header, Problem> {
     let mut all = Header::default();
     for part in parts_of(file) {
         read(&mut BufReader::new(File::open(&part).map_err(|e| format!("{}: {e}", part.display()))?), &mut all)?;
     }
     Ok(all)
+}
+
+/// Another one if the file was replaced by one that says something else of itself, even if it has the same name and size. Weights alone that
+/// are others do not show: to read them all takes too long. As in models/__main__.py.
+///
+/// It is asked for at every question, so it is read only once while the files keep their sizes and times. But not if they were written just
+/// now: the clock for files is coarse, and they could change once more at the same time.
+pub fn number(file: &Path) -> Result<String, Problem> {
+    static KNOWN: Mutex<BTreeMap<PathBuf, (Vec<Look>, String)>> = Mutex::new(BTreeMap::new());
+    let parts = parts_of(file);
+    let now = parts.iter().map(|part| part.metadata().and_then(|m| Ok((m.len(), m.modified()?)))).collect::<Result<Vec<_>, _>>()?;
+    if let Some((_, number)) = KNOWN.lock().unwrap().get(file).filter(|(then, _)| *then == now) {
+        return Ok(number.clone());
+    }
+    let number = number_in(parts)?;
+    if now.iter().all(|(_, time)| time.elapsed().is_ok_and(|ago| ago > Duration::from_secs(1))) {
+        KNOWN.lock().unwrap().insert(file.into(), (now, number.clone()));
+    }
+    Ok(number)
+}
+
+fn number_in(parts: Vec<PathBuf>) -> Result<String, Problem> {
+    let mut all = String::new();
+    for part in parts {
+        let mut from = BufReader::new(File::open(part)?);
+        read(&mut from, &mut Header::default())?;
+        let end = from.stream_position()?;
+        from.rewind()?;
+        let mut header = vec![];
+        from.take(end).read_to_end(&mut header)?;
+        all += &number_of(&header);
+    }
+    Ok(number_of(all.as_bytes()))
 }
 
 /// All files of a model, of which this is the first: large ones come as NAME-00001-of-00003.gguf and so on.
@@ -80,10 +141,13 @@ fn read(from: &mut (impl Read + Seek), to: &mut Header) -> Result<(), Problem> {
     for _ in 0..pairs {
         let name = text(from)?;
         let kind = u32::from_le_bytes(bytes(from)?);
-        if name == "general.architecture" && kind == 8 {
-            to.kind = text(from)?;
-        } else {
-            skip(from, kind)?;
+        match kind {
+            8 if name == "general.architecture" => to.kind = text(from)?,
+            4 | 10 => {
+                let number = if kind == 4 { u32::from_le_bytes(bytes(from)?).into() } else { long(from)? };
+                to.numbers.insert(name, number);
+            }
+            _ => skip(from, kind)?,
         }
     }
     for _ in 0..tensors {
@@ -162,16 +226,36 @@ mod tests {
         let mut header = Header::default();
         read(&mut Cursor::new(&file), &mut header).unwrap();
         assert_eq!((header.kind.as_str(), &header.tensors[..]), ("gemma4", &[("blk.0.x".to_string(), 40)][..]));
+        assert_eq!(header.numbers, [("count".to_string(), 7)].into());
         assert!(read(&mut Cursor::new(&file[..60]), &mut header).is_err());
         assert!(read(&mut Cursor::new(b"nothing"), &mut header).is_err());
     }
 
+    fn header_of(kind: &str, number: (&str, u64), tensors: &[(&str, u32)]) -> Header {
+        let tensors = tensors.iter().map(|(name, form)| (name.to_string(), *form)).collect();
+        Header { kind: kind.into(), numbers: [(number.0.to_string(), number.1)].into(), tensors }
+    }
+
+    #[test]
+    fn what_a_definition_cannot_do_is_refused() {
+        let why = |kind: &str, number: (&str, u64), tensors: &[(&str, u32)]| refusal(&header_of(kind, number, tensors)).unwrap_or_default();
+        let [per_layer, shared] = ["gemma4.embedding_length_per_layer_input", "gemma4.attention.shared_kv_layers"];
+        assert!(why("gemma4", (per_layer, 256), &[]).contains("E4B") && why("gemma4", (shared, 18), &[]).contains("E4B"));
+        assert_eq!(why("gemma4", (per_layer, 0), &[("token_embd.weight", 2), ("blk.0.attn_norm.weight", 0), ("blk.0.ffn_down_exps.weight", 8)]), "");
+        for wrong in ["token_embd.weight", "blk.0.attn_q.weight", "blk.11.ffn_down.weight"] {
+            assert!(why("gemma4", (shared, 0), &[("blk.0.attn_k.weight", 2), (wrong, 8)]).ends_with(&format!("({wrong} is not)")), "{wrong}");
+        }
+        for (forms, good) in [([2, 2, 12], true), ([8, 2, 2], true), ([12, 8, 2], true), ([2, 8, 2], false)] {
+            let names = ["blk.0.ffn_gate.weight", "blk.3.shortconv.in_proj.weight", "blk.3.ffn_up_exps.weight"];
+            let mut tensors: Vec<_> = names.into_iter().zip(forms).collect();
+            tensors.push(("token_embd.weight", 8));
+            assert_eq!(why("lfm2moe", ("", 0), &tensors).is_empty(), good, "{forms:?}");
+        }
+    }
+
     #[test]
     fn what_cannot_be_prepared_is_refused() {
-        let why = |kind: &str, tensors: &[(&str, u32)]| {
-            refusal(&Header { kind: kind.into(), tensors: tensors.iter().map(|(name, form)| (name.to_string(), *form)).collect() })
-                .unwrap_or_default()
-        };
+        let why = |kind: &str, tensors: &[(&str, u32)]| refusal(&header_of(kind, ("", 0), tensors)).unwrap_or_default();
         let [gate, down, next] = ["blk.0.ffn_gate_exps.weight", "blk.0.ffn_down_exps.weight", "blk.1.ffn_down_exps.weight"];
         assert_eq!(why("qwen35moe", &[(gate, 12), (down, 12), (next, 13), ("output.weight", 14)]), ""); // Q4_K, then Q5_K
         assert!(why("llama", &[(gate, 12)]).contains("llama"));

@@ -1,7 +1,5 @@
 """One answer, a step at a time, so that others can do something between: show it, send it, or look whether it is still wanted."""
 
-from std.math import isnan
-
 from base.json import Value
 from base.system import seconds
 from front.drafts import Drafts
@@ -9,9 +7,9 @@ from runtime.engine import Engine
 from runtime.reading import Reading
 from runtime.runner import TRIED
 from text.calls import CallForm
-from text.forms import Form, NOWHERE
+from text.forms import NOWHERE, TextForm
 from text.limit import ThoughtLimit
-from text.picking import Logits, Picker
+from text.picking import NO_TOKEN_FITS, Picker
 from text.readers import AnswerReader, Piece
 from text.tokenizer import Tokenizer
 
@@ -19,7 +17,7 @@ from text.tokenizer import Tokenizer
 struct Answering(Movable):
     var reading: Reading
     var picker: Picker
-    var form: Optional[Form]  # what the answer must look like
+    var form: Optional[TextForm]  # what the answer must look like
     var calls: Optional[CallForm]  # and what its calls must look like, if there are tools
     var openings: List[List[Int]]  # the answer must begin with one of these
     var reader: AnswerReader
@@ -42,23 +40,27 @@ struct Answering(Movable):
         var ids: List[Int],
         most: Int,
         var picker: Picker,
-        tools: Value = Value(),
-        var form: Optional[Form] = None,
+        var form: Optional[TextForm] = None,
+        var reader: Optional[AnswerReader] = None,
+        var calls: Optional[CallForm] = None,
         var openings: List[List[Int]] = [],
         thought: Int = -1,
     ) raises:
-        """`thought`: tokens to think at most, -1 for any number."""
+        """`reader` and `calls`: see `Question`; None without tools. `thought`: tokens to think at most, -1 for any number."""
         self.began = seconds()
         self.first = self.began
         self.paused = 0
         self.picker = picker^
         self.form = form^
         self.openings = openings^
-        self.reader = AnswerReader(tok, ids, tools)
-        self.reader.can_call = tools.true()
-        self.calls = CallForm(tok, self.reader, tools) if tools.true() else Optional[CallForm]()
+        if reader:
+            self.reader = reader.take()
+        else:
+            self.reader = AnswerReader(tok, ids, Value())
+            self.reader.can_call = False
+        self.calls = calls^
         self.limit = ThoughtLimit(thought)
-        self.marks = tok.instead_of_answer(tools.true())
+        self.marks = tok.instead_of_answer(Bool(self.calls))
         self.drafts = Drafts(e.draft_cost())
         self.written = List[Int]()
         self.most = most
@@ -77,7 +79,7 @@ struct Answering(Movable):
         if n == 0:
             if not self.reading.next(e):
                 return []
-            var out = self.write(tok, self.pick(e, tok, e.runner.last_logits(), e.runner.likeliest()), e.length)
+            var out = self.write(tok, self.pick(tok, e.runner.last_logits(), e.runner.likeliest()), e.length)
             self.first = seconds()
             return out^
         var logits = self.picker.chance or Bool(self.form) or Bool(self.calls) or len(self.openings) > 0 or self.has_thought_enough()
@@ -87,7 +89,7 @@ struct Answering(Movable):
             if len(draft):
                 return self.try_out(e, tok, draft, at, logits)
         e.step([self.written[n - 1]], at, logits)
-        var token = self.pick(e, tok, e.runner.last_logits(), e.runner.likeliest())
+        var token = self.pick(tok, e.runner.last_logits(), e.runner.likeliest())
         self.drafts.compare(token)
         return self.write(tok, token, e.length)
 
@@ -98,7 +100,7 @@ struct Answering(Movable):
         e.try_out(draft, at, logits)
         var right = 0
         while right < len(draft):
-            var token = self.pick(e, tok, e.runner.logits_after(right), e.runner.predicted(right))
+            var token = self.pick(tok, e.runner.logits_after(right), e.runner.predicted(right))
             out.extend(self.write(tok, token, e.length))
             right += 1
             if self.finished or (right < len(draft) and token != draft[right]):
@@ -127,7 +129,8 @@ struct Answering(Movable):
         but others begin one after the other, for ever. In a family with headers the engine writes the next one itself."""
         return self.limit.times > 1 and not self.reader.family.headers
 
-    def pick(mut self, e: Engine, tok: Tokenizer, logits: Logits, likeliest: Int) raises -> Int:
+    def pick[o: MutOrigin](mut self, tok: Tokenizer, logits: Span[Float32, o], likeliest: Int) raises -> Int:
+        """The next token. `logits` are those after the last one, if `next` has asked for them, and may be changed; `likeliest` is always there."""
         var ours = self.limit.next()
         if ours >= 0:
             return ours
@@ -154,14 +157,11 @@ struct Answering(Movable):
             logits[self.reader.open] = Float32.min
             marks[0] = -1
         if self.form:
-            try:
-                return self.form.value().pick(logits, tok, self.reader, marks, self.picker)
-            except problem:
-                for x in logits:
-                    if isnan(x):  # the model itself is broken, and would be for the next question too
-                        raise problem^
-                self.stuck = String(problem)
+            var token = self.form.value().pick(logits, tok, self.reader, marks, self.picker)
+            if token == NO_TOKEN_FITS:  # the next question may do better. If the model itself is broken, `pick` raises
+                self.stuck = "no token fits the form"
                 return tok.ends[0]
+            return token
         return self.picker.pick(logits) if self.picker.chance or enough else likeliest
 
     # Taking turns with another answer

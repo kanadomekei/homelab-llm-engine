@@ -7,6 +7,7 @@ from std.sys import argv, exit
 
 from base.json import *
 from front.question import Question
+from text.families.known import family_of
 from text.limit import ENOUGH, ThoughtLimit
 from text.pieces import *
 from text.readers import *
@@ -33,10 +34,6 @@ struct Tally(Movable):
     def end(self) -> Int:
         print("OK  " if self.wrong == 0 else "FAIL", self.name + ":", self.all - self.wrong, "of", self.all)
         return self.wrong
-
-
-def bool_of(form: Optional[Value]) -> Bool:
-    return Bool(form)
 
 
 def with_limit(tok: Tokenizer, most: Int, tools: Value, thought: String, after: List[String]) raises -> Tuple[String, String, Int]:
@@ -80,6 +77,17 @@ def main() raises:
     var tok = Tokenizer(folder)
     var cases = parse(read_text(String(argv()[2])))
     var wrong = 0
+
+    var marks = Tally("marks that a family needs")
+    for name in tok.family.marks():
+        marks.add(tok.is_mark(tok.mark(name)) and tok.decode_all([tok.mark(name)]) == name, name)
+    var missing = String("nothing")
+    try:
+        tok.check_marks(family_of("gemma" if tok.family.headers else "gpt-oss"))  # the vocabulary of another family
+    except problem:
+        missing = String(problem)
+    marks.add(missing.startswith("the model's vocabulary has no mark <|"), missing)
+    wrong += marks.end()
 
     var texts = Tally("texts to tokens")
     var back = Tally("and back")
@@ -130,13 +138,53 @@ def main() raises:
                 asked.add(False, refusal.message)
                 continue
             ref q = made.value()
-            var same = q.ids == tok.encode("Hi") and bool_of(q.form) == v["form"].exists() and len(q.openings) == len(v["begin"])
+            var same = q.ids == tok.encode("Hi") and Bool(q.form) == v["form"].exists() and len(q.openings) == len(v["begin"])
             if v["most"].exists():
                 same = same and q.most == 5 and q.temperature == 0.5 and q.top_k == 20 and q.top_p == 0.9 and q.min_p == 0.1 and q.seed == 3 and q.thought == 3
             else:
                 same = same and q.most == 1000 - len(q.ids) and q.temperature == tok.usual["temperature"].as_float() and q.seed == -1 and q.thought == -1
             asked.add(same, String(line))
     wrong += asked.end() + Int(asked.all == 0)
+
+    var numbers = Tally("numbers in a question")
+    for word in ["9223372036854775807", "-9223372036854775808", "1000000000000000000", "-0", "12"]:
+        var v = parse(word)
+        numbers.add(v.kind == Kind.INT and v.number == atol(word), word)
+    for word in ["9223372036854775808", "-9223372036854775809", "12345678901234567890123", "1e3", "5.0"]:
+        var v = parse(word)
+        numbers.add(v.kind == Kind.REAL and v.json() == word, word)
+    for both in [("9200000000000000000", 9200000000000000000), ("1e3", 1000), ("5.0", 5), ("7", 7)]:
+        var q = parse(String('{"prompt": "Hi", "seed": ', both[0], ', "most": 5.0, "thought": 3.0, "top_k": 2e1}'))
+        try:
+            var made = Question(q, tok, 1000)
+            numbers.add(made.seed == both[1] and made.most == 5 and made.thought == 3 and made.top_k == 20, String(both[0], " became ", made.seed))
+        except refusal:
+            numbers.add(False, refusal.message)
+    wrong += numbers.end()
+
+    var refused = Tally("questions that are refused")
+    for pair in [
+        ('"top_n": 5', "the engine does not know 'top_n' in a question"),
+        ('"seed": 1.5', "'seed' must be a whole number"),
+        ('"seed": 1e300', "'seed' must be a whole number"),
+        ('"most": "many"', "'most' must be a whole number"),
+        ('"thought": 0.5', "'thought' must be a whole number"),
+        ('"top_k": 1.5', "'top_k' must be a whole number"),
+        ('"form": {"schema": {"type": "object", "properties": ["a"]}}', "response_format: the schema's 'properties' must be an object"),
+        ('"tools": [{"function": {"name": "", "parameters": {}}}]', "every tool needs a name"),
+        ('"tools": [{"function": {"description": "", "parameters": {}}}]', "every tool needs a name"),  # what the CLI makes of an empty one
+        ('"tools": [{"function": {"name": 5}}]', "every tool needs a name"),
+        ('"tools": [{"function": {"name": "a"}}, {"type": "function"}]', "every tool needs a name"),
+        ('"tools": "weather"', "tools: no answer can fit the schema"),
+    ]:
+        var message = String("nothing")
+        var q = parse(String('{"prompt": "Hi", ', pair[0], "}"))
+        try:
+            _ = Question(q, tok, 1000)
+        except refusal:
+            message = refusal.message
+        refused.add(message == pair[1], String(pair[0], ": ", message))
+    wrong += refused.end()
 
     var chats = Tally("whole conversations")
     some = cases["chat"]

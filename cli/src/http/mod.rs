@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::prepare::models;
-use crate::{ENGINE_SETTINGS, PORT, Problem};
+use crate::{ENGINE_SETTINGS, PORT, Problem, check_setting};
 
 pub struct Settings {
     root: PathBuf,
@@ -45,7 +45,10 @@ pub fn settings(root: &Path, args: &[String]) -> Result<Settings, Problem> {
             "--containers" => return Err("--containers needs on or off".into()),
             "--idle" => idle = Some(value.parse().map_err(|_| "--idle needs a number of minutes")?),
             "--think-limit" => thought = Some(value.parse().map_err(|_| "--think-limit needs a number of tokens")?),
-            _ if ENGINE_SETTINGS.contains(name) => engine.extend([name.clone(), value.clone()]),
+            _ if ENGINE_SETTINGS.contains(name) => {
+                check_setting(name, value)?;
+                engine.extend([name.clone(), value.clone()]);
+            }
             _ => {
                 return Err(
                     format!("{name} is not known: there are --port, --containers, --idle, --think-limit, {}", ENGINE_SETTINGS.join(", ")).into()
@@ -74,9 +77,9 @@ pub async fn serve(s: Settings) -> Result<i32, Problem> {
     // a container cannot reach 127.0.0.1 of the PC, but its other addresses
     let place = if s.containers { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
     let door = TcpListener::bind((place, s.port)).await.map_err(|e| format!("port {}: {e}", s.port))?;
-    let ready = match &s.only {
-        Some(only) => vec![only.clone()],
-        None => models::ready(&s.root)?,
+    let (ready, others) = match &s.only {
+        Some(only) => (vec![only.clone()], vec![]),
+        None => (models::ready(&s.root)?, models::not_any_more(&s.root)?),
     };
     let front = Rc::new(front::Front::new(s.root, key.clone(), s.only.clone(), s.thought, s.engine));
     if let Some(idle) = s.idle {
@@ -85,6 +88,12 @@ pub async fn serve(s: Settings) -> Result<i32, Problem> {
     println!("ready at http://127.0.0.1:{}/v1, {} a key. Models:", s.port, if key.is_empty() { "without" } else { "with" });
     for m in &ready {
         println!("  {}", m.name);
+    }
+    if ready.is_empty() {
+        println!("  none that can start: pixi run prepare MODEL (pixi run models shows which there are)");
+    }
+    for problem in others {
+        println!("  ({problem})");
     }
     if let Some(only) = s.only {
         tokio::task::spawn_local(front.engine.clone().with(only)); // the first question need not wait for it
@@ -125,6 +134,15 @@ pub async fn serve(s: Settings) -> Result<i32, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrong_setting_is_said_at_once() {
+        let read = |line: &str| settings(Path::new("nowhere"), &line.split(' ').map(String::from).collect::<Vec<_>>());
+        assert_eq!(read("--length 4096 --port 9").ok().unwrap().engine, ["--length", "4096"]);
+        for wrong in ["--length 32k", "--spec of", "--disk of", "--port x", "--idle -1", "--keep"] {
+            assert!(read(wrong).is_err_and(|e| e.to_string().starts_with(wrong.split(' ').next().unwrap())), "{wrong}");
+        }
+    }
 
     #[test]
     fn who_calls() {

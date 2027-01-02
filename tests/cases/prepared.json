@@ -1,0 +1,22 @@
+{
+  "version": 8,
+  "identity": "made up",
+  "gpu": "sm_0",
+  "file_sizes": [448, 312],
+  "weights": {"model.last.weight": 0, "model.head.weight": 256},
+  "weight_bytes": 600,
+  "inputs": ["rows", "ends", "start", "wanted", "memory.0", "memory.1", "memory.2", "cache", "one", "slots.1.a", "slots.1.b", "slots.2.a", "slots.2.b", "experts.1.a", "experts.1.b", "experts.2.a", "experts.2.b"],
+  "chunk": 2048,
+  "layers": 3,
+  "dim": 32,
+  "vocab": 9,
+  "window": 4,
+  "memories": [{"kind": "all", "type": "bf16", "shape": [2, 0, 2, 16]}, {"kind": "window", "type": "fp8", "shape": [2, 2052, 2, 16]}, {"kind": "fixed", "type": "f32", "shape": [64]}],
+  "words": {"file": 0, "at": 0, "rows": 10, "columns": 32, "kind": 8},
+  "words_scale": 1.5,
+  "pairs": {"table": {"file": 1, "at": 108, "rows": 6, "columns": 32, "kind": 8}, "multipliers": [3, 5, 7], "firsts": [0, 3], "sizes": [3, 3], "end": 8},
+  "experts": 2,
+  "expert_forms": ["q4_0", "q4_0"],
+  "expert_shapes": [[[2, 18], [1, 18]], [[2, 18], [1, 18]]],
+  "expert_files": [[[], []], [[{"file": 0, "at": 340, "rows": 4, "columns": 32, "kind": 2}], [{"file": 0, "at": 412, "rows": 2, "columns": 32, "kind": 2}]], [[{"file": 1, "at": 0, "rows": 2, "columns": 32, "kind": 2}, {"file": 1, "at": 36, "rows": 2, "columns": 32, "kind": 2}], [{"file": 1, "at": 72, "rows": 2, "columns": 32, "kind": 2}]]]
+}

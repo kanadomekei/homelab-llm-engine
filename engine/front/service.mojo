@@ -20,7 +20,7 @@ Out:
     NUMBER end {...}             the answer is over. "complete": whether the model has said so. The rest are numbers about it
     NUMBER failed {...}          there is no answer, or no more of it: "status" as in HTTP, "code" and "message"
 
-A question has
+A question has these, and is refused if it has others
 
     prompt                       the whole conversation, as the text that the model has learned to go on with
     plain                        places in it, as bytes, where no mark begins though its name stands there: somebody has only written it
@@ -33,7 +33,8 @@ A question has
     temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
 
 Two answers take turns, so that a short question need not wait for the end of a long answer: the conversation of the other one is in RAM
-meanwhile. More questions wait for these. There is one thread: it looks between two tokens whether something has come, which takes far less than a token.
+meanwhile. More questions wait for these. There is one thread: it looks between two tokens whether something has come, which takes far less
+than a token.
 Examples of all these lines are in format/lines.txt. What others print goes to the second output, so that nothing gets between these lines.
 """
 
@@ -45,15 +46,16 @@ from front.answering import Answering
 from front.question import Question, Refusal
 from runtime.engine import Engine
 from runtime.experts import Counters
-from text.forms import Form
+from text.calls import CallForm
+from text.forms import TextForm
 from text.pieces import Piece
 from text.tokenizer import Tokenizer
 
 comptime CAN_READ = 1  # POLLIN
 comptime QUIET = 60.0  # seconds without a question, after which conversations are saved
+comptime SELDOM = 300.0  # and between two such times: a long one has hundreds of MB
 comptime TURN = 2.0  # seconds, after which an answer lets another one go on
 comptime TOGETHER = 2  # so many answers take turns; the other questions wait
-comptime SELDOM = 300.0  # and between two such times: a long one has hundreds of MB
 comptime BROKEN = "the engine failed; its output says why"
 
 
@@ -172,17 +174,36 @@ struct Open(Movable):
         self.used = Counters()
 
 
+struct Turn(Movable):
+    """When an answer should let another one go on."""
+
+    var since: Float64
+
+    def __init__(out self, now: Float64):
+        self.since = now
+
+    def is_over(self, now: Float64) -> Bool:
+        return now - self.since >= TURN
+
+    def goes_on(mut self, now: Float64):
+        """There was no RAM for both conversations. That is asked again after another turn, not before every token: there may be more by then,
+        or a shorter question may be the next one."""
+        self.since = now
+
+
 struct Service(Movable):
     var pipe: Pipe
     var queue: List[Waiting]
     var open: List[Open]  # the first one has its turn
     var length: Int
+    var said: Bool  # that two answers cannot take turns
 
     def __init__(out self, length: Int):
         self.pipe = Pipe()
         self.queue = List[Waiting]()
         self.open = List[Open]()
         self.length = length
+        self.said = False
 
     def look(mut self, tok: Tokenizer, wait: Int):
         """Takes what has come."""
@@ -213,21 +234,27 @@ struct Service(Movable):
     def begin(mut self, mut e: Engine, tok: Tokenizer) raises:
         """Gives the next question its first turn."""
         var job = self.queue.pop(0)
-        ref q = job.question
         self.pipe.send(job.number, "begin", new_object())
-        var form = Form(q.form.value()) if q.form else Optional[Form]()
+        ref q = job.question
+        var form = q.form.take() if q.form else Optional[TextForm]()
+        var calls = q.calls.take() if q.calls else Optional[CallForm]()
         try:
-            var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy(), q.thought)
+            var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), form^, q.reader.take(), calls^, q.openings.copy(), q.thought)
             self.open.insert(0, Open(job.number, a^))
         except problem:
             self.pipe.fail(job.number, 500, BROKEN)
             raise problem^
 
+    def look_for_ram(mut self, mut e: Engine):
+        """Before a question begins."""
+        if e.look_for_ram():
+            print(t"{e.past.ram.limit // MIB} MiB of RAM for other conversations from now on", flush=True)
+            self.said = False
+
     def turn(mut self, mut e: Engine, tok: Tokenizer) raises:
         """Goes on with the first answer until it is over, or until it is another one's turn."""
-        var since = seconds()
+        var turn = Turn(seconds())
         var before = e.experts.counters()
-        var alone = False  # there is no RAM for both
 
         def count() raises {mut self, mut before, imm e}:
             var now = e.experts.counters()
@@ -237,10 +264,11 @@ struct Service(Movable):
 
         while not (self.open[0].answering.finished or self.open[0].enough or self.open[0].left or self.pipe.over):
             var others = len(self.open) > 1 or len(self.queue) > 0
-            if others and not alone and seconds() - since >= TURN:
+            if others and turn.is_over(seconds()):
                 var new = len(self.open) < TOGETHER and len(self.queue) > 0
-                alone = not self.open[0].answering.pause(e, len(self.queue[0].question.ids) if new else 0)
-                if not alone:
+                if new:
+                    self.look_for_ram(e)
+                if self.open[0].answering.pause(e, len(self.queue[0].question.ids) if new else 0):
                     count()
                     if new:
                         self.begin(e, tok)
@@ -249,6 +277,11 @@ struct Service(Movable):
                         self.open.append(last^)
                         self.open[0].answering.resume(e)
                     return
+                turn.goes_on(seconds())
+                if not self.said:
+                    var room = e.past.ram.limit // MIB
+                    print(t"{room} MiB of RAM are too few for two conversations: one answer waits for the other", flush=True)
+                    self.said = True
             var pieces = self.open[0].answering.next(e, tok)
             self.pipe.send(lines(self.open[0].number, pieces))
             if len(self.open[0].answering.written) == 1:  # what reading needed does not count
@@ -323,6 +356,7 @@ def serve(mut e: Engine, tok: Tokenizer) raises:
         unsaved = True
         saving = False
         try:
+            s.look_for_ram(e)
             s.begin(e, tok)
             while len(s.open) and not s.pipe.over:
                 s.turn(e, tok)

@@ -66,7 +66,7 @@ def compile_watching(e):
     whole.__class__ = Watching
     whole.seen = lambda: seen
     compiled = e.session.compile(e.traced(whole).graph, custom_extensions=KERNELS)
-    return e.session.init(compiled, weights_registry=e.weights())
+    return e.session.init(compiled, weights_registry=e.read(whole))
 
 
 def words(f, ids, scale):

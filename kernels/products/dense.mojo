@@ -8,7 +8,7 @@ from max.gpu.host import DeviceContext
 from std.sys import size_of
 from std.utils import StaticTuple
 
-from shared.forms import FormOf, NOTHING, Weights, _packed, known_form
+from shared.forms import FormOf, NOTHING, Weights, _packed
 from ..pointers import as_imm, imm_ptr, mut_ptr, side_by_side, size, ws_mut
 from .linear import _linear_kernel
 from ..device import TILE, TILE_ROWS, TILE_THREADS, _product_tile
@@ -73,7 +73,6 @@ struct ProductDense:
         ctx: DeviceContext,
     ) raises:
         comptime D = type_of(x).dtype
-        comptime assert known_form(FORM), "there is no such form of weights"
         comptime Form: Weights = FormOf[FORM]
         comptime assert known_activation(ACT), "there is no such activation"
         comptime Act: Activation = ActivationOf[ACT]

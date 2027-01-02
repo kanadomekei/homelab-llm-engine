@@ -1,7 +1,7 @@
-"""Decides where a conversation can go on, and what must be saved for that. Only numbers here: vram.mojo moves the data,
-and what a return point has saved can be of any type (`Saved`).
+"""Decides where a conversation can go on, and what must be saved for that. What a return point has saved can be of any
+type here (`Saved`): memory/vram.mojo moves the data.
 
-Layers that see only the last `window` tokens keep little more than those, in a circle (layers.mojo). To go back further, the engine
+Layers that see only the last `window` tokens keep little more than those, in a circle (shapes.mojo). To go back further, the engine
 leaves return points: the window before a position, saved to RAM just before new tokens would overwrite it.
 
 Layers with a memory of fixed size go on only from where they are, or from a return point. The next question often begins a little
@@ -12,8 +12,9 @@ Programs begin every conversation with the same long instructions. Where those e
 first: if there is no way back to that place, it is read once more, and gets a return point this time (`shared`).
 """
 
-comptime TAIL = 4  # tokens that start an answer and may be missing or different later, for layers of a fixed size
+comptime TAIL = 4  # tokens that start an answer and may be missing or different later: as many as any template leaves out of an ordinary next question (docs/design.md)
 comptime LEAST = 256  # a conversation that would lose fewer tokens than this is not worth a move
+comptime FEW = 5  # return points that a conversation has on the SSD, and that it keeps in RAM before another one is forgotten
 comptime OVERLAP = 32  # the next question may write the last one's end differently, so a return point reaches back a little further
 
 
@@ -24,6 +25,17 @@ def common(a: List[Int], b: List[Int]) -> Int:
         if a[i] != b[i]:
             return i
     return n
+
+
+def is_earlier_state(asked: Int, tokens: Int, same: Int) -> Bool:
+    """Whether a conversation of `tokens` tokens goes on in another one that shares its first `same`, which can then take its place. If so, the
+    other one has all of its last question, which ended at `asked`, but for the words of the template that start an answer.
+    What came after the question does not count: a model's thought is left out of the next one. If the question has not been read to its end,
+    the other one must have all that was read.
+
+    A margin larger than those words would be as long as a short question: then any conversation would be a later state of one that began
+    with "Hi"."""
+    return same >= min(asked - TAIL, tokens)
 
 
 def back_to(first: Int, end: Int, position: Int, window: Int) -> Int:
@@ -59,6 +71,8 @@ struct Kept[Saved: Copyable & Deinitable](Copyable, Movable):
     var asked: Int  # where its last question ended
     var saved: Self.Saved
     var points: List[Point[Self.Saved]]
+    var began: Int  # where that question began, as `Now.began`
+    var shared: Int  # as `Now.shared`
     var waits: Int  # its answer goes on later: the lowest number first. 0 if it has none
 
     def __init__(out self, var tokens: List[Int], asked: Int, var saved: Self.Saved, var points: List[Point[Self.Saved]]):
@@ -66,7 +80,62 @@ struct Kept[Saved: Copyable & Deinitable](Copyable, Movable):
         self.asked = asked
         self.saved = saved^
         self.points = points^
+        self.began = asked
+        self.shared = 0
         self.waits = 0
+
+
+def best_points[Saved: Copyable & Deinitable](k: Kept[Saved], parts: List[Int], window: Int, most: Int = FEW) -> List[Int]:
+    """The return points of a conversation that are missed most, as each of them takes much room: at most `most`, in the order of their ends. First those that the next question is likely to need: for the end, for the last question and a little before its end, and for where
+    that began, to ask it in another way. Then those for `parts`, where others part from this conversation: a new one may begin like them. If
+    there is room for more, those that lie far apart."""
+    ref points = k.points
+    var left = List[Int]()
+    for i in range(len(points)):
+        var at = len(left)
+        while at and points[left[at - 1]].end > points[i].end:
+            at -= 1
+        if at and points[left[at - 1]].end == points[i].end:  # of two with one end, the one that reaches back further does for both
+            if points[i].first < points[left[at - 1]].first:
+                left[at - 1] = i
+            continue
+        left.insert(at, i)
+    if len(left) <= most:
+        return left^
+    var chosen = List[Int]()
+
+    def choose(place: Int) {mut chosen, imm} -> Int:
+        """The one that leads closest to `place`."""
+        var best = -1
+        var most = 0
+        for i in left:
+            var at = points[i].back_to(place, window)
+            if at > most or (at == most and best >= 0 and i in chosen):
+                best = i
+                most = at
+        if best >= 0 and best not in chosen and len(chosen) < FEW:
+            chosen.append(best)
+        return best
+
+    _ = choose(len(k.tokens))
+    var last = choose(max(k.asked - TAIL, 0))
+    _ = choose(k.asked)
+    if choose(k.began) == last:  # it was asked twice, or comes from the SSD, and nobody knows where it began
+        for i in range(1, len(left)):
+            if left[i] == last and left[i - 1] not in chosen:
+                chosen.append(left[i - 1])
+    for place in parts:
+        _ = choose(place)
+    while len(left) > most:
+        var closest = -1
+        var least = Int.max
+        for i in range(len(left)):
+            var room = points[left[min(i + 1, len(left) - 1)]].end - (points[left[i - 1]].end if i else 0)
+            if left[i] not in chosen and room < least:
+                closest = i
+                least = room
+        _ = left.pop(closest)
+    return left^
 
 
 struct Found(Copyable, Movable):
@@ -95,6 +164,7 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
     var held: List[Int]  # the tokens whose keys and values are there, from position 0 on
     var oldest: Int  # the first position that the layers with a window still have; those of a fixed size are at this one
     var asked: Int  # where the last question ended
+    var began: Int  # and what had to be read for it began
     var shared: Int  # where this conversation parts from another one, if that needs a return point; else 0
     var wishes: List[Int]  # positions worth going back to
     var points: List[Point[Self.Saved]]  # its return points
@@ -107,6 +177,7 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
         self.held = List[Int]()
         self.oldest = 0
         self.asked = 0
+        self.began = 0
         self.shared = 0
         self.wishes = List[Int]()
         self.points = List[Point[Self.Saved]]()
@@ -117,6 +188,7 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
         self.wishes.clear()
         self.oldest = 0
         self.asked = 0
+        self.began = 0
         self.shared = 0
 
     # Return points
@@ -197,9 +269,8 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
         return best^
 
     def is_worth_keeping(self, same: Int) -> Bool:
-        """Whether this conversation should go to RAM when a question comes that shares only its first `same` tokens. What a model
-        thought is left out of its next question: such an end is not worth it, another conversation is."""
-        return len(self.held) - same >= LEAST and same < self.asked - OVERLAP
+        """Whether this conversation should go to RAM when a question comes that shares only its first `same` tokens."""
+        return len(self.held) - same >= LEAST and not is_earlier_state(self.asked, len(self.held), same)
 
     def ask(mut self, length: Int, at: Int, known: Int, came_back: Bool, tail: Int):
         """A question of `length` tokens goes on at `at`. `known`: so many have been read before, whether there is a way back or not.
@@ -208,6 +279,8 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
             self.shared = min(known, length - tail)
         else:  # the next question may write the last one's end differently: then a little before that is right
             self.shared = 0 if came_back else min(self.shared, at)
+        if length != self.asked or at < self.began:  # else the same question comes once more
+            self.began = at
         self.asked = length
 
     # While the engine reads and writes

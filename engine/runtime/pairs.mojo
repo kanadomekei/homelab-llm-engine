@@ -49,18 +49,21 @@ struct PairRows(Movable):
         var bytes = table.row_bytes()
         var blocks = table.row_blocks()
         var workers = min(READERS, len(rows))
-        var failed = List[Bool](length=READERS, fill=False)
-        var failed_at = failed.unsafe_ptr()
+        var wrong = List[String](length=READERS, fill="")
+        var wrong_at = wrong.unsafe_ptr()
 
         def read(worker: Int) {imm}:
-            var own = self.room.address + worker * bytes
+            var own = self.room.part(worker * bytes, bytes)
             for i in range(worker, len(rows), workers):
-                if not self.file.read(own, bytes, table.place + rows[i] * bytes):
-                    failed_at[unsafe_offset=worker] = True
+                try:
+                    if not self.file.read(own, table.place + rows[i] * bytes):
+                        raise Error("cannot read the n-gram table")
+                    unpack(table.kind, Int(own.unsafe_ptr()), blocks, to + i // each * step + i % each * table.columns * NUMBER, 1)
+                except problem:
+                    wrong_at[unsafe_offset=worker] = String(problem)
                     return
-                unpack(table.kind, own, blocks, to + i // each * step + i % each * table.columns * NUMBER, 1)
 
         sync_parallelize(read, workers)
-        for one in failed:
+        for one in wrong:
             if one:
-                raise Error("cannot read the n-gram table")
+                raise Error(one)

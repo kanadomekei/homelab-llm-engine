@@ -8,7 +8,31 @@ use serde_json::{Map, Value, json};
 
 use crate::engine::{End, Said};
 
+/// The settings of a request that are read here, and "model", which front.rs reads.
+pub const READ: &[&str] = &[
+    "model",
+    "messages",
+    "n",
+    "max_completion_tokens",
+    "max_tokens",
+    "thinking_token_budget",
+    "thinking_budget_tokens",
+    "temperature",
+    "top_k",
+    "top_p",
+    "min_p",
+    "seed",
+    "stream",
+    "stream_options",
+    "tools",
+    "tool_choice",
+    "response_format",
+    "reasoning_effort",
+    "chat_template_kwargs",
+    "stop",
+];
 const THOUGHTS: usize = 500; // that are remembered
+const MANY: u64 = 1_000_000_000; // tokens; no model has room for so many
 
 /// A request, checked. The reason why it cannot be answered is always the asking program's mistake.
 #[derive(Debug)]
@@ -23,27 +47,27 @@ impl Asked {
     pub fn new(body: &Value, thoughts: &Thoughts) -> Result<Asked, String> {
         let given = body["messages"].as_array().filter(|all| !all.is_empty() && all.iter().all(Value::is_object));
         let given = given.ok_or("messages must be a list of messages")?;
-        if number(body, "n", 1.0, 1000.0)?.unwrap_or(1.0) != 1.0 {
+        if whole_number(body, "n", 1, 1000)?.unwrap_or(1) != 1 {
             return Err("only one answer at a time (n = 1)".into());
         }
         let messages = given.iter().map(|m| message(m, thoughts)).collect::<Result<Vec<_>, _>>()?;
         let (tools, begin) = tools(body)?;
         let form = form(body)?;
-        let most = number(body, "max_completion_tokens", 1.0, 1e9)?.or(number(body, "max_tokens", 1.0, 1e9)?);
-        let thought = number(body, "thinking_token_budget", 0.0, 1e9)?.or(number(body, "thinking_budget_tokens", 0.0, 1e9)?);
+        let most = whole_number(body, "max_completion_tokens", 1, MANY)?.or(whole_number(body, "max_tokens", 1, MANY)?);
+        let thought = whole_number(body, "thinking_token_budget", 0, MANY)?.or(whole_number(body, "thinking_budget_tokens", 0, MANY)?);
         let question = json!({
             "messages": messages,
             "tools": tools,
             "begin": begin,
             "form": form,
             "effort": effort(body)?,
-            "most": most.map(|n| n as u64),
-            "thought": thought.map(|n| n as u64),
+            "most": most,
+            "thought": thought,
             "temperature": number(body, "temperature", 0.0, 2.0)?,
-            "top_k": number(body, "top_k", 0.0, 1e6)?.map(|k| k as u64),
+            "top_k": whole_number(body, "top_k", 0, 1_000_000)?,
             "top_p": number(body, "top_p", 0.0, 1.0)?,
             "min_p": number(body, "min_p", 0.0, 1.0)?,
-            "seed": number(body, "seed", 0.0, 9.2e18)?.map(|s| s as u64),
+            "seed": whole_number(body, "seed", 0, i64::MAX as u64)?,
         });
         Ok(Asked { question, stream: is_true(&body["stream"]), count: is_true(&body["stream_options"]["include_usage"]), stops: stops(body)? })
     }
@@ -69,6 +93,18 @@ fn number(body: &Value, name: &str, low: f64, high: f64) -> Result<Option<f64>, 
     }
 }
 
+/// One that counts something, or that must stay as it is to the last digit. 5.0 is one too, as some languages write every number so; 5.5 is
+/// a mistake, and OpenAI's API refuses it as well.
+fn whole_number(body: &Value, name: &str, low: u64, high: u64) -> Result<Option<u64>, String> {
+    let sent = &body[name];
+    if sent.is_null() {
+        return Ok(None);
+    }
+    let real = || sent.as_f64().filter(|x| x.fract() == 0.0 && *x >= 0.0).map(|x| x as u64);
+    let whole = sent.as_u64().or_else(real).filter(|n| (low..=high).contains(n));
+    whole.map(Some).ok_or_else(|| format!("{name} must be a whole number from {low} to {high}"))
+}
+
 /// A message's text, which may come in parts.
 fn text_in(content: &Value) -> Result<String, String> {
     match content {
@@ -92,7 +128,7 @@ fn message(m: &Value, thoughts: &Thoughts) -> Result<Value, String> {
         for t in m["tool_calls"].as_array().ok_or(WRONG)? {
             let name = t["function"]["name"].as_str().ok_or(WRONG)?;
             let arguments = match &t["function"]["arguments"] {
-                Value::String(text) if !text.is_empty() => serde_json::from_str(text).unwrap_or_else(|_| text.as_str().into()), // OpenAI's API has them as a text
+                Value::String(text) => arguments_in(text), // as OpenAI's API has them
                 other if is_true(other) => other.clone(),
                 _ => json!({}),
             };
@@ -104,6 +140,17 @@ fn message(m: &Value, thoughts: &Thoughts) -> Result<Value, String> {
         out["tool_calls"] = calls.into();
     }
     Ok(out)
+}
+
+/// The arguments of a call. Most templates can only write an object, so what is none, such as those of a call that was cut off, becomes one:
+/// else no question could follow in this conversation.
+pub fn arguments_in(text: &str) -> Value {
+    match serde_json::from_str(text) {
+        Ok(all @ Value::Object(_)) => all,
+        Ok(Value::Null) => json!({}),
+        _ if text.is_empty() => json!({}),
+        _ => json!({"INVALID_JSON": text}), // the key that Anthropic's documents suggest for input that is no JSON
+    }
 }
 
 /// The tools' descriptions, and the names of those that the answer must begin with, if it must.
@@ -118,7 +165,11 @@ fn tools(body: &Value) -> Result<(Value, Value), String> {
     }
     let (mut out, mut names) = (vec![], vec![]);
     for t in body["tools"].as_array().ok_or(WRONG)? {
-        names.push(t["function"]["name"].as_str().ok_or(WRONG)?);
+        let name = t["function"]["name"].as_str().ok_or(WRONG)?;
+        if name.trim().is_empty() {
+            return Err("one of the tools has no name: the model could not call it".into());
+        }
+        names.push(name);
         let mut about = json!({"description": "", "parameters": {}});
         for (key, value) in t["function"].as_object().into_iter().flatten().filter(|(_, value)| is_true(value)) {
             about[key] = value.clone();
@@ -127,7 +178,8 @@ fn tools(body: &Value) -> Result<(Value, Value), String> {
     }
     let begin = match choice {
         Value::Object(_) => {
-            let name = choice["function"]["name"].as_str().ok_or(WRONG)?;
+            let name = choice["function"]["name"].as_str().filter(|name| !name.trim().is_empty());
+            let name = name.ok_or_else(|| format!("tool_choice must name one of the tools: {}", names.join(", ")))?;
             if !names.contains(&name) {
                 return Err(format!("tool_choice names '{name}', which is not among the tools"));
             }
@@ -207,6 +259,8 @@ pub struct Answer {
     text: String,
     thinking: String,
     calls: Vec<Value>,
+    calling: bool, // the last one is being written
+    brace: bool,   // its arguments end with a brace, which has not been passed on
     reason: &'static str,
     usage: Value,
 }
@@ -217,7 +271,18 @@ impl Answer {
         let about = json!({"id": format!("chatcmpl-{}", new_id(32)), "created": now, "model": model});
         let about = about.as_object().expect("it is one").clone();
         let stop = StopText::new(asked.stops.clone());
-        Answer { about, count: asked.count, stop, text: String::new(), thinking: String::new(), calls: vec![], reason: "length", usage: Value::Null }
+        Answer {
+            about,
+            count: asked.count,
+            stop,
+            text: String::new(),
+            thinking: String::new(),
+            calls: vec![],
+            calling: false,
+            brace: false,
+            reason: "length",
+            usage: Value::Null,
+        }
     }
 
     /// Whether one of the texts has come that end it.
@@ -244,16 +309,42 @@ impl Answer {
         self.change(json!({"role": "assistant", "content": ""}), None)
     }
 
-    /// Takes what is new, and returns the stream's part for it.
-    pub fn add(&mut self, said: Said) -> Option<Value> {
+    /// More of the last call's arguments.
+    fn more_arguments(&mut self, new: &str) -> Option<Value> {
+        let place = self.calls.len().checked_sub(1)?;
+        let all = &mut self.calls[place]["function"]["arguments"];
+        *all = (all.as_str().unwrap_or("").to_string() + new).into();
+        Some(self.change(json!({"tool_calls": [{"index": place, "function": {"arguments": new}}]}), None))
+    }
+
+    /// The last call is whole. One that was cut off never gets here, so its arguments are no JSON: some of the engine's readers give what they
+    /// have of it as if that were all, and no program should carry it out.
+    fn end_call(&mut self) -> Option<Value> {
+        self.calling = false;
+        if std::mem::take(&mut self.brace) { self.more_arguments("}") } else { None }
+    }
+
+    /// What was held back of the text, as a stop text could have begun there.
+    fn rest_of_text(&mut self) -> Option<Value> {
+        let left = self.stop.rest();
+        self.text += &left;
+        (!left.is_empty()).then(|| self.change(json!({"content": left}), None))
+    }
+
+    /// Takes what is new, and returns the stream's parts for it.
+    pub fn add(&mut self, said: Said) -> Vec<Value> {
+        let mut out = vec![];
         if self.is_enough() {
-            return None;
+            return out;
+        }
+        if !matches!(said, Said::Arguments(_)) {
+            out.extend(self.end_call());
         }
         let delta = match said {
             Said::Answer(new) => {
                 let text = self.stop.add(&new);
                 if text.is_empty() {
-                    return None;
+                    return out;
                 }
                 self.text += &text;
                 json!({"content": text})
@@ -263,32 +354,43 @@ impl Answer {
                 json!({"reasoning_content": new})
             }
             Said::Call(name) => {
+                out.extend(self.rest_of_text());
                 let call = json!({"id": format!("call_{}", new_id(24)), "type": "function", "function": {"name": name, "arguments": ""}});
-                let mut place = json!({"index": self.calls.len()});
-                place.as_object_mut()?.extend(call.as_object()?.clone());
+                let mut part = call.clone();
+                part["index"] = self.calls.len().into();
                 self.calls.push(call);
-                json!({"tool_calls": [place]})
+                self.calling = true;
+                json!({"tool_calls": [part]})
             }
-            Said::Arguments(new) => {
-                let place = self.calls.len().checked_sub(1)?;
-                let all = &mut self.calls[place]["function"]["arguments"];
-                *all = (all.as_str().unwrap_or("").to_string() + &new).into();
-                json!({"tool_calls": [{"index": place, "function": {"arguments": new}}]})
+            Said::Arguments(mut new) => {
+                if std::mem::take(&mut self.brace) {
+                    new.insert(0, '}');
+                }
+                if new.ends_with('}') {
+                    new.pop();
+                    self.brace = true;
+                }
+                if !new.is_empty() {
+                    out.extend(self.more_arguments(&new));
+                }
+                return out;
             }
-            _ => return None,
+            _ => return out,
         };
-        Some(self.change(delta, None))
+        out.push(self.change(delta, None));
+        out
     }
 
     /// The answer is over. Returns a stream's last parts.
     pub fn end(&mut self, end: &End, thoughts: &mut Thoughts) -> Vec<Value> {
-        let mut out = vec![];
-        let left = self.stop.rest();
-        if !left.is_empty() {
-            self.text += &left;
-            out.push(self.change(json!({"content": left}), None));
+        let mut out: Vec<_> = self.rest_of_text().into_iter().collect();
+        let complete = end.complete || self.is_enough();
+        if complete {
+            out.extend(self.end_call());
+        } else if self.calling && self.calls.last().is_some_and(|call| call["function"]["arguments"] == "") {
+            out.extend(self.more_arguments("{")); // else it would look like a call without arguments
         }
-        self.reason = match end.complete || self.is_enough() {
+        self.reason = match complete {
             true if self.calls.is_empty() => "stop",
             true => "tool_calls",
             false => "length",
@@ -393,6 +495,16 @@ mod tests {
             (json!({"thinking_token_budget": -1}), "thinking_token_budget"),
             (json!({"functions": [1]}), "old form"),
             (json!({"tools": tools, "tool_choice": {"function": {"name": "other"}}}), "'other'"),
+            (json!({"tools": [{"type": "function", "function": {"name": ""}}]}), "no name"),
+            (json!({"tools": [{"type": "function", "function": {"name": " \n"}}]}), "no name"),
+            (json!({"tools": tools, "tool_choice": {"type": "function", "function": {"name": ""}}}), "tool_choice must name one of the tools"),
+            (json!({"tools": tools, "tool_choice": {"type": "function"}}), "tool_choice must name one of the tools"),
+            (json!({"max_tokens": 5.5}), "max_tokens must be a whole number from 1 to 1000000000"),
+            (json!({"top_k": 0.5}), "top_k must be a whole number"),
+            (json!({"seed": -1}), "seed must be a whole number from 0 to 9223372036854775807"),
+            (json!({"seed": 9223372036854775808u64}), "seed"),
+            (json!({"seed": 9223372036854775808.0}), "seed"),
+            (json!({"seed": 1.5}), "seed"),
             (json!({"response_format": {"type": "xml"}}), "response_format"),
             (json!({"response_format": {"type": "json_schema"}}), "schema"),
             (json!({"reasoning_effort": "extreme"}), "reasoning_effort"),
@@ -421,13 +533,28 @@ mod tests {
     }
 
     #[test]
+    fn whole_numbers_stay_as_they_are() {
+        for (name, as_sent, right) in [
+            ("seed", "1234567890123456789", 1234567890123456789u64),
+            ("seed", "9223372036854775807", 9223372036854775807),
+            ("seed", "3.0", 3), // as some languages write every number
+            ("max_tokens", "5.0", 5),
+            ("top_k", "4e1", 40),
+        ] {
+            let body = format!(r#"{{"messages": [{{"role": "user", "content": "Hi"}}], "{name}": {as_sent}}}"#);
+            let q = Asked::new(&serde_json::from_str(&body).unwrap(), &Thoughts::default()).unwrap().question;
+            assert_eq!(q[if name == "max_tokens" { "most" } else { name }].to_string(), right.to_string(), "{name} {as_sent}");
+        }
+    }
+
+    #[test]
     fn a_call_and_the_thought_before_it() {
         let mut thoughts = Thoughts::default();
         let mut answer = Answer::new("m", &asked(json!({})).unwrap());
         for said in
             [Said::Thinking("Rain?".into()), Said::Call("weather".into()), Said::Arguments("{\"city\"".into()), Said::Arguments(": 1}".into())]
         {
-            assert!(answer.add(said).is_some());
+            assert!(!answer.add(said).is_empty());
         }
         answer.end(&End { complete: true, prompt: 3, written: 4, ..End::default() }, &mut thoughts);
         let whole = answer.whole();
@@ -439,6 +566,57 @@ mod tests {
         let q = Asked::new(&next, &thoughts).unwrap().question;
         assert_eq!(q["messages"][0]["reasoning_content"], "Rain?");
         assert_eq!(q["messages"][0]["tool_calls"][0]["function"]["arguments"], json!({"city": 1}));
+    }
+
+    /// An answer with these parts, as a stream's pieces of arguments and as a whole one.
+    fn answer_of(said: Vec<Said>, complete: bool) -> (Vec<String>, Value) {
+        let mut answer = Answer::new("m", &asked(json!({})).unwrap());
+        let mut parts: Vec<Value> = said.into_iter().flat_map(|said| answer.add(said)).collect();
+        parts.extend(answer.end(&End { complete, ..End::default() }, &mut Thoughts::default()));
+        let new = |part: &Value| part["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"].as_str().map(String::from);
+        (parts.iter().filter_map(new).filter(|new| !new.is_empty()).collect(), answer.whole()["choices"][0].clone())
+    }
+
+    #[test]
+    fn a_call_that_was_cut_off_does_not_look_whole() {
+        let call = |arguments: &[&str]| {
+            let mut all = vec![Said::Call("f".into())];
+            all.extend(arguments.iter().map(|a| Said::Arguments(a.to_string())));
+            all
+        };
+        for (arguments, complete, right) in [
+            (vec!["{\"a\"", ": 1}"], true, "{\"a\": 1}"),
+            (vec!["{}"], true, "{}"),
+            (vec!["{\"a\": {}", "}"], true, "{\"a\": {}}"),
+            (vec!["{\"a\": {}", ", \"b\""], false, "{\"a\": {}, \"b\""),
+            (vec!["{}"], false, "{"), // some readers in the engine give what they have of a call, as if it were all
+            (vec![], false, "{"),
+        ] {
+            let (pieces, whole) = answer_of(call(&arguments), complete);
+            assert_eq!((pieces.concat().as_str(), &whole["message"]["tool_calls"][0]["function"]["arguments"]), (right, &json!(right)));
+            assert_eq!(whole["finish_reason"], if complete { "tool_calls" } else { "length" });
+        }
+        // but one before the end was whole
+        let (pieces, whole) = answer_of(call(&["{}"]).into_iter().chain([Said::Answer("So".into())]).collect(), false);
+        assert_eq!((pieces.concat().as_str(), &whole["message"]["content"]), ("{}", &json!("So")));
+        let (_, whole) = answer_of(call(&["{}"]).into_iter().chain(call(&["{\"b\""])).collect(), false);
+        let all: Vec<_> = (0..2).map(|i| &whole["message"]["tool_calls"][i]["function"]["arguments"]).collect();
+        assert_eq!(all, [&json!("{}"), &json!("{\"b\"")]);
+    }
+
+    #[test]
+    fn a_call_of_before_that_was_cut_off_can_be_read_again() {
+        for (sent, right) in [
+            (json!("{\"a\": 1}"), json!({"a": 1})),
+            (json!(""), json!({})),
+            (json!("null"), json!({})),
+            (json!("{\"a\": \"Os"), json!({"INVALID_JSON": "{\"a\": \"Os"})),
+            (json!("[1]"), json!({"INVALID_JSON": "[1]"})),
+        ] {
+            let call = json!({"id": "1", "function": {"name": "f", "arguments": sent}});
+            let q = asked(json!({"messages": [{"role": "assistant", "tool_calls": [call]}]})).unwrap().question;
+            assert_eq!(q["messages"][0]["tool_calls"][0]["function"]["arguments"], right);
+        }
     }
 
     #[test]

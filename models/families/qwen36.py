@@ -7,7 +7,6 @@ from max.nn import Module
 
 from models.families import qwen
 from models.families.qwen import Experts, LinearAttention, add_attention, add_common, add_linear
-from models.gguf.weights import Weights
 from models.graph.definition import Definition
 from models.graph.modules import Attention, norm
 from models.graph.whole import Stack
@@ -36,8 +35,8 @@ class Qwen36(Definition):
         c = self.c
         return Stack(c, [Layer(l, c) for l in range(c.layers)], norm(c))
 
-    def weights(self):
-        f, c, out = self.file, self.c, Weights(self.file)
+    def weights(self, out):
+        f, c = self.file, self.c
         out["model.last.weight"] = f.floats("output_norm.weight")
         out.matrix("model.head", "output.weight")
         for l in range(c.layers):
@@ -49,4 +48,3 @@ class Qwen36(Definition):
                 add_linear(out, name, blk, c.eps, ("attn_qkv", "attn_gate", "ssm_beta", "ssm_alpha"))
             else:
                 add_attention(out, name, blk, l, c)
-        return out

@@ -1,8 +1,19 @@
 {
-  "gemma4": {"definition": "gemma4.Gemma4", "experts": ["q4_0", "q4_k", "q8_0"], "without_experts": true},
+  "gemma4": {"definition": "gemma4.Gemma4", "experts": ["q4_0", "q4_k", "q8_0"], "without_experts": true, "refused": [
+    {"numbers": ["attention.shared_kv_layers", "embedding_length_per_layer_input"],
+     "why": "the small Gemma 4 models (E2B, E4B, and those made from them) are built in another way, which is not here yet"},
+    {"matrices": ["token_embd.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "ffn_gate.weight",
+      "ffn_up.weight", "ffn_down.weight"],
+     "form": "q4_0", "why": "all matrices of a Gemma 4 but the experts' must be in Q4_0"}
+  ]},
   "gpt-oss": {"definition": "gpt_oss.GptOss", "experts": ["mxfp4"]},
   "qwen35moe": {"definition": "qwen36.Qwen36", "experts": ["q4_0", "q4_k", "q8_0"]},
   "qwen4exp": {"definition": "qwen4.Qwen4", "experts": ["q4_0", "q4_k", "q8_0"]},
-  "lfm2moe": {"definition": "lfm25.Lfm25", "experts": ["q4_0", "q4_k", "q8_0"]},
+  "lfm2moe": {"definition": "lfm25.Lfm25", "experts": ["q4_0", "q4_k", "q8_0"], "refused": [
+    {"if": "blk.0.ffn_gate.weight",
+     "matrices": ["shortconv.in_proj.weight", "shortconv.out_proj.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+      "attn_output.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight"],
+     "form": "q4_0", "why": "if the first matrix of an LFM2.5 is in Q4_0, all but the experts' and the word table must be"}
+  ]},
   "inkling2_loop": {"definition": "inkling.Inkling", "experts": ["nvfp4", "q8_0"]}
 }

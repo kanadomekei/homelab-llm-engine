@@ -11,8 +11,11 @@ Python and MAX's Python library are good at putting a model together from parts,
     chat.json      the chat template, with which the CLI makes one text of a conversation
     ready.json     what the CLI wants to know before it starts the engine. It comes last: without it the folder is not complete
 
-Everything is made in a folder beside OUT_DIR and takes the old files' place at the end. Until then the old ones can be used. With --only-text,
-the last three and ready.json are made again, and the rest stays.
+But they come into the folder OUT_DIR.new: the CLI measures there what a step needs of the GPU's memory, and only then do they take the old files'
+place (cli/src/prepare/). Until then the old ones can be used. With --only-text, only the last three before ready.json are made again.
+
+What takes long comes late: first the texts, then the graph, in some seconds. The graph knows which weights it needs, in which shape and type,
+so each is compared when it is read. The compiler comes last.
 """
 
 import json
@@ -32,13 +35,11 @@ from models import definition_of
 from models.agreed import AGREED
 from models.gguf.file import GGUF
 from models.saving.about import about, bytes_on_disk, file_sizes, memories
-from models.saving.graph import save_graph
+from models.saving.graph import operations_in, save_graph
 from models.saving.sources import model_sources, number_of, text_sources, tools
 from models.saving.tokens import save_chat, save_tokens
 
 VERSION = AGREED["prepared"]  # of these files
-TEXT_FILES = "tokens.bin", "tokens.json", "chat.json"
-MODEL_FILES = "graph.mef", "weights.bin", "model.json"
 
 
 class Pieces:
@@ -63,17 +64,9 @@ def save_text(meta, out):
     save_chat(meta, out / "chat.json")
 
 
-def put_in_place(new, out, files):
-    """Moves the finished files to where the engine looks for them. While they are moved, the folder counts as not complete."""
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "ready.json").unlink(missing_ok=True)
-    if (
-        "graph.mef" in files
-    ):  # another graph may need another part of the GPU's memory: the CLI has that measured next
-        (out / "measured.json").unlink(missing_ok=True)
-    for name in (*files, "ready.json"):
-        (new / name).rename(out / name)
-    new.rmdir()
+def header_number(f):
+    """Another one if the model's file was replaced by another with the same name and size. As in cli/src/prepare/gguf.rs."""
+    return number_of("".join(number_of(part.header) for part in f.parts).encode())
 
 
 def main(path, out, *settings):
@@ -89,39 +82,42 @@ def main(path, out, *settings):
         save_text(GGUF(path).meta, new)
         ready["sources"]["text"] = text_sources()
         (new / "ready.json").write_text(json.dumps(ready))
-        put_in_place(new, out, TEXT_FILES)
-        print(f"ready: {out}", flush=True)
         return
     made = definition_of(path)(path, fp8_kv=bool(settings))
+    f = made.file
+    save_text(f.meta, new)
+    whole = made.whole()
+    graph = made.traced(whole).graph
+    sources = model_sources(operations_in(graph))
+
     print("reading the weights", flush=True)
-    weights, pieces = made.weights(), Pieces(new / "weights.bin")
+    weights, pieces = made.read(whole), Pieces(new / "weights.bin")
     for name, a in weights.items():
         pieces.add(name, a)
     pieces.file.close()
-    places, weight_bytes = (
-        {name: at for name, (at, _) in pieces.at.items()},
-        sum(a.nbytes for a in weights.values()),
-    )
+    places = {name: at for name, (at, _) in pieces.at.items()}
+    weight_bytes = sum(a.nbytes for a in weights.values())
     weights.clear()
-    print("compiling", flush=True)
-    names, operations = save_graph(made, new / "graph.mef")
-    assert names == places.keys(), sorted(names ^ places.keys())[:20]
 
-    f, sources, sizes = made.file, model_sources(operations), file_sizes(made.file)
-    identity = number_of(json.dumps((sources, tools(), sizes, memories(made.c))).encode())
+    sizes, header = file_sizes(f), header_number(f)
+    identity = number_of(json.dumps((sources, tools(), sizes, header, memories(made.c))).encode())
     model = about(made, places, weight_bytes, identity)
     (new / "model.json").write_text(json.dumps(asdict(model), ensure_ascii=False))
-    save_text(f.meta, new)
+    for what, names in zip(("settings", "weights"), f.unread()):
+        if names:
+            print(f"{what} in the model's file that nothing here reads: {', '.join(names)}", flush=True)
+
+    print("compiling", flush=True)
+    save_graph(made, graph, new / "graph.mef")
     ready = {
         "version": VERSION,
         "ram": round((sum(sizes) - bytes_on_disk(model.pairs, f)) / 1e9),  # GB that can come to lie there
         "fp8_kv": made.c.fp8_kv,
+        "header": header,
         "sources": {"model": sources, "text": text_sources()},
         "tools": tools(),
     }
     (new / "ready.json").write_text(json.dumps(ready))
-    put_in_place(new, out, (*MODEL_FILES, *TEXT_FILES))
-    print(f"ready: {out}", flush=True)
 
 
 if __name__ == "__main__":

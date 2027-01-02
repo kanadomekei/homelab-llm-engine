@@ -1,6 +1,7 @@
 """Conversations on the SSD, for the next time the engine starts with this model: up to `SLOTS` files.
 
-They are written when nobody has asked for a while (front/service.mojo) and when the engine ends. A file holds all that a conversation has in RAM:
+They are written when nobody has asked for a while (front/service.mojo) and when the engine ends. A file holds what a conversation has in RAM,
+but not all of its return points (plan/places.mojo, `best_points`):
 
     whole numbers of 64 bits     MAGIC, the model, the file's size, when it was written, where the last question ended, how many tokens,
                                  how many return points; then each point's first and last position, and the tokens
@@ -14,7 +15,7 @@ from std.ffi import external_call
 
 from base.system import File, Writer, make_dir, remove_file, rename_file
 from memory.layers import There
-from memory.places import OVERLAP, back_to, common
+from plan.places import back_to, common, is_earlier_state
 
 comptime MAGIC = 0x3445564153564B  # another number for another form of these files
 comptime LEAST_SAVED = 512  # shorter conversations are read again as quickly
@@ -43,7 +44,7 @@ struct Stored(Copyable, Movable):
         if n < 0 or points < 0 or Int(numbers[2]) != f.size() or self.data > f.size():
             raise Error("not whole")
         var rest = List[Int64](length=2 * points + n, fill=0)
-        if not f.read(Int(rest.unsafe_ptr()), len(rest) * 8, NUMBERS * 8):
+        if not f.read(Span(rest), NUMBERS * 8):
             raise Error("cannot be read")
         self.firsts = List[Int]()
         self.ends = List[Int]()
@@ -94,7 +95,7 @@ struct Disk(Movable):
         try:
             var f = File(self.path(slot))
             var numbers = List[Int64](length=NUMBERS, fill=0)
-            if f.read(Int(numbers.unsafe_ptr()), NUMBERS * 8, 0) and Int(numbers[0]) == MAGIC and Int(numbers[1]) == self.model:
+            if f.read(Span(numbers), 0) and Int(numbers[0]) == MAGIC and Int(numbers[1]) == self.model:
                 self.files.append(Stored(slot, numbers^, f))
         except:
             pass  # there is none, or it is not whole: its slot is free
@@ -121,9 +122,9 @@ struct Disk(Movable):
                     best.point = p
         return best^
 
-    def slot_for(self, tokens: List[Int], taken: List[Int]) -> Tuple[Int, Bool]:
+    def slot_for(self, tokens: List[Int], taken: List[Int], replace: Bool = True) -> Tuple[Int, Bool]:
         """Where a conversation belongs, and whether it must be written there: in the place of its own earlier state, in a free one, or in
-        that of the one written longest ago."""
+        that of the one written longest ago. Without `replace` not in that: then there may be no place, which is -1."""
         var oldest = -1
         var used = taken.copy()
         for i in range(len(self.files)):
@@ -134,14 +135,14 @@ struct Disk(Movable):
             var same = common(file.tokens, tokens)
             if same == len(tokens):
                 return (file.slot, False)
-            if same >= file.asked - OVERLAP:
+            if is_earlier_state(file.asked, len(file.tokens), same):
                 return (file.slot, True)
             if oldest < 0 or file.written < self.files[oldest].written:
                 oldest = i
         for slot in range(SLOTS):
             if slot not in used:
                 return (slot, True)
-        return (self.files[oldest].slot if oldest >= 0 else -1, True)
+        return (self.files[oldest].slot if oldest >= 0 and replace else -1, True)
 
     def write(self, slot: Int, tokens: List[Int], asked: Int, firsts: List[Int], ends: List[Int], bytes: Int, more: Some[def(mut w: Writer) raises -> None]) raises:
         """`more` writes the layers, `bytes` in all. Until everything is there, the file has another name.
@@ -156,7 +157,7 @@ struct Disk(Movable):
         var path = self.path(slot)
         try:
             var w = Writer(path + ".new")
-            w.write(Int(numbers.unsafe_ptr()), len(numbers) * 8)
+            w.write(Span(numbers))
             more(w)
             if w.at != Int(numbers[2]):
                 raise Error("the file has another size than it should")
@@ -165,9 +166,8 @@ struct Disk(Movable):
         except problem:
             remove_file(path + ".new")
             raise problem^
-        _ = numbers^
 
 
 def write_all(mut w: Writer, buffers: List[There]) raises:
     for b in buffers:
-        w.write(Int(b.unsafe_ptr()), len(b))
+        w.write(b.as_span())
