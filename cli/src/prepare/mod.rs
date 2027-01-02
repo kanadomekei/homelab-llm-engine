@@ -31,19 +31,30 @@ fn words<const N: usize>(words: [&dyn AsRef<std::ffi::OsStr>; N]) -> Vec<OsStrin
 
 /// `data/bin/llm`, compiled again if its files or Mojo itself have changed.
 fn engine(root: &Path) -> Result<PathBuf, Problem> {
+    compiled(root, |new| {
+        let command = words([&"mojo", &"build", &"-I", &root.join("engine"), &"-I", &root, &root.join("engine/main.mojo"), &"-o", &new]);
+        limited::run(&command, &Limits { stdin: false, ..Limits::from_env()? })
+    })
+}
+
+/// `compile` writes the engine to where it is told.
+fn compiled(root: &Path, compile: impl FnOnce(&Path) -> Result<i32, Problem>) -> Result<PathBuf, Problem> {
     let bin = root.join("data/bin/llm");
     let stamp = root.join("data/bin/llm.sources");
     let mut files = prepared::mojo_files(&root.join("engine"));
     files.extend(prepared::mojo_files(&root.join("shared"))); // what it has in common with the kernels
     let number = prepared::number_of_files(root, &files)?;
-    if bin.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number) {
+    let is_there = || bin.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number);
+    if is_there() {
         return Ok(bin);
     }
+    let _alone = prepared::lock(&root.join("data/bin"), "compiling the engine")?;
+    if is_there() {
+        return Ok(bin); // it has done so meanwhile
+    }
     eprintln!("compiling the engine");
-    fs::create_dir_all(root.join("data/bin"))?;
     let new = root.join("data/bin/llm.new");
-    let command = words([&"mojo", &"build", &"-I", &root.join("engine"), &"-I", &root, &root.join("engine/main.mojo"), &"-o", &new]);
-    let code = limited::run(&command, &Limits { stdin: false, ..Limits::from_env()? })?;
+    let code = compile(&new)?;
     if code != 0 {
         return Err(format!("mojo build failed with status {code}").into());
     }
@@ -145,7 +156,19 @@ fn make(root: &Path, model: &Model, folder: &Path, setting: Option<&str>) -> Res
     limited::run(&command, &Limits { memory: from_env.memory.or(Some(14)), stdin: false, ..from_env })
 }
 
-/// Sees to it that the model can be used: prepares it if that is still to do. If only what turns text into tokens is old, that alone is made
+/// For the checks that need no GPU: only what turns text into tokens, if that is old.
+pub fn renew_text(root: &Path, model: &Model) -> Result<(), Problem> {
+    let old = || prepared::ready(root, &model.name).is_some_and(|r| r.is_from(&model.file) && r.old(root).contains(&"text"));
+    if old() {
+        let _alone = prepared::alone(root, &model.name)?;
+        if old() {
+            make_text(root, model, &prepared::folder(root, &model.name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Sees to it that the model can be used: prepares it if that is still to do. If what turns text into tokens is old, that alone is made
 /// again, which takes seconds; if it fails, the old files are still there, and better than no answer. But not if they are from another file.
 fn bring_up_to_date(
     root: &Path,
@@ -154,9 +177,12 @@ fn bring_up_to_date(
     make_all: impl FnOnce() -> Result<i32, Problem>,
 ) -> Result<(), Problem> {
     let old = || prepared::ready(root, model).filter(|r| r.is_from(file)).map(|r| r.old(root).join(" ")); // None: it cannot be used
-    if old().is_none_or(|parts| parts == "text") {
+    let old_text = || old().is_some_and(|parts| parts.contains("text"));
+    // New files that lie beside them may be measured right now. With another engine on the GPU, the measurement would be wrong
+    let waits = || prepared::waits(root, &prepared::folder(root, model), file);
+    if old().is_none() || old_text() || waits() {
         let _alone = prepared::alone(root, model)?; // and then look again, as another skiff may have done it meanwhile
-        if old().is_some_and(|parts| parts == "text") {
+        if old_text() && !waits() {
             eprintln!("preparing {model} again, only what turns text into tokens");
             let problem = match make_text() {
                 Ok(0) => None,
@@ -357,6 +383,75 @@ mod tests {
         bring_up_to_date(&root, &model, never, make).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert!(made.get());
+    }
+
+    #[test]
+    fn old_text_files_are_made_again_even_if_all_is_old() {
+        let (root, place) = root_with_old_text("both");
+        let write = |folder: &Path, text: &str, header: Option<String>| {
+            let mut ready: serde_json::Value = serde_json::from_str(&about(text)).unwrap();
+            ready["sources"]["model"] = if text == "waiting" { serde_json::json!({}) } else { serde_json::json!({"gone.mojo": ""}) };
+            ready["sources"]["text"] = if text == "waiting" { serde_json::json!({}) } else { ready["sources"]["text"].clone() };
+            ready["header"] = header.into();
+            fs::write(folder.join("ready.json"), ready.to_string())
+        };
+        let model = Model { name: "m".into(), file: root.join("m.gguf") };
+        fs::write(&model.file, header("one")).unwrap();
+        write(&place, "old", None).unwrap();
+        let made = Cell::new(0);
+        let make = || {
+            made.set(made.get() + 1);
+            write(&place, "new", None)?;
+            Ok(0)
+        };
+        bring_up_to_date(&root, &model, make, never).unwrap();
+        bring_up_to_date(&root, &model, never, never).unwrap();
+        // but not while all new files only wait for their measurement: to make the text again would remove them
+        write(&place, "old", None).unwrap();
+        let new = prepared::beside(&place);
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("graph.mef"), "").unwrap();
+        write(&new, "waiting", Some(gguf::number(&model.file).unwrap())).unwrap();
+        bring_up_to_date(&root, &model, never, never).unwrap();
+        // and while another skiff measures them, no engine starts
+        write(&place, "new", None).unwrap();
+        let alone = prepared::alone(&root, "m").unwrap();
+        let (say, hear) = std::sync::mpsc::channel();
+        let early = std::thread::scope(|all| {
+            all.spawn(|| {
+                bring_up_to_date(&root, &model, never, never).unwrap();
+                say.send(()).unwrap();
+            });
+            let early = hear.recv_timeout(Duration::from_millis(200)).is_ok();
+            drop(alone);
+            hear.recv_timeout(Duration::from_secs(10)).unwrap();
+            early
+        });
+        fs::remove_dir_all(&root).unwrap();
+        assert!(made.get() == 1 && !early);
+    }
+
+    #[test]
+    fn two_at_the_same_time_compile_the_engine_once() {
+        let root = std::env::temp_dir().join(format!("llm-compile-{}", std::process::id()));
+        fs::create_dir_all(root.join("engine")).unwrap();
+        fs::write(root.join("engine/main.mojo"), "").unwrap();
+        let times = std::sync::atomic::AtomicUsize::new(0);
+        let compile = |new: &Path| {
+            times.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(100));
+            fs::write(new, "")?;
+            Ok(0)
+        };
+        std::thread::scope(|all| {
+            for _ in 0..3 {
+                all.spawn(|| assert!(compiled(&root, compile).unwrap().exists()));
+            }
+        });
+        let once = times.load(std::sync::atomic::Ordering::Relaxed);
+        let failed = (fs::write(root.join("engine/main.mojo"), "changed").is_ok(), compiled(&root, |_| Ok(1)).is_err());
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((once, failed), (1, (true, true)));
     }
 
     #[test]

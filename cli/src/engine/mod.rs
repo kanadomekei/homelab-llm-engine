@@ -50,10 +50,10 @@ pub struct Engine {
     state: watch::Sender<State>,
     input: RefCell<Option<Input>>, // of the one that runs, also for those without the lock
     last_use: Cell<Instant>,
-    failed: RefCell<Option<Failed>>,
+    failed: RefCell<Vec<Failed>>, // one for each model at most
 }
 
-/// The last start that failed. Programs ask again and again, and each try would take as long, and stop an engine that works.
+/// A model's last start, if it failed. Programs ask again and again, and each try would take as long, and stop an engine that works.
 struct Failed {
     model: Model,
     when: Instant,
@@ -70,7 +70,7 @@ impl Engine {
             state: watch::Sender::new(State::Idle),
             input: RefCell::new(None),
             last_use: Cell::new(Instant::now()),
-            failed: RefCell::new(None),
+            failed: RefCell::default(),
         })
     }
 
@@ -103,7 +103,9 @@ impl Engine {
             let new = process::start(&self.root, &self.settings, model.clone(), self.quiet, &self.input).await.inspect_err(|problem| {
                 self.becomes(State::Idle);
                 self.say(format_args!("{} did not start: {problem}", model.name));
-                *self.failed.borrow_mut() = Some(Failed { model: model.clone(), when: Instant::now(), problem: problem.clone() });
+                let mut failed = self.failed.borrow_mut();
+                failed.retain(|other| other.model != model && other.when.elapsed() < NEXT_TRY);
+                failed.push(Failed { model: model.clone(), when: Instant::now(), problem: problem.clone() });
             })?;
             self.becomes(State::Ready(new.known()));
             self.say(format_args!("{} is ready after {:.1} s", new.model.name, start.elapsed().as_secs_f64()));
@@ -116,7 +118,7 @@ impl Engine {
     /// Not if this model failed to start a moment ago: then why it did.
     fn may_try(&self, model: &Model) -> Result<(), String> {
         let failed = self.failed.borrow();
-        let Some(Failed { when, problem, .. }) = failed.as_ref().filter(|failed| failed.model == *model) else { return Ok(()) };
+        let Some(Failed { when, problem, .. }) = failed.iter().find(|failed| failed.model == *model) else { return Ok(()) };
         let ago = when.elapsed();
         if ago >= NEXT_TRY {
             return Ok(());

@@ -19,11 +19,11 @@ import threading
 import time
 from pathlib import Path
 
-from tests.server.common import engines
+from tests.server.common import engines, free_port
 
 ROOT = Path(__file__).resolve().parents[2]
 HOURS = float(sys.argv[1]) if len(sys.argv) > 1 else 2
-PORT, KEY = 8096, "test-key"  # the other tests have 8097 and 8098
+PORT, KEY = free_port(), "test-key"
 IDLE = 1.0  # minutes
 CHANGE = 600  # seconds with one model
 SHORT, SPARE = (

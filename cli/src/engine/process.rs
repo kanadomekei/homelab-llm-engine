@@ -30,7 +30,7 @@ const TIDY: Duration = Duration::from_secs(5); // `skiff engine` needs a moment 
 
 /// Starts an engine with this model, and waits until it is ready. `input_of` gets the way to it at once: whoever has no lock needs it to end it.
 pub async fn start(root: &Path, settings: &[String], model: Model, quiet: bool, input_of: &RefCell<Option<Input>>) -> Result<Running, String> {
-    if let Some(short) = needed_ram(root, &model.name).and_then(|needed| short_of_ram(needed, free_ram()?)) {
+    if let Some(short) = prepared::ready(root, &model.name).and_then(|ready| short_of_ram(ready.weights_ram() * GB, free_ram()?)) {
         println!("{short}"); // no more than that: what other programs have may be free in a moment
     }
     // not by its name: another program may be there by now, or none, if skiff was compiled again since we started
@@ -73,12 +73,6 @@ pub async fn start(root: &Path, settings: &[String], model: Model, quiet: bool, 
             Err(problem)
         }
     }
-}
-
-/// Bytes that a prepared model takes when it starts: all its weights, in round GB. `Ready::engine_ram` is more, as that is what it may take at most.
-fn needed_ram(root: &Path, model: &str) -> Option<u64> {
-    let about: Value = serde_json::from_slice(&std::fs::read(prepared::folder(root, model).join("ready.json")).ok()?).ok()?;
-    Some(about["ram"].as_u64()? * GB)
 }
 
 fn short_of_ram(needed: u64, free: u64) -> Option<String> {

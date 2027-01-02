@@ -1,8 +1,22 @@
 """What the server's tests have in common: finding the engine of one server. Others may run on this PC, such as the one of the daily chat, and
 have the same name: a test that looks for the name could measure them, or even kill them."""
 
+import random
+import socket
 import subprocess
 from pathlib import Path
+
+
+def free_port():
+    """Another one for every run: the same test may be running in another copy of this repository. Not one that the system gives to clients."""
+    while True:
+        port = random.randrange(20000, 32000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                pass
 
 
 def engines(server):

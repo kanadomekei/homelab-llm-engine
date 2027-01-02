@@ -112,6 +112,7 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
         }
     };
     let files = commit(root); // now, as somebody may change them while the checks run
+    let first = with.first().is_some_and(|model| !numbers_of(root, model).exists());
     let (programs, mut failed) = compile(root, &chosen)?;
     let mut unseen = vec![];
     if args.is_empty() {
@@ -140,7 +141,8 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
     }
     if failed.is_empty() {
         if let ([_, ..], [model]) = (args, &with[..]) {
-            note(root, &model.name, &files, &chosen.iter().map(|c| c.name).collect::<Vec<_>>())?;
+            let names = chosen.iter().map(|c| if first && c.given == Given::Numbers { "numbers(only recorded)" } else { c.name });
+            note(root, &model.name, &files, &names.collect::<Vec<_>>())?;
         }
         println!("all is right");
         return Ok(0);
@@ -160,6 +162,11 @@ fn commit(root: &Path) -> String {
         (Some(commit), _) => format!("{commit} (with changes)"),
         _ => "no commit".into(),
     }
+}
+
+/// What the check "numbers" compares with. The first time there is none, and it is only recorded.
+fn numbers_of(root: &Path, model: &Model) -> PathBuf {
+    root.join("data/cases").join(&model.name).join("numbers.logits")
 }
 
 /// Adds a line to data/cases/MODEL/passed.txt: GitHub cannot run the checks on the GPU, so only this says later which have passed with what.
@@ -217,6 +224,7 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<(HashMap<&'static str, Path
 
 fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<&Model>) -> Result<i32, Problem> {
     if let Some(model) = model {
+        prepare::renew_text(root, model)?; // takes seconds, and no GPU
         let ready = prepared::ready(root, &model.name).ok_or("the model is not prepared: pixi run prepare MODEL")?;
         // else this would check what the files were, not what they are. Without the GPU only what makes tokens matters
         if ready.old(root).iter().any(|part| check.gpu || *part == "text") {
@@ -272,7 +280,7 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
         fs::remove_dir_all(folder)?;
     }
     if let (Given::Numbers, Some(model), Ok(0)) = (check.given, model, &code) {
-        let new = root.join("data/cases").join(&model.name).join("numbers.logits.new"); // the first time
+        let new = numbers_of(root, model).with_added_extension("new"); // the first time
         if new.exists() {
             fs::rename(&new, new.with_extension(""))?;
         }

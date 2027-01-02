@@ -13,10 +13,11 @@ import tempfile
 import time
 from pathlib import Path
 
+from tests.server.common import free_port
 from tests.server.pretend_engine import pretend_root
 
 CLI = Path(__file__).resolve().parents[2] / "data/cargo/release/skiff"
-PORT = 8098
+PORT = free_port()
 failed = 0
 
 

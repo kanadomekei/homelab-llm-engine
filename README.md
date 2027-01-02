@@ -67,7 +67,7 @@ pixi run chat gpt-oss
 
 窓口（下の `pixi run serve`）が動いていれば、会話もその窓口のエンジンを使います。エンジンを2つ起動するとVRAMが足りないためです。動いていなければ、自分でエンジンを起動し、終わるときに止めます。
 
-最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。MojoやMAXの版を変えたときも、チャットとモデルを書いた窓口は、自動で準備し直します。`models/` や `kernels/` を変えると、準備のし直しを勧める1行が出ます（`pixi run prepare gpt-oss`）。文字の変換に使う部分だけが変わったときは、起動のときに数秒で作り直します。会話の記憶（KVキャッシュ）を8bit（FP8。半分のVRAM、長い文脈向け）にしたいときは、`pixi run prepare gemma-4-26B --fp8-kv on` とします。この設定は次に準備し直しても残り、`--fp8-kv off` で戻ります。準備したものは、GPUの種類と、この設定ごとに分けて残すので、一度準備した方へはすぐに切り替わります。別の種類のGPUに替えたときは、自動で準備し直します。
+最初の1回は、エンジンのコンパイルとモデルの準備を自動で行います。MojoやMAXの版を変えたときも、チャットとモデルを書いた窓口は、自動で準備し直します。`models/` や `kernels/` を変えると、準備のし直しを勧める1行が出ます（`pixi run prepare gpt-oss`）。文字の変換に使う部分が変わったときは、そこだけを、起動のときに数秒で作り直します。会話の記憶（KVキャッシュ）を8bit（FP8。半分のVRAM、長い文脈向け）にしたいときは、`pixi run prepare gemma-4-26B --fp8-kv on` とします。この設定は次に準備し直しても残り、`--fp8-kv off` で戻ります。準備したものは、GPUの種類と、この設定ごとに分けて残すので、一度準備した方へはすぐに切り替わります。別の種類のGPUに替えたときは、自動で準備し直します。
 
 **OpenAI互換の窓口**（OpenAIのAPI向けに作られたプログラムから使う）:
 
@@ -114,7 +114,7 @@ pixi run serve
 | `--containers`（窓口だけ） | このPCのコンテナ（rootlessのPodman。Open WebUIなど）からの接続も受けるか（`on` / `off`）。`on` には鍵（`ENGINE_API_KEY`）が必要。ほかの機械からの接続は、`on` でもすぐに切る | `off` |
 | `--idle`（モデルを書かない窓口だけ） | 質問がないまま何分たったら、エンジンを止めるか | 10 |
 | `--vram` | 使うVRAMの上限（MiB） | 空いている分から300を引いた量 |
-| `--chunk` | 長い文章を一度に読むトークン数の上限。小さくするとVRAMが空き、エキスパートを少し多く置けるが、長い文章を読むのは遅くなることが多い | 2048 |
+| `--chunk` | 長い文章を一度に読むトークン数の上限。小さくするとVRAMが空き、エキスパートを少し多く置けるが、長い文章を読むのは遅くなることが多い。256より小さい数は256になる | 2048 |
 | `--temperature`（チャットだけ） | 言葉の選び方の幅。0なら、いつも最有力の言葉 | モデルの推奨値 |
 | `--think`（チャットだけ） | `off` は考えずに答える、`on` は考えてから答える。gpt-ossは考えるのをやめられないので、`off` でも少し考える | モデルの普段どおり |
 | `--think-limit` | 考える長さの上限（トークン）。考えすぎて答えが出ないときに付ける。難しいコードなら `8000` くらい。短いほど早く答えるが、間違いが増える | 上限なし |
@@ -165,7 +165,7 @@ pixi.toml     道具の版と、命令の一覧
 | 命令 | すること | 目安 |
 |---|---|---|
 | `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 3分 |
-| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms prepared plan places packing template text calls answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ。全部通ったら、日付、コミット、検査の名前を `data/cases/モデル/passed.txt` に1行足す | 5〜8分 |
+| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms prepared plan places packing template text calls answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ。全部通ったら、日付、コミット、検査の名前を `data/cases/モデル/passed.txt` に1行足す（`numbers` の1回目は記録だけなので、そう書く） | 5〜8分 |
 | `pixi run -e light check-light` | そのうち、MojoもGPUも要らないもの。GitHubも、変更のたびにこれを動かす（`.github/workflows/check.yml`） | 1分 |
 | `pixi run test-operations` | GPUの計算を1つずつ、NumPyの素直な計算と比べる（注意機構、混ぜ合わせ、選択、線形の注意機構、エキスパートの置き場、MLP）。モデルは要らない。`kernels/` を変えたらこれ | 1分 |
 | `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で。置き場所が分からず検査しなかったモデルは、名前を出す | 30秒 |

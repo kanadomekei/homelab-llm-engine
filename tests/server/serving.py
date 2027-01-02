@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "data/cargo/release/skiff"
 REAL = len(sys.argv) > 2
 A, B = sys.argv[1:3] if REAL else ("model-a", "model-b")
-PORT, KEY, IDLE = 8097, "test-key", 8 if REAL else 3
+PORT, KEY, IDLE = common.free_port(), "test-key", 8 if REAL else 3
 failed, said = 0, []
 
 
@@ -424,6 +424,16 @@ try:
         last = engines()
         ask(B)
         check("and keeps no other from running", running() == A and engines() == last, running())
+        other = about.parents[2] / "model-c"  # a second one that cannot start
+        shutil.copytree(about.parents[1], other)
+        third = file.with_name("model-c.gguf")
+        third.write_text("broken")
+        for model in ("model-c", B, "model-c", B):
+            ask(model)
+        starts = ["".join(said).count(f"starting {model}") for model in ("model-c", B)]
+        check("nor is one of two such models, asked in turn", starts == [1, 1], starts)
+        third.unlink()
+        shutil.rmtree(other)
         about.write_text(before)
         file.write_text("")
         server.terminate()

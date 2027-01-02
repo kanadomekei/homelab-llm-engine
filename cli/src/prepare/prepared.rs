@@ -143,11 +143,15 @@ pub fn ready(root: &Path, model: &str) -> Option<Ready> {
 
 /// Until this is dropped, no other skiff prepares the model: both would write into the same folder.
 pub fn alone(root: &Path, model: &str) -> Result<fs::File, Problem> {
-    let all = all_of(root, model);
-    fs::create_dir_all(&all)?;
-    let folder = fs::File::open(all)?;
+    lock(&all_of(root, model), &format!("preparing {model}"))
+}
+
+/// Until this is dropped, no other skiff has this folder.
+pub fn lock(folder: &Path, to: &str) -> Result<fs::File, Problem> {
+    fs::create_dir_all(folder)?;
+    let folder = fs::File::open(folder)?;
     if folder.try_lock().is_err() {
-        eprintln!("waiting for another skiff, which is preparing {model}");
+        eprintln!("waiting for another skiff, which is {to}");
         folder.lock()?;
     }
     Ok(folder)
@@ -188,6 +192,11 @@ impl Ready {
     /// Whether it was made for these versions of the engine, Mojo and MAX.
     fn fits(&self, root: &Path) -> bool {
         self.version == version() && self.tools == tools(root)
+    }
+
+    /// GB of RAM that it takes when it starts.
+    pub fn weights_ram(&self) -> u64 {
+        self.ram
     }
 
     /// GB of RAM that the engine may take with this model: its experts, conversations, and what MAX needs.
