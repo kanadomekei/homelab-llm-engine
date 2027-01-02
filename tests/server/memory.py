@@ -1,6 +1,7 @@
 """Does the running engine's memory grow with use? Asks many questions of all lengths and watches the process.
 
-Usage: pixi run serve MODEL    and then, in another terminal,    pixi run test-memory PORT KEY ROUNDS [short]
+Usage: pixi run serve MODEL --disk off    and then, in another terminal,    pixi run test-memory PORT KEY ROUNDS [short]
+Without "--disk off" these questions take the place of your own conversations on the SSD, which has room for four of a model.
 short: many short questions, to see small leaks. KEY: anything, if the server has none.
 """
 

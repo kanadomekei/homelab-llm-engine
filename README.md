@@ -171,14 +171,14 @@ pixi.toml     道具の版と、命令の一覧
 | `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で。置き場所が分からず検査しなかったモデルは、名前を出す | 30秒 |
 | `pixi run test-unchanged` | **整理の前後で、GPUに渡すものが変わっていないか。** 準備したモデルの計算の設計図（MLIR）と、`kernels/` の機械語を、記録と比べる。GPUは使わないので、チャットを止めなくてよい。後ろにモデルの名前か `kernels` を付けるとそれだけ、`weights` を付けるとエキスパート以外の重みも（モデルごとに10秒〜3分）。わざと変えたときは `again` で記録し直す（[説明](docs/design.md#整理しても同じかを確かめる)） | 40秒 |
 | `pixi run test-preparing` | 準備の途中の間違いに気付くか。小さな作り物のモデルで、設計図と合わない重みを断ること、読まなかった名前を言うこと、カーネルの使うファイルを見落とさないことを確かめる | 10秒 |
-| `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する | 1分 |
+| `pixi run test-server` | 動いている窓口を、OpenAIのライブラリから検査する。窓口は `--disk off` で起動しておく（付けないと、SSDに保存した自分の会話が押し出される） | 1分 |
 | `pixi run test-serving` | モデルの切り替え、時間がたったら止まること、落ちたときの立て直し。偽のエンジンを使う。モデルの名前を2つ付けると、本物で確かめる（5分） | 1分 |
 | `pixi run test-chat` | ターミナルの会話。偽のエンジンを使い、キーを打って画面を見る | 30秒 |
 | `pixi run test-cli-code` | Rustのコードの検査 | 10秒 |
 | `pixi run test-hours 2` | 何時間も使い続ける。行儀の悪い使い方（途中で切る、長すぎる、壊れた質問）も混ぜる | 指定した時間 |
 | `pixi run layers MODEL` | 新しいモデルを、1層ずつ素直な計算と比べる（`tools/new_model/plain/`） | 1分 |
 | `pixi run cases MODEL.gguf TOKENIZER.json 名前` | 新しいモデルの文字の変換と会話の形の見本を、公開元のトークナイザーから作る | 1分 |
-| `pixi run test-memory 8090 none 5` | 動いている窓口のメモリが、使い続けても増えないか | 2分 |
+| `pixi run test-memory 8090 none 5` | 動いている窓口のメモリが、使い続けても増えないか。これも `--disk off` の窓口で | 2分 |
 | `pixi run test-alone gpt-oss` | PythonもMojoも入っていないUbuntuで動くか（Dockerが必要） | 30秒 |
 | `pixi run reference gpt-oss` | 検査の見本にする llama.cpp の答えを記録する（Dockerが必要） | 数分 |
 | `pixi run bench` | 動いている窓口の速さを測る。ほかのエンジンの窓口も測れる | 2分 |

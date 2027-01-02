@@ -1,6 +1,7 @@
 """Asks a running server through OpenAI's own Python library, as other programs would.
 
-Usage: pixi run serve    and then, in another terminal,    pixi run test-server [PORT] [KEY] [MODEL]
+Usage: pixi run serve --disk off    and then, in another terminal,    pixi run test-server [PORT] [KEY] [MODEL]
+Without "--disk off" these questions take the place of your own conversations on the SSD, which has room for four of a model.
 """
 
 import http.client
