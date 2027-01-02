@@ -1,6 +1,7 @@
 """Checks the decisions about where a conversation goes on, without a model: for every kind of layers, thousands of questions in no order,
-against a slow and simple account of what the memory really holds. Then that no conversation is lost that could stay: with the engine's own code and small layers, in the PC's memory instead of the GPU's. And what the engine is told when it starts.
-Usage: test_places."""
+against a slow and simple account of what the memory really holds. Then that no conversation is lost that could stay, that the limit for RAM
+holds all the time, and that what comes back is byte for byte what was there: with the engine's own code and small layers, in the PC's memory
+instead of the GPU's. And what the engine is told when it starts. Usage: test_places."""
 
 from max.gpu.host import DeviceContext
 from std.ffi import external_call
@@ -141,28 +142,79 @@ def small(gpu: DeviceContext[], kind: String, limit: Int, var folder: String = "
     return Conversations(Layers(gpu, memory^, Shapes(about^, 64 if kind != "fixed" else 0)), limit, Disk(folder^, 1))
 
 
+def marks(ids: List[Int]) -> List[UInt64]:
+    """A number for every position that depends on all tokens up to there, as what a model remembers does. The first is for no token at all."""
+    var out: List[UInt64] = [0]
+    for t in ids:
+        out.append((out[len(out) - 1] + UInt64(t) + 1) * 0x9E3779B97F4A7C15 ^ 0x5555)
+    return out^
+
+
+def each_byte(past: Conversations, first: Int, end: Int, marks: List[UInt64], write: Bool) raises:
+    """In place of a model: writes the positions from `first` to `end` of every layer, or finds out whether they are as they were written."""
+    ref layers = past.vram.layers
+    layers.gpu.synchronize()
+    for l in range(len(layers.memory)):
+        ref about = layers.shapes.about[l]
+        var bytes = Span(unsafe_ptr=Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(layers.memory[l].unsafe_ptr())), length=about.size())
+
+        def one(at: Int, mark: UInt64) raises {imm}:
+            var right = UInt8((mark >> UInt64(8 * (at % 8))) & 255)
+            if write:
+                bytes[at] = right
+            elif bytes[at] != right:
+                raise Error("layer ", l, " of ", about.kind, " does not know the tokens up to ", end)
+
+        if about.fixed():
+            for at in range(len(bytes) if end else 0):
+                one(at, marks[end])
+            continue
+        var oldest = first if write or about.kind == "all" else max(first, end - 64)
+        for position in range(oldest, end):
+            for i in range(2):  # keys, values
+                var row = (i * about.positions() + position % about.positions()) * about.row()
+                for at in range(row, row + about.row()):
+                    one(at, marks[position + 1] + UInt64(i))
+
+
+def within(past: Conversations) raises:
+    if past.used() > past.ram.limit:
+        raise Error(past.used(), " bytes of RAM are used, and the limit is ", past.ram.limit)
+
+
 def ask(mut past: Conversations, ids: List[Int], written: Int) raises -> Int:
-    """Reads a question as runtime/reading.mojo does, and writes an answer. Returns how many tokens were known."""
+    """Reads a question as runtime/reading.mojo does, and writes an answer. Returns how many tokens were known. The limit holds all the time,
+    and what comes back is what was there."""
+    var all = ids.copy()
+    for i in range(written):
+        all.append(1000 + i % 50)
+    var marks = marks(all)
     var begun = past.recall(ids)
+    within(past)
+    each_byte(past, 0, begun, marks, write=False)
     var at = begun
     var pieces = 0
     while at < len(ids):
         var end = past.piece(at, begun, len(ids), 40, pieces)
         past.overwrite(at, end)
+        within(past)
+        each_byte(past, at, end, marks, write=True)
         past.written(Span(ids)[at:end], at)
         at = end
         pieces += 1
         past.piece_read(at, begun, len(ids))
-    for i in range(written):
+    for _ in range(written):
         past.overwrite(at, at + 1)
-        past.written([1000 + i % 50], at)
+        within(past)
+        each_byte(past, at, at + 1, marks, write=True)
+        past.written([all[at]], at)
         at += 1
     return begun
 
 
 def little_ram(gpu: DeviceContext[], kind: String, points: Int) raises -> Bool:
     """Conversations in no order, with room for so many return points, which sometimes grows a little. What a model with a memory of fixed size
-    needs for its next question must always be there, and the limit holds but for one point."""
+    needs for its next question must always be there."""
     var chance = Chance(points + 3)
     var past = small(gpu, kind, 0)
     var point = past.vram.layers.shapes.one_point()
@@ -170,6 +222,8 @@ def little_ram(gpu: DeviceContext[], kind: String, points: Int) raises -> Bool:
     var talks: List[List[Int]] = [[1, 2, 3, 4, 5]]
     var last = -1  # the one that is in VRAM
     var waited = 0
+    var reused = 0
+    var total = 0
     for question in range(QUESTIONS // 3):
         var which = chance.below(len(talks)) if chance.below(3) == 0 else max(last, 0)
         var n = len(talks[which])
@@ -179,8 +233,8 @@ def little_ram(gpu: DeviceContext[], kind: String, points: Int) raises -> Bool:
         var known = ask(past, talks[which], chance.below(200))
         if which == last and points and known < min(n - TAIL, most):  # what it has written is left out now
             return say(False, String(kind, ", ", points, " points, question ", question, ": goes on at ", known, " of ", n))
-        if past.used() > past.ram.limit + point:
-            return say(False, String(kind, ", ", points, " points, question ", question, ": ", past.used(), " bytes of ", past.ram.limit))
+        reused += known
+        total += len(talks[which])
         last = which
         if len(talks[which]) > 2000:
             talks[which] = [chance.below(900), 2, 3, 4, 5]
@@ -196,10 +250,175 @@ def little_ram(gpu: DeviceContext[], kind: String, points: Int) raises -> Bool:
                 _ = ask(past, [901, 902, 903, 904, 905, 906], 20)
                 if past.resume(all, asked) != len(all) - 1:
                     return say(False, String(kind, ", ", points, " points, question ", question, ": one that waited was forgotten"))
+                each_byte(past, 0, len(all) - 1, marks(all), write=False)
         if points and chance.below(200) == 0:
             past.set_limit(past.ram.limit + point)
     var what = String("a layer of kind ", kind, " and RAM for ", points, " return points, later a little more")
-    return say(True, String(what, ": the next question finds what it needs; ", waited, " waited for a short one"))
+    return say(True, String(what, ": the next question finds what it needs, and ", 100 * reused // total, "% are not read again; ", waited, " waited for a short one"))
+
+
+def taking_turns(gpu: DeviceContext[], kind: String) raises -> Bool:
+    """Two long conversations, asked short questions in turn, with less and less RAM. As long as the one that is not in VRAM has room there,
+    nothing is read twice: with room for both, and with so little that they must change places."""
+    var past = small(gpu, kind, 0)
+    var point = past.vram.layers.shapes.one_point()
+    # What one takes: return points at its end, for its next question, and the one that is being made; those of a window reach back further
+    var one = past.vram.layers.shapes.far_bytes(1800) + (5 if kind == "window" else 4) * point
+    var limit = 3 * one
+    var changed = 0
+    while limit >= one:
+        past.forget()
+        past.set_limit(limit)
+        past.sparse = 1000  # a question that is read in many pieces would fill the RAM with return points, and the other one would have to go
+        var talks: List[List[Int]] = [[1], [2]]
+        for turn in range(6):  # with every question there are more return points
+            ref ids = talks[turn % 2]
+            var before = len(ids)
+            for i in range(1200 if turn < 2 else 30):
+                ids.append((turn * 13 + i * 7) % 900)
+            var known = ask(past, ids, 20)
+            if turn > 1 and known < before - TAIL:
+                return say(False, String(kind, ": with ", limit, " bytes, question ", turn, " goes on at ", known, " of ", before))
+            var in_ram = False
+            for k in past.ram.kept:
+                in_ram = in_ram or k.tokens[0] == ids[0]
+            if turn > 1 and not in_ram:
+                changed += 1
+        limit -= point // 2
+    var what = String("two long conversations in turn beside a layer of kind ", kind, ", with RAM for both or for one of them; ")
+    return say(changed > 0, String(what, changed, " times they changed places"))
+
+
+def some_talk(first: Int, n: Int, head: Int = 0) -> List[Int]:
+    """`head` tokens that all of these share, and `n` of its own."""
+    var out = List[Int]()
+    for i in range(head):
+        out.append(i)
+    for i in range(n):
+        out.append(first + i % 90)
+    return out^
+
+
+def put_away(gpu: DeviceContext[], kind: String) raises -> Bool:
+    """One waits for another, whose answer becomes so long that there is no room for both. Then it goes on to its end, and its next question, which
+    leaves the answer out, still finds the way back."""
+    var tried = 0
+    var point = small(gpu, kind, 0).vram.layers.shapes.one_point()
+    for quarters in range(8, 480):
+        var past = small(gpu, kind, 1500 + quarters * point // 4)
+        var a = List[Int]()
+        for turn in range(3):
+            a.extend(some_talk(100 * turn, 400))
+            _ = ask(past, a, 20)
+        var all = past.held().copy()
+        all.append(1)
+        var b = some_talk(700, 600)
+        if not past.pause(len(b)):
+            continue
+        _ = ask(past, b, 300)
+        if past.pause():
+            continue  # there is room for both
+        tried += 1
+        var at = past.resume(all, len(a))
+        within(past)
+        each_byte(past, 0, at, marks(all), write=False)
+        var known = ask(past, List[Int](a[: len(a) - TAIL]) + some_talk(800, 30), 0)
+        if at != len(all) - 1 or known < len(a) - TAIL:
+            return say(False, String(kind, ", ", past.ram.limit, " bytes: one that waited goes on at ", at, " of ", len(all), ", its next question at ", known))
+    return say(tried > 0, String("one that waited for a long answer finds its way back beside a layer of kind ", kind, "; ", tried, " times there was no room for both"))
+
+
+def half_read(gpu: DeviceContext[], kind: String) raises -> Bool:
+    """Two questions are read and answered in turn, as front/service.mojo does it, with any amount of RAM: both come to their end, nothing is
+    read in vain, and the limit holds, even for one that has hardly begun when it must wait."""
+    var chance = Chance(6)
+    var changes = 0
+    for time in range(400):
+        var past = small(gpu, kind, 1500 + chance.below(9000))
+        var short = time % 4 > 1  # the first one, which waits after its first piece while the other one reads many
+        if time % 2:
+            _ = ask(past, some_talk(900, 300 + chance.below(900)), 30)
+        var all = List[List[Int]]()
+        var asked = List[Int]()
+        for i in range(2):
+            all.append(some_talk(100 * i, 50 + chance.below(100 if short and i == 0 else 1200)))
+            asked.append(len(all[i]))
+            for _ in range(chance.below(200)):  # its answer
+                all[i].append(1000 + chance.below(50))
+        var open: List[Int] = [0]
+        var waits_to_begin = True
+        var begun = past.recall(List[Int](all[0][: asked[0]]))
+        var begins = [begun, 0]
+        var at = [begun, 0]
+        var turns = 0
+        while len(open):
+            turns += 1
+            if turns > 2000:
+                return say(False, String(kind, ", ", past.ram.limit, " bytes: two that take turns never end"))
+            var i = open[0]
+            var n = asked[i]
+            var right = marks(all[i])
+            for piece in range(1 if short and i == 0 else 1 + chance.below(16 if short else 4)):
+                if at[i] == len(all[i]):
+                    break
+                var end = at[i] + 1 if at[i] >= n else past.piece(at[i], begins[i], n, 40, piece + 1)
+                past.overwrite(at[i], end)
+                within(past)
+                each_byte(past, at[i], end, right, write=True)
+                past.written(Span(all[i])[at[i] : end], at[i])
+                at[i] = end
+                if end <= n:
+                    past.piece_read(end, begins[i], n)
+            if at[i] == len(all[i]):
+                _ = open.pop(0)
+            elif not waits_to_begin and len(open) == 1:
+                continue
+            elif not past.pause(asked[1] if waits_to_begin else 0):
+                continue
+            else:
+                changes += 1
+                _ = open.pop(0)
+                open.append(i)
+            within(past)
+            if waits_to_begin:
+                waits_to_begin = False
+                open.insert(0, 1)
+                at[1] = past.recall(List[Int](all[1][: asked[1]]))
+                begins[1] = at[1]
+            elif len(open):
+                var next_one = open[0]
+                var known = past.resume(List[Int](all[next_one][: at[next_one]]) + [1], asked[next_one])
+                if known != at[next_one]:
+                    return say(False, String(kind, ", ", past.ram.limit, " bytes: one that waited goes on at ", known, " of ", at[next_one]))
+            else:
+                break
+            within(past)
+            each_byte(past, 0, at[open[0]], marks(all[open[0]]), write=False)
+    return say(changes > 0, String("two questions in turn beside a layer of kind ", kind, ", with any amount of RAM: both are answered, after ", changes, " changes"))
+
+
+def branching(gpu: DeviceContext[], kind: String) raises -> Bool:
+    """One begins like an older one, which is then the last one used: it must not go before those that nobody has asked for since."""
+    var point = small(gpu, kind, 0).vram.layers.shapes.one_point()
+    var forgotten = 0
+    for limit in range(2000, 20000, point // 2):
+        var known: List[Int] = []
+        for who in range(2):
+            var past = small(gpu, kind, limit)
+            past.sparse = 1000  # few return points
+            _ = ask(past, some_talk(2000, 700), 50)
+            var older = past.held().copy()
+            _ = ask(past, some_talk(3000, 400, head=300), 50)
+            _ = ask(past, some_talk(4000, 400, head=300), 50)
+            var used = past.held().copy()
+            _ = ask(past, some_talk(5000, 700), 50)
+            _ = ask(past, some_talk(6000, 400, head=300), 50)
+            _ = ask(past, some_talk(7000, 700), 50)
+            known.append(ask(past, (used.copy() if who else older.copy()) + [1], 0))
+        if known[0] == 750 and known[1] < 750:
+            return say(False, String(kind, ", ", limit, " bytes: the one used last is forgotten first"))
+        forgotten += Int(known[0] < 750 and known[1] == 750)
+    return say(forgotten > 0, String("one that another one branches off from stays longest beside a layer of kind ", kind))
 
 
 def growing(gpu: DeviceContext[]) raises -> Bool:
@@ -344,6 +563,10 @@ def main() raises:
     for kind in ["window", "fixed", "both"]:
         for points in [0, 2, 5]:
             good = little_ram(gpu, kind, points) and good
+        good = taking_turns(gpu, kind) and good
+        good = put_away(gpu, kind) and good
+        good = half_read(gpu, kind) and good
+        good = branching(gpu, kind) and good
     for head in [0, 300]:
         for question in [1, 3, 20]:
             good = another(gpu, head, question) and good

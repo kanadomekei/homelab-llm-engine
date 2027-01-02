@@ -79,7 +79,7 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
         var place = disk.slot_for(vram.now.held, taken)
         taken.append(place[0])
         if place[1]:
-            var points = vram.points()
+            var points = vram.points(vram.now.last_points())
             write(vram, disk, place[0], Kept[Saved](vram.now.held.copy(), vram.now.asked, [], points^), from_vram=True)
             written += 1
     for i in range(len(ram.kept) - 1, -1, -1):

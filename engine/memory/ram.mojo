@@ -1,17 +1,23 @@
-"""The conversations in RAM, and how much of it they may take."""
+"""The conversations in RAM, and how much of it they may take.
+
+The limit holds all the time, with the return points of the conversation in VRAM, as long as there is room for one of those. With less, one
+is kept all the same: a model with a memory of fixed size would read every question from the beginning without it. While two conversations
+change places, one layer is there twice.
+"""
 
 from std.collections import Set
 
 from memory.layers import size
 from memory.vram import Saved, Vram
-from plan.places import Kept, common
+from plan.places import Kept, OVERLAP, common
+from plan.shapes import Shapes
+
+comptime STAYS = -1  # instead of a number in `waits`: this one is needed right now
 
 
-def size_of(talk: Kept[Saved]) -> Int:
-    var out = size(talk.saved)
-    for p in talk.points:
-        out += size(p.saved)
-    return out
+def full_point(shapes: Shapes) -> Int:
+    """Bytes of a return point that reaches back as far as they do."""
+    return shapes.point_bytes(0, shapes.window + shapes.before_point + OVERLAP)
 
 
 struct Ram(Movable):
@@ -43,9 +49,9 @@ struct Ram(Movable):
                 out += size(p.saved)
         return out
 
-    def make_room(mut self, mut vram: Vram, new: Int) raises:
+    def make_room(mut self, mut vram: Vram, new: Int, goes_on: Bool = False) raises:
         """Forgets the conversations used longest ago, then return points that lie close together, until `new` bytes fit. One whose answer
-        goes on later stays: else two could throw out each other for ever."""
+        goes on later stays: else two could throw out each other for ever. `goes_on`: the point for the next question stays, too."""
         if self.used(vram) + new <= self.limit:
             return
         vram.layers.gpu.synchronize()  # copies may be under way
@@ -55,11 +61,30 @@ struct Ram(Movable):
                 i += 1
             else:
                 _ = self.kept.pop(i)
-        while len(vram.now.points) > 1 and self.used(vram) + new > self.limit:
-            _ = vram.now.points.pop(vram.now.closest_point())
+        self.thin_out(vram, new, goes_on)
+
+    def thin_out(self, mut vram: Vram, new: Int = 0, goes_on: Bool = False) raises:
+        """The second half of `make_room`. No copies may be under way."""
+        while self.used(vram) + new > self.limit:
+            var i = vram.now.closest_point(but=vram.now.next_goes_back_to() if goes_on else -1)
+            if i < 0:
+                return
+            _ = vram.now.points.pop(i)
+
+    def can_keep(self, mut vram: Vram, beside: Int = 0) -> Bool:
+        """Whether `make_room` can make enough for the conversation in VRAM and `beside` more bytes."""
+        var bytes = self.needs(vram) + beside
+        var all = vram.now.points.copy()
+        var next_one = vram.now.next_goes_back_to()
+        vram.now.points.clear()
+        if next_one >= 0:
+            vram.now.points.append(all[next_one].copy())
+        bytes += self.used(vram, waiting=True)
+        vram.now.points = all^
+        return bytes <= self.limit
 
     def needs(self, vram: Vram) -> Int:
-        """Bytes, to save the conversation in VRAM."""
+        """Bytes, to save the conversation in VRAM, besides the return points that it has."""
         ref shapes = vram.layers.shapes
         var bytes = shapes.far_bytes(len(vram.now.held))
         for place in vram.now.last_points():
@@ -73,6 +98,8 @@ struct Ram(Movable):
         var bytes = self.used(vram, waiting=True) + self.needs(vram)
         if other:
             bytes += shapes.far_bytes(other) + 2 * shapes.one_point()
+        elif not shapes.fixed:  # one that waits since the beginning of its question may have a smaller point than it will need
+            bytes += full_point(shapes)
         return bytes <= self.limit
 
     def make_room_for_both(mut self, mut vram: Vram, other: Int) raises -> Bool:
@@ -93,7 +120,8 @@ struct Ram(Movable):
 
     def keep_waiting(mut self, mut vram: Vram) raises:
         """`keep`, for one that goes on later. After `make_room_for_both`."""
-        self.keep(vram)
+        if not self.keep(vram):
+            raise Error("there is no room in RAM for a conversation that must wait")
         self.pauses += 1
         self.kept[len(self.kept) - 1].waits = self.pauses
 
@@ -106,15 +134,53 @@ struct Ram(Movable):
         if first >= 0:
             self.kept[first].waits = 0
 
-    def keep(mut self, mut vram: Vram, beside: Int = 0) raises:
-        """Saves the conversation in VRAM, in the place of its older states. `beside`: bytes that somebody else will add right after it."""
-        var n = len(vram.now.held)
-        var bytes = self.needs(vram)
-        if bytes > self.limit:
-            return
+    def forget_older_states(mut self, vram: Vram):
+        """Of the conversation in VRAM, which takes their place."""
         for i in range(len(self.kept) - 1, -1, -1):
             if not self.kept[i].waits and common(self.kept[i].tokens, vram.now.held) == len(self.kept[i].tokens):
                 _ = self.kept.pop(i)
-        self.make_room(vram, bytes + beside)
-        var points = vram.points()
-        self.kept.append(Kept[Saved](vram.now.held.copy(), vram.now.asked, vram.layers.saved(vram.layers.shapes.far, 0, n), points^))
+
+    def keep(mut self, mut vram: Vram) raises -> Bool:
+        """Saves the conversation in VRAM, in the place of its older states. False if there is no room for it: then nothing is forgotten."""
+        if not self.can_keep(vram):
+            return False
+        self.forget_older_states(vram)
+        var places = vram.now.last_points()  # `make_room` may forget points that they count on
+        self.make_room(vram, self.needs(vram), goes_on=True)
+        var points = vram.points(places)
+        var saved = vram.layers.saved(vram.layers.shapes.far, 0, len(vram.now.held))
+        self.kept.append(Kept[Saved](vram.now.held.copy(), vram.now.asked, saved^, points^))
+        return True
+
+    def change_places(mut self, mut vram: Vram, mut talk: Kept[Saved], at: Int, point: Int) raises -> Bool:
+        """For a conversation `talk` from RAM that has no room there beside the one in VRAM: the two change places, one layer after another, so
+        that only one layer is there twice. `talk` goes on at `at`, with its return point `point`. False if not even the one in VRAM has room,
+        beside the two return points that reading needs: then nothing has changed."""
+        ref shapes = vram.layers.shapes
+        var soon = 2 * full_point(shapes)
+        var beside = soon + (size(talk.points[point].saved) if point >= 0 else 0)
+        if not self.can_keep(vram, beside):
+            return False
+        self.forget_older_states(vram)
+        var places = vram.now.last_points()
+        self.make_room(vram, self.needs(vram) + beside, goes_on=True)
+        var leaves = Kept[Saved](vram.now.held.copy(), vram.now.asked, [], vram.points(places))
+        var n = len(leaves.tokens)
+        var bytes = max(shapes.far_bytes(n) + soon, shapes.far_bytes(len(talk.tokens)))
+        for p in leaves.points:
+            bytes += size(p.saved)
+        vram.know(talk, at)
+        self.thin_out(vram, bytes, goes_on=True)
+        talk.points = vram.now.points.copy()  # the others go before anything new comes
+        try:
+            for l in shapes.far:
+                leaves.saved.extend(vram.layers.saved([l], 0, n))
+                var one = talk.saved.pop(0)
+                vram.layers.copy(l, 0, at, one, back=True)
+                vram.layers.gpu.synchronize()
+                _ = one^
+        except problem:
+            vram.now.clear()  # nothing is known of what is there
+            raise problem^
+        self.kept.append(leaves^)
+        return True

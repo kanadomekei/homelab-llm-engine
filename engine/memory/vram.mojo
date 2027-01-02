@@ -32,10 +32,10 @@ struct Vram(Movable):
     def new_point(mut self, first: Int, end: Int) raises -> Point[Saved]:
         return self.new_point(first, end, self.layers.saved(self.layers.shapes.near, first, end))
 
-    def points(mut self) raises -> List[Point[Saved]]:
-        """Its return points, with those that it needs to go on later from where it is."""
+    def points(mut self, places: List[Tuple[Int, Int]]) raises -> List[Point[Saved]]:
+        """Its return points, with those at `places`: what it needs to go on later from where it is (Now.last_points)."""
         var out = self.now.points.copy()
-        for place in self.now.last_points():
+        for place in places:
             out.append(self.new_point(place[0], place[1]))
         return out^
 
@@ -45,7 +45,13 @@ struct Vram(Movable):
         """Makes the first `at` tokens of `talk` the conversation here. `synchronize` before `talk` goes."""
         for i in range(len(self.layers.shapes.far)):
             self.layers.copy(self.layers.shapes.far[i], 0, at, talk.saved[i], back=True)
+        self.know(talk, at)
+
+    def know(mut self, talk: Kept[Saved], at: Int):
+        """The first `at` tokens of `talk` are here now. What it needs for its next question can be told at once, before `return_to`."""
         self.now.held = List[Int](talk.tokens[:at])
+        self.now.asked = talk.asked
+        self.now.oldest = at
         self.now.points = talk.points.copy()
         self.now.wishes.clear()
 
