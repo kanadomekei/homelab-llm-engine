@@ -168,6 +168,11 @@ def main() raises:
     at(block.address)[unsafe_offset=0] = 128 + 16
     refused &= not pack(MXFP4.GGUF, block.address, 1, to.address, 0, 1)
     refused &= not pack(0, block.address, 1, to.address, 0, 1)
+    try:
+        unpack(0, block.address, 1, to.address, 1)
+        refused = False
+    except problem:
+        refused &= "GGUF type 0" in String(problem)
     print("OK  " if fits and refused else "FAIL", "scales that do not fit, and forms that are not known")
     _ = (block^, to^)
     exit(Int(failed > 0 or not fits or not refused))
