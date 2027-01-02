@@ -82,9 +82,10 @@ struct Conversations(Movable):
 
     def resume(mut self, ids: List[Int], asked: Int) raises -> Int:
         """`recall` for the one that was put away first. Its question has the first `asked` tokens."""
-        self.ram.next_goes_on()
+        var began = self.ram.next_goes_on()
         var at = self.recall(ids)
         self.vram.now.asked = asked
+        self.vram.now.began = began
         return at
 
     # Going back

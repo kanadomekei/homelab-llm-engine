@@ -39,6 +39,13 @@ struct Vram(Movable):
             out.append(self.new_point(place[0], place[1]))
         return out^
 
+    def kept(self, var saved: Saved, var points: List[Point[Saved]]) -> Kept[Saved]:
+        """What is known of it, with these layers' bytes."""
+        var out = Kept[Saved](self.now.held.copy(), self.now.asked, saved^, points^)
+        out.began = self.now.began
+        out.shared = self.now.shared
+        return out^
+
     # From RAM
 
     def bring(mut self, talk: Kept[Saved], at: Int) raises:
@@ -51,6 +58,7 @@ struct Vram(Movable):
         """The first `at` tokens of `talk` are here now. What it needs for its next question can be told at once, before `return_to`."""
         self.now.held = List[Int](talk.tokens[:at])
         self.now.asked = talk.asked
+        self.now.began = talk.began
         self.now.oldest = at
         self.now.points = talk.points.copy()
         self.now.wishes.clear()

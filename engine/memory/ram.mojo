@@ -125,14 +125,16 @@ struct Ram(Movable):
         self.pauses += 1
         self.kept[len(self.kept) - 1].waits = self.pauses
 
-    def next_goes_on(mut self):
-        """The one that has waited longest need not wait any more."""
+    def next_goes_on(mut self) -> Int:
+        """The one that has waited longest need not wait any more. Returns where its question began."""
         var first = -1
         for i in range(len(self.kept)):
             if self.kept[i].waits and (first < 0 or self.kept[i].waits < self.kept[first].waits):
                 first = i
-        if first >= 0:
-            self.kept[first].waits = 0
+        if first < 0:
+            return 0
+        self.kept[first].waits = 0
+        return self.kept[first].began
 
     def forget_older_states(mut self, vram: Vram):
         """Of the conversation in VRAM, which takes their place."""
@@ -149,7 +151,7 @@ struct Ram(Movable):
         self.make_room(vram, self.needs(vram), goes_on=True)
         var points = vram.points(places)
         var saved = vram.layers.saved(vram.layers.shapes.far, 0, len(vram.now.held))
-        self.kept.append(Kept[Saved](vram.now.held.copy(), vram.now.asked, saved^, points^))
+        self.kept.append(vram.kept(saved^, points^))
         return True
 
     def change_places(mut self, mut vram: Vram, mut talk: Kept[Saved], at: Int, point: Int) raises -> Bool:
@@ -164,7 +166,8 @@ struct Ram(Movable):
         self.forget_older_states(vram)
         var places = vram.now.last_points()
         self.make_room(vram, self.needs(vram) + beside, goes_on=True)
-        var leaves = Kept[Saved](vram.now.held.copy(), vram.now.asked, [], vram.points(places))
+        var points = vram.points(places)
+        var leaves = vram.kept([], points^)
         var n = len(leaves.tokens)
         var bytes = max(shapes.far_bytes(n) + soon, shapes.far_bytes(len(talk.tokens)))
         for p in leaves.points:

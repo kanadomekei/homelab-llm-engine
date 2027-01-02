@@ -13,6 +13,8 @@ from front.arguments import Arguments
 from memory.conversations import Conversations, WORTH_IT
 from memory.disk import Disk, SLOTS
 from memory.layers import Here, Layers
+from memory.stored import others_part, write
+from memory.vram import Saved
 from plan.places import *
 from plan.shapes import Memory, Shapes
 
@@ -526,6 +528,146 @@ def earlier_states() -> Bool:
     return say(True, "which conversation is an earlier state of another one")
 
 
+def fewer_saved() -> Bool:
+    """The return points that go to the SSD, of conversations with any: what the next question needs is always among them."""
+    var chance = Chance(5)
+    var left_out = 0
+    for _ in range(QUESTIONS):
+        var window = 64 * chance.below(2)  # 0: of a fixed size
+        var points = List[Point[Nothing]]()
+        var end = 0
+        for i in range(chance.below(16)):
+            end += 1 + chance.below(600) if i == 0 or chance.below(8) else 0  # some end at the same place
+            points.append(Point[Nothing](max(end - window - chance.below(40), 0) if window else end - 1, end, [], i))
+        if len(points) > 2 and chance.below(3) == 0:  # one that was made late
+            points.append(points.pop(chance.below(len(points))))
+        var k = Kept[Nothing](List[Int](length=end, fill=0), max(end - chance.below(700), 1), [], points.copy())
+        k.began = max(k.asked - chance.below(700), 0)
+        var ends = List[Int]()
+        for p in points:
+            if p.end not in ends:
+                ends.append(p.end)
+        var parts = List[Int]()
+        for _ in range(chance.below(3)):
+            parts.append(1 + chance.below(end + 1))
+        var which = worth_saving(k, parts, window)
+        if len(which) != min(len(ends), MOST_SAVED):
+            return say(False, String(len(which), " of ", len(points), " return points are saved"))
+        for i in range(1, len(which)):
+            if points[which[i - 1]].end >= points[which[i]].end:
+                return say(False, "the return points that are saved have another order, or one is there twice")
+        left_out += len(points) - len(which)
+
+        def same_way_back(place: Int) {imm} -> Bool:
+            var all = -1
+            var saved = -1
+            for i in range(len(points)):
+                var at = points[i].back_to(place, window)
+                all = max(all, at)
+                if i in which:
+                    saved = max(saved, at)
+            return all == saved or all == 0
+
+        var places: List[Int] = [end, k.asked, max(k.asked - TAIL, 0), k.began]
+        if len(parts) == 1:  # for more there may be no room
+            places.append(parts[0])
+        for place in places:
+            if not same_way_back(place):
+                return say(False, String("of ", len(points), " return points for ", end, " tokens, asked ", k.asked, " from ", k.began, " on, none that is saved leads to ", place))
+    return say(True, String("what a conversation needs later is saved with it; ", left_out, " return points were left out"))
+
+
+def saved_with_fewer(gpu: DeviceContext[], kind: String) raises -> Bool:
+    """A conversation with many return points goes to the SSD, and the engine starts again. The next question, the last one asked in another way,
+    and a new conversation with the same long beginning must go on where they would have without that. So must one whose file has them all.
+    Its last question is short or has many pieces, comes once or twice, and the other one that began like it may be forgotten."""
+    var folder = String("/tmp/skiff-fewer.", external_call["getpid", Int32](), "/")
+    var least = Int.max
+    var most = 0
+    var good = True
+    for how in range(16):
+        var all = how % 2 == 1  # the file has all points, as before there was a choice
+        var last = 400 if how & 2 else 30
+        var twice = how & 4 != 0
+        var gone = how & 8 != 0
+
+        def questions(mut past: Conversations) raises {imm} -> List[Int]:
+            """Returns the conversation without its last question."""
+            past.sparse = 1000 if gone else 1  # far from any return point, the place where they part is noted in the conversation itself
+            _ = ask(past, some_talk(3000, 60, head=1000), 100)  # another one, which begins like it
+            if not gone:
+                _ = past.store()
+            var talk = some_talk(2000, 30, head=1000)
+            past.sparse = 1
+            for turn in range(9):
+                _ = ask(past, talk, 150)
+                if gone:
+                    past.ram.kept.clear()
+                elif turn == 4:
+                    _ = past.store()  # its own earlier state is no other conversation
+                talk = past.held() + some_talk(2100 + 10 * turn, 30 if turn < 8 else last)
+            var before = past.held().copy()
+            _ = ask(past, talk, 150)
+            if twice:
+                _ = ask(past, talk, 170)
+            return before^
+
+        var past = small(gpu, kind, 1 << 20, folder)
+        var before = questions(past)
+        var talk = past.held().copy()
+        var ways: List[List[Int]] = [talk + [1, 2, 3], List[Int](talk[: past.vram.now.asked]) + [4, 5, 6], before + [7, 8, 9], some_talk(4000, 50, head=1000)]
+        var points = past.vram.points(past.vram.now.last_points())
+        var k = past.vram.kept([], points^)
+        if others_part(k, past.vram, past.ram, past.disk) != [1000]:
+            good = say(False, String(kind, ": where others part from this conversation"))
+        var slot = past.disk.slot_for(talk, [])[0]
+        if all:
+            var every = List[Int]()
+            for i in range(len(k.points)):
+                every.append(i)
+            write(past.vram, past.disk, slot, k, every, from_vram=True)
+        else:
+            _ = past.store()
+        for file in past.disk.files:
+            if file.slot == slot:
+                least = min(least, len(file.ends))
+                most = max(most, len(file.ends))
+                good = good and (all or len(file.ends) <= MOST_SAVED)
+        for w in range(len(ways)):
+            var usual = small(gpu, kind, 1 << 20)
+            _ = questions(usual)
+            var expected = ask(usual, ways[w], 0)
+            var again = small(gpu, kind, 1 << 20, folder)
+            var known = ask(again, ways[w], 0)
+            if known < expected:
+                good = say(False, String(kind, ", ", how, ": way ", w, " goes on at ", known, " after the SSD, and at ", expected, " without"))
+        for s in range(SLOTS):
+            remove_file(past.disk.path(s))
+    var path = zero(folder)
+    _ = external_call["rmdir", Int32](Int(path.unsafe_ptr()))
+    _ = path^
+    return say(good and least < most, String("a file with ", least, " return points beside a layer of kind ", kind, " is as good as one with all ", most))
+
+
+def where_it_began(gpu: DeviceContext[]) raises -> Bool:
+    """Where the last question began is still known when it is asked once more, also after another one, and after it has waited."""
+    var past = small(gpu, "both", 1 << 20)
+    _ = ask(past, some_talk(100, 600), 50)
+    var ids = past.held() + some_talk(200, 300)
+    var right = ask(past, ids, 50)
+    var good = past.vram.now.began == right and right >= 600
+    _ = ask(past, ids, 60)
+    good = good and past.vram.now.began == right
+    _ = ask(past, some_talk(300, 600), 50)
+    _ = ask(past, ids, 70)
+    good = good and past.vram.now.began == right
+    var all = past.held() + [1]
+    good = past.pause() and good
+    _ = ask(past, some_talk(400, 600), 50)
+    _ = past.resume(all, asked=len(ids))
+    return say(good and past.vram.now.began == right, "where the last question began is not forgotten")
+
+
 def told() raises -> Bool:
     """What the engine is told when it starts."""
     var right = Arguments()
@@ -555,11 +697,13 @@ def main() raises:
     good = walk("layers with a window", Now[Nothing](partly=True, fixed=False, window=64, circle=128)) and good
     good = walk("layers of a fixed size", Now[Nothing](partly=True, fixed=True, window=0, circle=0)) and good
     good = earlier_states() and good
+    good = fewer_saved() and good
     good = told() and good
     var host = DeviceContext[CompilationTarget()](api="cpu")
     # the same thing, but for its type: the engine knows only that of a GPU
     var gpu = Pointer[DeviceContext[], MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))[].copy()
     good = growing(gpu) and good
+    good = where_it_began(gpu) and good
     for kind in ["window", "fixed", "both"]:
         for points in [0, 2, 5]:
             good = little_ram(gpu, kind, points) and good
@@ -567,6 +711,7 @@ def main() raises:
         good = put_away(gpu, kind) and good
         good = half_read(gpu, kind) and good
         good = branching(gpu, kind) and good
+        good = saved_with_fewer(gpu, kind) and good
     for head in [0, 300]:
         for question in [1, 3, 20]:
             good = another(gpu, head, question) and good

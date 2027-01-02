@@ -4,7 +4,7 @@ from base.system import File, Writer
 from memory.disk import Disk, LEAST_SAVED, Match, SLOTS, write_all
 from memory.ram import Ram
 from memory.vram import Saved, Vram
-from plan.places import Kept, back_to, common, is_earlier_state
+from plan.places import Kept, back_to, common, is_earlier_state, worth_saving
 
 
 def load(mut vram: Vram, ram: Ram, disk: Disk, stored: Match) raises -> Bool:
@@ -80,7 +80,9 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
         taken.append(place[0])
         if place[1]:
             var points = vram.points(vram.now.last_points())
-            write(vram, disk, place[0], Kept[Saved](vram.now.held.copy(), vram.now.asked, [], points^), from_vram=True)
+            var k = vram.kept([], points^)
+            var which = worth_saving(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
+            write(vram, disk, place[0], k, which, from_vram=True)
             written += 1
     for i in range(len(ram.kept) - 1, -1, -1):
         if len(taken) == SLOTS or written >= most:
@@ -91,19 +93,41 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
         var place = disk.slot_for(k.tokens, taken)
         taken.append(place[0])
         if place[1]:
-            write(vram, disk, place[0], k)
+            var which = worth_saving(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
+            write(vram, disk, place[0], k, which)
             written += 1
     return written
 
 
-def write(vram: Vram, mut disk: Disk, slot: Int, k: Kept[Saved], from_vram: Bool = False) raises:
-    """`from_vram`: `k` is the conversation there, and has no `saved`."""
+def others_part(k: Kept[Saved], vram: Vram, ram: Ram, disk: Disk) -> List[Int]:
+    """The places where other conversations part from this one, as far as they are worth going back to. Its own states are no others."""
+    var out = List[Int]()
+    if k.shared >= LEAST_SAVED:
+        out.append(k.shared)  # that one may be gone
+
+    def look(tokens: List[Int], asked: Int) {mut out, imm}:
+        var same = common(k.tokens, tokens)
+        var own = is_earlier_state(k.asked, len(k.tokens), same) or is_earlier_state(asked, len(tokens), same)
+        if same >= LEAST_SAVED and not own and same not in out:
+            out.append(same)
+
+    look(vram.now.held, vram.now.asked)
+    for i in range(len(ram.kept) - 1, -1, -1):
+        look(ram.kept[i].tokens, ram.kept[i].asked)
+    for file in disk.files:
+        look(file.tokens, file.asked)
+    return out^
+
+
+def write(vram: Vram, mut disk: Disk, slot: Int, k: Kept[Saved], which: List[Int], from_vram: Bool = False) raises:
+    """`which`: of its return points. `from_vram`: `k` is the conversation there, and has no `saved`."""
     ref layers = vram.layers
     var n = len(k.tokens)
     var firsts = List[Int]()
     var ends = List[Int]()
     var bytes = layers.shapes.far_bytes(n)
-    for p in k.points:
+    for i in which:
+        ref p = k.points[i]
         firsts.append(p.first)
         ends.append(p.end)
         bytes += layers.shapes.point_bytes(p.first, p.end)
@@ -115,7 +139,8 @@ def write(vram: Vram, mut disk: Disk, slot: Int, k: Kept[Saved], from_vram: Bool
                 var one = layers.saved([l], 0, n)  # one at a time: there may not be RAM for all
                 layers.gpu.synchronize()
                 write_all(w, one)
-        for p in k.points:
+        for point in which:
+            ref p = k.points[point]
             for i in range(len(layers.shapes.near)):
                 layers.write(w, layers.shapes.near[i], p.first, p.end, p.saved[i])
 

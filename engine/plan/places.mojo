@@ -14,6 +14,7 @@ first: if there is no way back to that place, it is read once more, and gets a r
 
 comptime TAIL = 4  # tokens that start an answer and may be missing or different later: as many as any template leaves out of an ordinary next question (docs/design.md)
 comptime LEAST = 256  # a conversation that would lose fewer tokens than this is not worth a move
+comptime MOST_SAVED = 5  # return points of a conversation on the SSD
 comptime OVERLAP = 32  # the next question may write the last one's end differently, so a return point reaches back a little further
 
 
@@ -70,6 +71,8 @@ struct Kept[Saved: Copyable & Deinitable](Copyable, Movable):
     var asked: Int  # where its last question ended
     var saved: Self.Saved
     var points: List[Point[Self.Saved]]
+    var began: Int  # where that question began, as `Now.began`
+    var shared: Int  # as `Now.shared`
     var waits: Int  # its answer goes on later: the lowest number first. 0 if it has none
 
     def __init__(out self, var tokens: List[Int], asked: Int, var saved: Self.Saved, var points: List[Point[Self.Saved]]):
@@ -77,7 +80,63 @@ struct Kept[Saved: Copyable & Deinitable](Copyable, Movable):
         self.asked = asked
         self.saved = saved^
         self.points = points^
+        self.began = asked
+        self.shared = 0
         self.waits = 0
+
+
+def worth_saving[Saved: Copyable & Deinitable](k: Kept[Saved], parts: List[Int], window: Int) -> List[Int]:
+    """Which return points of a conversation go to the SSD with it, where each makes the file larger: at most `MOST_SAVED`, in the order of their
+    ends. First those that the next question is likely to need: for the end, for the last question and a little before its end, and for where
+    that began, to ask it in another way. Then those for `parts`, where others part from this conversation: a new one may begin like them. If
+    there is room for more, those that lie far apart."""
+    ref points = k.points
+    var left = List[Int]()
+    for i in range(len(points)):
+        var at = len(left)
+        while at and points[left[at - 1]].end > points[i].end:
+            at -= 1
+        if at and points[left[at - 1]].end == points[i].end:  # of two with one end, the one that reaches back further does for both
+            if points[i].first < points[left[at - 1]].first:
+                left[at - 1] = i
+            continue
+        left.insert(at, i)
+    if len(left) <= MOST_SAVED:
+        return left^
+    var chosen = List[Int]()
+
+    def choose(place: Int) {mut chosen, imm} -> Int:
+        """The one that leads closest to `place`."""
+        var best = -1
+        var most = 0
+        for i in left:
+            var at = points[i].back_to(place, window)
+            if at > most or (at == most and best >= 0 and i in chosen):
+                best = i
+                most = at
+        if best >= 0 and best not in chosen and len(chosen) < MOST_SAVED:
+            chosen.append(best)
+        return best
+
+    _ = choose(len(k.tokens))
+    var last = choose(max(k.asked - TAIL, 0))
+    _ = choose(k.asked)
+    if choose(k.began) == last:  # it was asked twice, or comes from the SSD, and nobody knows where it began
+        for i in range(1, len(left)):
+            if left[i] == last and left[i - 1] not in chosen:
+                chosen.append(left[i - 1])
+    for place in parts:
+        _ = choose(place)
+    while len(left) > MOST_SAVED:
+        var closest = -1
+        var least = Int.max
+        for i in range(len(left)):
+            var room = points[left[min(i + 1, len(left) - 1)]].end - (points[left[i - 1]].end if i else 0)
+            if left[i] not in chosen and room < least:
+                closest = i
+                least = room
+        _ = left.pop(closest)
+    return left^
 
 
 struct Found(Copyable, Movable):
@@ -106,6 +165,7 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
     var held: List[Int]  # the tokens whose keys and values are there, from position 0 on
     var oldest: Int  # the first position that the layers with a window still have; those of a fixed size are at this one
     var asked: Int  # where the last question ended
+    var began: Int  # and what had to be read for it began
     var shared: Int  # where this conversation parts from another one, if that needs a return point; else 0
     var wishes: List[Int]  # positions worth going back to
     var points: List[Point[Self.Saved]]  # its return points
@@ -118,6 +178,7 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
         self.held = List[Int]()
         self.oldest = 0
         self.asked = 0
+        self.began = 0
         self.shared = 0
         self.wishes = List[Int]()
         self.points = List[Point[Self.Saved]]()
@@ -128,6 +189,7 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
         self.wishes.clear()
         self.oldest = 0
         self.asked = 0
+        self.began = 0
         self.shared = 0
 
     # Return points
@@ -218,6 +280,8 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
             self.shared = min(known, length - tail)
         else:  # the next question may write the last one's end differently: then a little before that is right
             self.shared = 0 if came_back else min(self.shared, at)
+        if length != self.asked or at < self.began:  # else the same question comes once more
+            self.began = at
         self.asked = length
 
     # While the engine reads and writes

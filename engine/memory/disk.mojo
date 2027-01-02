@@ -1,6 +1,7 @@
 """Conversations on the SSD, for the next time the engine starts with this model: up to `SLOTS` files.
 
-They are written when nobody has asked for a while (front/service.mojo) and when the engine ends. A file holds all that a conversation has in RAM:
+They are written when nobody has asked for a while (front/service.mojo) and when the engine ends. A file holds what a conversation has in RAM,
+but not all of its return points (plan/places.mojo, `worth_saving`):
 
     whole numbers of 64 bits     MAGIC, the model, the file's size, when it was written, where the last question ended, how many tokens,
                                  how many return points; then each point's first and last position, and the tokens
