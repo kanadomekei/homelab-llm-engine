@@ -202,7 +202,9 @@ struct Prepared(Movable):
         sensible(len(self.inputs) > 0, "inputs")
 
         self.memories = List[Memory]()
+        sensible(v["memories"].kind == Kind.LIST, "memories")
         for m in v["memories"].items[]:
+            sensible(m.kind == Kind.OBJECT and m["shape"].kind == Kind.LIST, "memories")
             var shape = wholes(m["shape"], "memories")
             var one = Memory(word(m, "kind"), word(m, "type"), shape.copy())
             if one.fixed():
@@ -221,7 +223,10 @@ struct Prepared(Movable):
         sensible(0 < self.words_scale < Float32.max_finite, "words_scale")
         var pairs = v["pairs"]
         sensible(pairs.kind == Kind.OBJECT or pairs.kind == Kind.NONE, "pairs")
-        self.pairs = Pairs(pairs, self.file_sizes) if pairs.kind == Kind.OBJECT else Optional[Pairs]()
+        try:
+            self.pairs = Pairs(pairs, self.file_sizes) if pairs.kind == Kind.OBJECT else Optional[Pairs]()
+        except problem:
+            raise Error("'pairs': ", problem)
         self.beside = self.pairs.value().beside() if self.pairs else 0
 
         self.expert_files = List[List[List[Tensor]]]()

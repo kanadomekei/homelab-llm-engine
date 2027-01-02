@@ -12,10 +12,16 @@ comptime SLOTS = 4
 comptime LENGTH = 4096
 
 
-def working_bytes(free: Int, left: Int, known: Int, chunk: Int) raises -> Int:
+comptime CHANGE = 16 * MIB  # so little of what other programs have does not matter: about 8 kB for each token
+
+
+def working_bytes(free: Int, left: Int, known: Int, chunk: Int, others: Int = 0) raises -> Int:
     """What a step needs for each of the `chunk` tokens that it reads at once. `free` bytes of the GPU's memory there were before, `left` are
-    left, and `known` of what is gone are for other things. The GPU says only how much all programs have together. So if another one takes
-    or gives back some meanwhile, the number is wrong, and nobody would notice later. What cannot be is refused; a small change stays unseen."""
+    left, and `known` of what is gone are for other things. If another program takes or gives back some meanwhile, the number is wrong, and
+    nobody would notice later. `others`: so much more those have now that compute, such as another engine. The screen's are not among them:
+    of those only what cannot be is refused, and a small change stays unseen."""
+    if abs(others) > CHANGE:
+        raise Error("another program has taken or given back ", abs(others) // MIB, " MiB of the GPU's memory meanwhile. Try again")
     var used = free - left
     var working = used - known - CONTEXT
     if working <= 0:
@@ -33,6 +39,7 @@ def measure(var about: Prepared) raises:
     about.set_length(LENGTH)
     var slots = min(SLOTS, about.experts)
     var known = without_experts(about.memories, about.weight_bytes) + slots * about.slot_bytes()
+    var others = gpu.others()
     var free = gpu.free()
     allow(free - SPARE - CONTEXT)
     var e = Engine(about^, Settings(LENGTH, keep=0, slots=slots, empty=True))
@@ -43,7 +50,7 @@ def measure(var about: Prepared) raises:
             ids.append(1000 + (start + i) * 7919 % 50000)
         e.step(ids, start)
     var left = gpu.free()
-    var working = working_bytes(free, left, known, chunk)
+    var working = working_bytes(free, left, known, chunk, gpu.others() - others)
     print(t"{(free - left) // MIB} MiB in use, {known // MIB} of them for weights, {slots} experts of each layer and {LENGTH} tokens: {working} bytes for each token that is read at once", flush=True)
     var new = file + ".new"
     with open(new, "w") as f:

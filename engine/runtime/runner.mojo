@@ -88,7 +88,7 @@ struct Runner(Movable):
         return Int(self.rows.unsafe_ptr())
 
     def inputs(self, n: Int, rows: Int, ends: Int, start: Int, wanted: Int) raises -> Inputs:
-        """All that the graph asks for, by the names that `Definition.inputs` in models/ gives them: the addresses of what belongs to this
+        """All that the graph asks for, by the names that `step_inputs` in models/graph/whole.py gives them: the addresses of what belongs to this
         step of `n` tokens, and what stays."""
         ref m = self.model[].max[]
         var to = Inputs(m)

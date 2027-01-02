@@ -157,6 +157,13 @@ def measured_rule() raises -> Bool:
         except:
             refused = True
         good = say(refused, String("with ", left // MIB, " of ", free // MIB, " MiB left, the measurement is refused")) and good
+    for others in [-400 * MIB, 17 * MIB, 3000 * MIB, -MIB, 0, MIB]:  # another engine leaves SPARE, too: what is left says nothing then
+        var refused = False
+        try:
+            _ = working_bytes(free, SPARE + 40 * MIB, known, chunk, others)
+        except:
+            refused = True
+        good = say(refused == (abs(others) > MIB), String("others have ", others // MIB, " MiB more: refused, or not if that is little")) and good
     return good
 
 

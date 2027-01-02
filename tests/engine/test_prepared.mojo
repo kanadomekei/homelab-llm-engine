@@ -74,8 +74,8 @@ def senseless(v: Value) raises -> Bool:
                 continue
             var problem = refused(with_part(v, name, parse(String(other))))
             tried += 1
-            if not problem:
-                return say(False, String("'", name, "' may be ", other))
+            if name not in problem:
+                return say(False, String("'", name, "' may be ", other, ", or the error does not name it: ", problem))
     # and what only fails beside the others
     for both in [
         ("file_sizes", "[448]"),  # the experts of the last layer are in the second file

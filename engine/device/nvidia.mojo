@@ -1,7 +1,7 @@
 """What NVIDIA's management library says about the first GPU. Asked before MAX starts, and after it only to measure
 (runtime/measuring.mojo)."""
 
-from std.ffi import OwnedDLHandle
+from std.ffi import OwnedDLHandle, external_call
 
 from base.system import MIB, set_variable
 
@@ -36,6 +36,21 @@ struct Gpu(Movable):
         if self.lib.call["nvmlDeviceGetMemoryInfo", Int32](self.device, Int(sizes.unsafe_ptr())):
             raise Error("the GPU does not say how much memory is free")
         return sizes[1]
+
+    def others(self) raises -> Int:
+        """Bytes of its memory that other programs which compute on it have: those that only draw are not among them. 0 if the GPU does not say."""
+        comptime MOST = 256
+        comptime UNKNOWN = -1  # as NVIDIA says it
+        var count: List[UInt32] = [MOST]
+        var all = List[Int](length=3 * MOST, fill=0)  # each: its number, its bytes, and a part of the GPU
+        if self.lib.call["nvmlDeviceGetComputeRunningProcesses_v3", Int32](self.device, Int(count.unsafe_ptr()), Int(all.unsafe_ptr())):
+            return 0
+        var own = Int(external_call["getpid", Int32]())
+        var out = 0
+        for i in range(Int(count[0])):
+            if all[3 * i] & 0xFFFFFFFF != own and all[3 * i + 1] != UNKNOWN:
+                out += all[3 * i + 1]
+        return out
 
     def kind(self) raises -> String:
         """What a graph is compiled for, as MAX calls it: sm_89."""
