@@ -55,9 +55,17 @@ pub struct Running {
     template: Template,
     input: Input,
     asking: Asking,
-    pub stats: Arc<Mutex<Stats>>,
+    stats: Arc<Mutex<Stats>>,
     last_number: AtomicU64,
     ended: watch::Receiver<bool>,
+}
+
+/// What can be said of it without the lock.
+pub struct Known {
+    pub model: String,
+    pub about: About,
+    pub stats: Arc<Mutex<Stats>>,
+    pub ended: watch::Receiver<bool>,
 }
 
 /// A question to the engine. Dropped before its answer is over, it tells the engine that nobody waits any more.
@@ -79,6 +87,10 @@ impl Running {
         ended: watch::Receiver<bool>,
     ) -> Running {
         Running { model, about, template, input, asking, stats, last_number: AtomicU64::new(0), ended }
+    }
+
+    pub fn known(&self) -> Known {
+        Known { model: self.model.name.clone(), about: self.about.clone(), stats: self.stats.clone(), ended: self.ended.clone() }
     }
 
     pub fn alive(&self) -> bool {
@@ -118,7 +130,7 @@ impl Running {
         let line = format!("ask {number} {question}\n");
         let too_late = self.input.send(Some(line.into_bytes())).is_err() || !self.alive(); // it has just ended
         if too_late {
-            self.asking.lock().unwrap().clear();
+            self.asking.lock().unwrap().remove(&number);
         }
         (Question { number, said, input: self.input.clone(), asking: self.asking.clone() }, !too_late)
     }

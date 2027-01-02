@@ -28,5 +28,18 @@ struct Arguments(Movable):
                 return self.values[i]
         return default
 
-    def number(self, name: String, default: Int) raises -> Int:
-        return atol(self.text(name, String(default)))
+    def number(self, name: String, default: Int, least: Int = 0) raises -> Int:
+        var text = self.text(name, String(default))
+        try:
+            var n = atol(text)
+            if n >= least:
+                return n
+        except:
+            pass
+        raise Error("--", name, " needs a whole number from ", least, " on, not \"", text, "\"")
+
+    def is_on(self, name: String, default: String) raises -> Bool:
+        var text = self.text(name, default)
+        if text not in ["on", "off"]:
+            raise Error("--", name, " needs on or off, not \"", text, "\"")
+        return text == "on"

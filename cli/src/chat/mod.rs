@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::time::{interval, sleep};
 
 use crate::engine::{End, Failure, Said};
-use crate::{ENGINE_SETTINGS, PORT, Problem};
+use crate::{ENGINE_SETTINGS, PORT, Problem, check_setting};
 use client::{Client, Reply};
 use terminal::{Line, Terminal, faint, show};
 
@@ -46,7 +46,10 @@ fn arguments(args: &[String]) -> Result<Arguments, Problem> {
             ("--think", "on" | "off") => out.think = Some(value == "on"),
             ("--think", _) => return Err("--think needs on or off".into()),
             ("--think-limit", _) => out.thought = Some(value.parse().map_err(|_| "--think-limit needs a number of tokens")?),
-            _ if ENGINE_SETTINGS.contains(name) => out.engine.extend([name.clone(), value.clone()]),
+            _ if ENGINE_SETTINGS.contains(name) => {
+                check_setting(name, value)?;
+                out.engine.extend([name.clone(), value.clone()]);
+            }
             _ => {
                 return Err(
                     format!("{name} is not known: there are --port, --temperature, --think, --think-limit, {}", ENGINE_SETTINGS.join(", ")).into()
@@ -303,7 +306,15 @@ mod tests {
         let a = read("gemma --length 4096 hello --think off --think-limit 900 --temperature 0.5").ok().unwrap();
         assert_eq!((a.words, a.engine), (vec!["gemma".into(), "hello".into()], vec!["--length".into(), "4096".into()]));
         assert_eq!((a.port, a.temperature, effort_of(a.think), a.thought), (PORT, Some(0.5), "none", Some(900)));
-        for wrong in ["gemma --think maybe", "gemma --think-limit -1", "gemma --port", "gemma --port x", "gemma --nothing 1"] {
+        for wrong in [
+            "gemma --think maybe",
+            "gemma --think-limit -1",
+            "gemma --port",
+            "gemma --port x",
+            "gemma --nothing 1",
+            "gemma --length 32k",
+            "gemma --spec of",
+        ] {
             assert!(read(wrong).is_err(), "{wrong}");
         }
     }

@@ -15,13 +15,13 @@
 | `prepare/mod.rs`、`models.rs`、`prepared.rs` | エンジンのコンパイルとモデルの準備、GGUFのモデルを探す・一覧にする、準備が今のコード・GPU・Mojo・MAXに合っているかの判定 |
 | `prepare/gguf.rs`、`gpu.rs` | GGUFの先頭だけを読み、準備できないファイルを理由付きで断る、GPUの種類を調べる |
 | `template.rs` | 会話を、モデルが学習した形の1つの文章に組み立てる（[minijinja](https://github.com/mitsuhiko/minijinja)） |
-| `limited.rs` | `systemd-run` によるRAM・CPU・ネットワークの制限と、メモリの見張り |
+| `limited.rs` | `systemd-run` によるRAM・CPU・ネットワークの制限と、メモリの見張り。止められたときは、その理由（RAM不足など）を言う |
 | `bin/skiff-checks.rs` | `pixi run test`。使う人のプログラム（`skiff`）には入らない |
 
 | `engine/` | 内容 |
 |---|---|
 | `main.mojo` | 入り口。モデルを1つ読み、質問を待つ |
-| `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、VRAMの配分 |
+| `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、VRAMの配分、会話に使うRAMの上限 |
 | `runtime/measuring.mojo` | 準備の最後に1回だけ、計算に要るVRAMを測る |
 | `device/` | **GPUに聞くことはここだけ。** 種類、空いているVRAM。ほかのファイルは `__init__.mojo` から受け取り、メーカーごとの中身は `nvidia.mojo` |
 | `runtime/runner.mojo` | GPUで計算を走らせる。MAX、設計図、入出力の場所、サイズ別（1・2・4・8トークン）の記録と再生 |
@@ -37,6 +37,7 @@
 | `text/limit.mojo` | 長すぎる考えを終わらせ、答えを書かせる |
 | `text/readers.mojo`、`pieces.mojo`、`families/` | 考え・答え・道具の呼び出しへの分離。書き方はモデルの系統ごとに `families/` の1ファイル |
 | `text/grammar.mojo`、`schema.mojo`、`forms.mojo` | 決まった形（JSON）の文法、JSON Schemaを文法に直す、合う言葉だけに絞る |
+| `text/kinds.mojo` | JSON Schemaが、どの種類の値（文字、数、一覧など）を許すか。引用符なしで書かれるQwenの引数を、正しい種類に直すのにも使う |
 | `text/ranges.mojo`、`pattern.mojo` | 数の範囲と文字の範囲、正規表現（`pattern`）を文法に直す |
 | `text/picking.mojo` | 次の言葉を選ぶ |
 | `front/arguments.mojo` | 起動のときの設定を読む |
@@ -82,5 +83,5 @@
 |---|---|
 | `shared.json` | 版、番号で呼ぶものの名前、大きさ |
 | `weights.json` | GGUFの重みの形式。番号、大きさ、エキスパートをどの形でGPUに渡すか |
-| `families.json` | 対応するモデルの系統。定義の場所、使えるエキスパートの形 |
+| `families.json` | 対応するモデルの系統。定義の場所、使えるエキスパートの形、準備できないファイルの条件と理由 |
 | `lines.txt` | CLIとエンジンの伝言の見本 |

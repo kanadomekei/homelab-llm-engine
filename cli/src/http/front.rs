@@ -1,12 +1,12 @@
 //! What programs made for OpenAI's API see. All HTTP is here; the engine gets the questions through a pipe (engine/).
 //!
-//!   GET  /v1/models              all prepared models, whether they run or not
+//!   GET  /v1/models              all models that are prepared and can start, whether they run or not
 //!   POST /v1/chat/completions    text only, in one piece or as a stream (openai.rs)
 //!   POST /v1/responses           the same in the form of OpenAI's newer API (responses.rs)
 //!   POST /v1/messages            and of Anthropic's, which Claude Code speaks (messages.rs)
 //!   GET  /stats                  what the running engine has in VRAM, and how quick it has been so far
 //!   POST /unload                 stops the engine, to have the GPU for something else
-//!   GET  /health                 also says which model is running
+//!   GET  /health                 also says which model is running, and which one is just starting
 //!
 //! For our own chat in the terminal (chat/client.rs), which so need not start a second engine:
 //!
@@ -80,7 +80,8 @@ impl Front {
         }
         let path = request.uri().path().to_string();
         if request.method() == Method::GET && path == "/health" {
-            return Ok(whole(StatusCode::OK, json!({"status": "ok", "running": self.engine.now().map(|now| now.0)})));
+            let (running, starting) = (self.engine.now().map(|now| now.0), self.engine.starting());
+            return Ok(whole(StatusCode::OK, json!({"status": "ok", "running": running, "starting": starting})));
         }
         if request.method() == Method::POST && path == "/v1/messages" {
             let answer = self.answer_messages(request).await;
@@ -229,11 +230,24 @@ impl Front {
             return Ok(only.clone());
         }
         let all = self.models()?;
-        models::find(&all, name).cloned().ok_or_else(|| {
-            let names: Vec<_> = all.iter().map(|m| m.name.as_str()).collect();
-            let message = format!("there is no model \"{name}\", or more than one; there are: {}", names.join(", "));
-            refused(StatusCode::NOT_FOUND, "model_not_found", message)
-        })
+        if let Some(model) = models::find(&all, name) {
+            return Ok(model.clone());
+        }
+        // such as after a new version of MAX: then it must be prepared again
+        let others = models::all_gguf(&self.root).unwrap_or_default();
+        let before = models::prepared_before(&self.root, &others);
+        let meant = models::find(&before, name).or_else(|| models::find(&others, name));
+        if let Some(problem) = meant.and_then(|m| models::problem(&self.root, m)) {
+            return Err(refused(StatusCode::BAD_REQUEST, "model_not_ready", problem)); // no 503: programs would ask again and again
+        }
+        let names = |all: &[Model]| all.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        let like: Vec<_> = others.into_iter().filter(|m| m.is_like(name)).collect();
+        let message = match (like.len(), all.len()) {
+            (0, 0) => format!("there is no model \"{name}\", and none that can start"),
+            (0, _) => format!("there is no model \"{name}\"; there are: {}", names(&all)),
+            _ => format!("more than one model has \"{name}\" in its name: {}", names(&like)),
+        };
+        Err(refused(StatusCode::NOT_FOUND, "model_not_found", message))
     }
 }
 
@@ -314,7 +328,7 @@ impl Writing {
                     self.question.stop();
                     self.stopped = true;
                 }
-                (new.into_iter().collect(), false)
+                (new, false)
             }
         })
     }

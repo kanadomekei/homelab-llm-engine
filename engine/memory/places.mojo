@@ -12,7 +12,7 @@ Programs begin every conversation with the same long instructions. Where those e
 first: if there is no way back to that place, it is read once more, and gets a return point this time (`shared`).
 """
 
-comptime TAIL = 4  # tokens that start an answer and may be missing or different later, for layers of a fixed size
+comptime TAIL = 4  # tokens that start an answer and may be missing or different later: as many as any template leaves out of an ordinary next question (docs/design.md)
 comptime LEAST = 256  # a conversation that would lose fewer tokens than this is not worth a move
 comptime OVERLAP = 32  # the next question may write the last one's end differently, so a return point reaches back a little further
 
@@ -24,6 +24,17 @@ def common(a: List[Int], b: List[Int]) -> Int:
         if a[i] != b[i]:
             return i
     return n
+
+
+def is_earlier_state(asked: Int, tokens: Int, same: Int) -> Bool:
+    """Whether a conversation of `tokens` tokens goes on in another one that shares its first `same`, which can then take its place. If so, the
+    other one has all of its last question, which ended at `asked`, but for the words of the template that start an answer.
+    What came after the question does not count: a model's thought is left out of the next one. If the question has not been read to its end,
+    the other one must have all that was read.
+
+    A margin larger than those words would be as long as a short question: then any conversation would be a later state of one that began
+    with "Hi"."""
+    return same >= min(asked - TAIL, tokens)
 
 
 def back_to(first: Int, end: Int, position: Int, window: Int) -> Int:
@@ -197,9 +208,8 @@ struct Now[Saved: Copyable & Deinitable](Copyable, Movable):
         return best^
 
     def is_worth_keeping(self, same: Int) -> Bool:
-        """Whether this conversation should go to RAM when a question comes that shares only its first `same` tokens. What a model
-        thought is left out of its next question: such an end is not worth it, another conversation is."""
-        return len(self.held) - same >= LEAST and same < self.asked - OVERLAP
+        """Whether this conversation should go to RAM when a question comes that shares only its first `same` tokens."""
+        return len(self.held) - same >= LEAST and not is_earlier_state(self.asked, len(self.held), same)
 
     def ask(mut self, length: Int, at: Int, known: Int, came_back: Bool, tail: Int):
         """A question of `length` tokens goes on at `at`. `known`: so many have been read before, whether there is a way back or not.

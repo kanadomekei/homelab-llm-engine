@@ -411,7 +411,9 @@ struct Reader[origin: ImmOrigin]:
         self.digits()
         if self.s[first] == 48 and self.at > first + 1:
             raise Error("a number begins with 0 at byte ", first)
-        var whole = self.at - first < 19
+        var n = self.at - first
+        # 64 bits and a sign. Texts of the same length have the order of their numbers
+        var whole = n < 19 or (n == 19 and text_of(self.s[first : self.at]) <= ("9223372036854775808" if first > from_ else "9223372036854775807"))
         if self.at < len(self.s) and self.s[self.at] == 46:
             whole = False
             self.at += 1

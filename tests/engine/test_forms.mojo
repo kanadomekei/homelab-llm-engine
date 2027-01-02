@@ -1,6 +1,8 @@
 """Compares which texts fit a form with recorded cases. Usage: test_forms CASES.json.
 
 The cases come from the forms that the engine had in Python (commit 0919d65), which had been checked against the library jsonschema.
+Ranges and patterns are from tools/new_model/make_form_cases.py. The last ones are schemas as Pydantic and OpenAI's library write them, and ones
+that make no sense or ask for what is not checked.
 """
 
 from std.sys import argv, exit

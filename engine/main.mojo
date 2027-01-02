@@ -28,25 +28,28 @@ def run() raises:
     var name = stem(s.path)
     var data = s.text("data", "data")
     var begin = seconds()
-    var model = Prepared(s.text("prepared", ""), s.path)
-    if s.text("measure", "off") == "on":  # once, after it was prepared
-        measure(model^)
-        return
-    var tok = Tokenizer(model.folder)
-    var keep = s.number("keep", -1)
+    var only_measure = s.is_on("measure", "off")
+    var keep = s.number("keep", -1, least=-1)
     var disk = s.text("disk", "on")  # or "off", or another folder
     var how = Settings(
-        s.number("length", 32768),
+        s.number("length", 32768, least=1),
         vram=s.number("vram", 0) * MIB,
         keep=keep * MIB if keep >= 0 else -1,
         saved="" if disk == "off" else (data + "/conversations" if disk == "on" else disk) + "/" + name,
-        drafts=s.text("spec", "on") != "off",
+        drafts=s.is_on("spec", "on"),
         chunk=s.number("chunk", 0),
     )
+    var model = Prepared(s.text("prepared", ""), s.path)
+    if only_measure:  # once, after it was prepared
+        measure(model^)
+        return
+    var tok = Tokenizer(model.folder)
     var e = Engine(model^, how)
     e.warm_up()
     var where = String(e.experts.slots, " of ", e.about.experts, " experts of each layer in VRAM, ") if e.about.experts else String()
     print(t"{where}room for {e.length} tokens, {e.past.ram.limit // MIB} MiB of RAM for other conversations; ready after {tenths(seconds() - begin)} s", flush=True)
+    if e.keeps_what_it_can and e.past.forgets(e.length):
+        print("that is so little that conversations will be forgotten; the engine looks for more before each question", flush=True)
     if e.ready:
         print(t"{e.ready} of the experts used most last time are there already", flush=True)
     serve(e, tok)

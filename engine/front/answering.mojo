@@ -42,23 +42,27 @@ struct Answering(Movable):
         var ids: List[Int],
         most: Int,
         var picker: Picker,
-        tools: Value = Value(),
         var form: Optional[Form] = None,
+        var reader: Optional[AnswerReader] = None,
+        var calls: Optional[CallForm] = None,
         var openings: List[List[Int]] = [],
         thought: Int = -1,
     ) raises:
-        """`thought`: tokens to think at most, -1 for any number."""
+        """`reader` and `calls`: see `Question`; None without tools. `thought`: tokens to think at most, -1 for any number."""
         self.began = seconds()
         self.first = self.began
         self.paused = 0
         self.picker = picker^
         self.form = form^
         self.openings = openings^
-        self.reader = AnswerReader(tok, ids, tools)
-        self.reader.can_call = tools.true()
-        self.calls = CallForm(tok, self.reader, tools) if tools.true() else Optional[CallForm]()
+        if reader:
+            self.reader = reader.take()
+        else:
+            self.reader = AnswerReader(tok, ids, Value())
+            self.reader.can_call = False
+        self.calls = calls^
         self.limit = ThoughtLimit(thought)
-        self.marks = tok.instead_of_answer(tools.true())
+        self.marks = tok.instead_of_answer(Bool(self.calls))
         self.drafts = Drafts(e.draft_cost())
         self.written = List[Int]()
         self.most = most

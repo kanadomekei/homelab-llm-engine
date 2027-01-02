@@ -45,6 +45,7 @@ from front.answering import Answering
 from front.question import Question, Refusal
 from runtime.engine import Engine
 from runtime.experts import Counters
+from text.calls import CallForm
 from text.forms import Form
 from text.pieces import Piece
 from text.tokenizer import Tokenizer
@@ -177,12 +178,14 @@ struct Service(Movable):
     var queue: List[Waiting]
     var open: List[Open]  # the first one has its turn
     var length: Int
+    var said: Bool  # that two answers cannot take turns
 
     def __init__(out self, length: Int):
         self.pipe = Pipe()
         self.queue = List[Waiting]()
         self.open = List[Open]()
         self.length = length
+        self.said = False
 
     def look(mut self, tok: Tokenizer, wait: Int):
         """Takes what has come."""
@@ -213,15 +216,22 @@ struct Service(Movable):
     def begin(mut self, mut e: Engine, tok: Tokenizer) raises:
         """Gives the next question its first turn."""
         var job = self.queue.pop(0)
-        ref q = job.question
         self.pipe.send(job.number, "begin", new_object())
-        var form = Form(q.form.value()) if q.form else Optional[Form]()
+        ref q = job.question
+        var form = q.form.take() if q.form else Optional[Form]()
+        var calls = q.calls.take() if q.calls else Optional[CallForm]()
         try:
-            var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), q.tools, form^, q.openings.copy(), q.thought)
+            var a = Answering(e, tok, q.ids.copy(), q.most, q.picker(), form^, q.reader.take(), calls^, q.openings.copy(), q.thought)
             self.open.insert(0, Open(job.number, a^))
         except problem:
             self.pipe.fail(job.number, 500, BROKEN)
             raise problem^
+
+    def look_for_ram(mut self, mut e: Engine):
+        """Before a question begins."""
+        if e.look_for_ram():
+            print(t"{e.past.ram.limit // MIB} MiB of RAM for other conversations from now on", flush=True)
+            self.said = False
 
     def turn(mut self, mut e: Engine, tok: Tokenizer) raises:
         """Goes on with the first answer until it is over, or until it is another one's turn."""
@@ -239,7 +249,13 @@ struct Service(Movable):
             var others = len(self.open) > 1 or len(self.queue) > 0
             if others and not alone and seconds() - since >= TURN:
                 var new = len(self.open) < TOGETHER and len(self.queue) > 0
+                if new:
+                    self.look_for_ram(e)
                 alone = not self.open[0].answering.pause(e, len(self.queue[0].question.ids) if new else 0)
+                if alone and not self.said:
+                    var room = e.past.ram.limit // MIB
+                    print(t"{room} MiB of RAM are too few for two conversations: one answer waits for the end of the other", flush=True)
+                    self.said = True
                 if not alone:
                     count()
                     if new:
@@ -323,6 +339,7 @@ def serve(mut e: Engine, tok: Tokenizer) raises:
         unsaved = True
         saving = False
         try:
+            s.look_for_ram(e)
             s.begin(e, tok)
             while len(s.open) and not s.pipe.over:
                 s.turn(e, tok)

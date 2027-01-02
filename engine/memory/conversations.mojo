@@ -7,12 +7,17 @@ One conversation is in VRAM (vram.mojo), others are in RAM (ram.mojo). When nobo
 go to the SSD (stored.mojo, disk.mojo), and the next engine finds them there. Where a conversation can go on is decided in places.mojo.
 """
 
+from base.system import MIB
 from memory.disk import Disk, LEAST_SAVED, SLOTS
 from memory.layers import Layers
 from memory.places import Found, LEAST, TAIL, common
 from memory.ram import Ram, size_of
 from memory.stored import load, store
 from memory.vram import Vram
+
+
+comptime LONG = 8000  # tokens of a conversation that should have room in RAM
+comptime WORTH_IT = 64 * MIB  # a smaller growth helps nobody, and every one is said
 
 
 def reads_between_points(layers: Layers, limit: Int) -> Int:
@@ -28,11 +33,31 @@ struct Conversations(Movable):
     var sparse: Int  # long prompts get a return point every so many reads
 
     def __init__(out self, var layers: Layers, limit: Int, var disk: Disk):
-        self.tail = TAIL if layers.fixed and limit else 0
-        self.sparse = reads_between_points(layers, limit)
+        self.tail = 0
+        self.sparse = 1
         self.vram = Vram(layers^)
         self.ram = Ram(limit)
         self.disk = disk^
+        self.set_limit(limit)
+
+    def set_limit(mut self, limit: Int):
+        """How many bytes of RAM conversations may take, and all that follows from it."""
+        ref layers = self.vram.layers
+        self.ram.limit = limit
+        self.tail = TAIL if layers.fixed and limit else 0
+        self.sparse = reads_between_points(layers, limit)
+
+    def grow(mut self, limit: Int) -> Bool:
+        """Takes this limit if it is higher than the one so far by enough, and says whether it is."""
+        if limit < self.ram.limit + WORTH_IT:
+            return False
+        self.set_limit(limit)
+        return True
+
+    def forgets(self, length: Int) -> Bool:
+        """Whether not even one long conversation has room in RAM, where one can have `length` tokens."""
+        ref layers = self.vram.layers
+        return layers.bytes(layers.far, 0, min(length, LONG)) + layers.one_point() > self.ram.limit
 
     def used(self) -> Int:
         """Bytes in RAM."""

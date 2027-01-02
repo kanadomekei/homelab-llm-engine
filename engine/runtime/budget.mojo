@@ -8,6 +8,8 @@ from base.system import MIB, read_text, set_variable
 from device import CONTEXT, Gpu, SPARE
 
 comptime LOST = 48 * MIB  # lost between the pieces
+comptime MOST_KEPT = 2048 * MIB  # RAM for other conversations
+comptime FOR_OTHERS = 5 << 30  # RAM that stays for other programs
 comptime MANAGER = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_"
 
 
@@ -30,13 +32,23 @@ def fit(gpu: Gpu, fixed: Int, each: Int, most: Int, vram: Int) raises -> Int:
     return slots
 
 
-def spare_ram() raises -> Int:
-    """How many bytes of RAM other conversations may take, once the experts are loaded: up to 2 GB, with 5 GB left for other programs.
+def ram_limit(now: Int, used: Int, available: Int, point: Int, needs_points: Bool) -> Int:
+    """How many bytes of RAM other conversations may take, if they may take `now` so far and have `used`: up to 2 GB, with 5 GB left for other
+    programs. Never less than before: MAX gives nothing back.
 
-    MAX takes such memory in pieces of 1.3 GB, so up to twice as much can go.
+    MAX takes such memory in pieces of 1.3 GB, so up to twice as much can go: of what is `available` it is only half. `needs_points`: the
+    model goes on from return points only, of `point` bytes each. Without room for two, it would read every question from the beginning.
     """
-    for line in read_text("/proc/meminfo").split("\n"):
-        if line.startswith("MemAvailable:"):
-            var available = atol(String(line).split(":")[1].replace("kB", "").strip()) << 10
-            return max(min(2048 * MIB, (available - (5 << 30)) // 2), 0)
+    var can = min(MOST_KEPT, used + max(available - FOR_OTHERS, 0) // 2)
+    return max(now, can, 2 * point if needs_points else 0)
+
+
+def available_ram() -> Int:
+    """What programs can still take, in bytes; 0 if Linux does not say it."""
+    try:
+        for line in read_text("/proc/meminfo").split("\n"):
+            if line.startswith("MemAvailable:"):
+                return atol(String(line).split(":")[1].replace("kB", "").strip()) << 10
+    except:
+        pass
     return 0

@@ -19,9 +19,11 @@ import threading
 import time
 from pathlib import Path
 
+from tests.server.common import engines
+
 ROOT = Path(__file__).resolve().parents[2]
 HOURS = float(sys.argv[1]) if len(sys.argv) > 1 else 2
-PORT, KEY = 8098, "test-key"
+PORT, KEY = 8096, "test-key"  # the other tests have 8097 and 8098
 IDLE = 1.0  # minutes
 CHANGE = 600  # seconds with one model
 SHORT, SPARE = (
@@ -202,11 +204,6 @@ def memory(pid):
         return 0, 0
 
 
-def engine():
-    out = subprocess.run(["pgrep", "-x", "llm"], capture_output=True, text=True).stdout.split()
-    return int(out[0]) if out else 0
-
-
 def free():
     """MiB of RAM that programs can still get."""
     return int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) // 1024
@@ -241,6 +238,7 @@ def main():
         stdout=log,
         stderr=log,
     )
+    engine = lambda: next(iter(engines(server.pid)), 0)
     time.sleep(2)
     c = http.client.HTTPConnection("127.0.0.1", PORT)
     c.request("GET", "/v1/models", headers={"Authorization": "Bearer " + KEY})

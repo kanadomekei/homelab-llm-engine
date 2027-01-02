@@ -147,6 +147,147 @@ def write(tok: Tokenizer, ids: List[Int], tools: Value, slips: List[Int], mut ch
     return out^
 
 
+def call_of(tok: Tokenizer, name: String, text: String) raises -> List[Int]:
+    """A call of the tool weather with this text as its only argument, as each family writes it."""
+    var quoted = Value.of(text).json()
+    var mark = tok.family.call[0]
+    var rest = String("<parameter=", name, ">\n", text, "\n</parameter>\n</function>\n</tool_call>")
+    if tok.family.headers:
+        rest = String("{", Value.of(name).json(), ":", quoted, "}<|call|>")
+    elif mark == "<|tool_call>":
+        rest = String(name, ':<|"|>', text, '<|"|>}<tool_call|>')
+    elif mark == "<|tool_call_start|>":
+        rest = String(name, "='", text, "')]<|tool_call_end|>")
+    elif mark == "<|content_invoke_tool_json|>":
+        rest = String("{", Value.of(name).json(), ":", quoted, "}}<|end_message|>")
+    var out = tok.begin_call("weather", [])
+    out.extend(tok.encode(rest))
+    return out^
+
+
+def arguments_of(tok: Tokenizer, ids: List[Int], parameters: Value) raises -> String:
+    """What a program gets of this call, if the tool is described like this; or what does not fit."""
+    var tools = parse('[{"type": "function", "function": {"name": "weather"}}]')
+    tools.items[][0].items[][1].put("parameters", parameters.copy())
+    var reader = AnswerReader(tok, [], tools)
+    var form = CallForm(tok, reader, tools)
+    var out = String()
+    for token in ids:
+        if not form.fits(tok, reader, token):
+            return String("no way on with '", tok.decode_all([token]), "'")
+        for p in reader.add(tok, token):
+            if p.kind == Says.ARGUMENTS:
+                out += p.text
+        form.note(tok, reader, token)
+    return parse(out).json()
+
+
+def strange_tools(tok: Tokenizer) raises -> Int:
+    """A description that makes no sense forbids nothing, and above all it does not end the engine."""
+    var all: List[String] = [
+        '{"properties": ["city"], "additionalProperties": false}',
+        '{"properties": "city", "additionalProperties": false}',
+        '{"properties": {"city": 5}, "additionalProperties": false}',
+        '{"properties": {"city": {"type": 5, "enum": 7, "anyOf": "x", "$ref": 5}}}',
+        '{"properties": {"city": {"type": [1, null], "const": {}, "allOf": [1], "oneOf": [[]]}}}',
+        '{"properties": {"city": {"$ref": "#/properties/city"}}}',
+        '{"properties": {"city": {"$ref": "#/nothing"}}, "required": 3}',
+        '{"properties": null}',
+        '["city"]',
+        '"city"',
+        "5",
+        "null",
+    ]
+    var chain = String()
+    for i in range(3000):  # far deeper than anything is followed
+        chain += String('"', i, '": {"$ref": "#/$defs/', i + 1, '"}, ')
+    all.append(String('{"properties": {"city": {"$ref": "#/$defs/0"}}, "$defs": {', chain, '"3000": {"type": "string"}}}'))
+    var wrong = 0
+    for about in all:
+        var got = arguments_of(tok, call_of(tok, "city", "Oslo"), parse(about))
+        if got != '{"city": "Oslo"}':
+            wrong += 1
+            print("  ", about[byte=0 : min(70, about.byte_length())], got)
+    for about in ['{"additionalProperties": false}', '{"properties": [], "additionalProperties": false}', '{"properties": null, "additionalProperties": false}']:
+        var got = arguments_of(tok, call_of(tok, "city", "Oslo"), parse(about))
+        if not got.startswith("no way on"):
+            wrong += 1
+            print("  ", about, got)
+    print("OK  " if not wrong else "FAIL", "tools with a strange description:", len(all) + 3 - wrong, "of", len(all) + 3)
+    return wrong
+
+
+def kinds_of_arguments(tok: Tokenizer) raises -> Int:
+    """An argument as its tool wants it. Only Qwen writes a text without quotes, so that its kind must be looked up."""
+    var maybe_text = '{"anyOf": [{"type": "string"}, {"type": "null"}]}'
+    var all: List[List[String]] = [[maybe_text, "12", '"12"'], [maybe_text, '{"a": 1}', '"{\\"a\\": 1}"']]
+    if tok.family.call[0] == "<tool_call>":
+        var list = '{"type": ["string", "array"]}'
+        var number = '{"type": ["string", "integer"]}'
+        var choice = '{"anyOf": [{"enum": ["1", "2"]}, {"type": "integer"}]}'
+        var itself = '{"$ref": "#/$defs/tree"}'
+        all.extend([
+            [maybe_text, "null", "null"],
+            [maybe_text, "None", '"None"'],
+            [maybe_text, "true", '"true"'],
+            ['{"oneOf": [{"type": "string"}, {"type": "null"}]}', "12", '"12"'],
+            ['{"allOf": [{"$ref": "#/$defs/name"}], "default": null}', "12", '"12"'],
+            ['{"$ref": "#/$defs/name"}', "[1]", '"[1]"'],
+            ['{"$ref": "#/definitions/old"}', "12", '"12"'],
+            ['{"type": ["string", "null"], "anyOf": [{"maxLength": 9}, {"type": "null"}]}', "12", '"12"'],
+            ['{"anyOf": [{"type": "string"}, {"type": "null"}], "maxLength": 9}', "null", "null"],
+            [list, '["a", 1]', '["a", 1]'],
+            [list, "[a", '"[a"'],
+            [list, "12", '"12"'],
+            [list, '{"a": 1}', '"{\\"a\\": 1}"'],
+            [number, "12", "12"],
+            [number, "1.5", '"1.5"'],
+            [number, "9223372036854775807", "9223372036854775807"],
+            [number, "123456789012345678901234567890", "123456789012345678901234567890"],
+            ['{"type": ["string", "number"]}', "12", "12"],
+            ['{"type": ["string", "number"]}', "1.50", "1.50"],
+            ['{"type": ["string", "boolean"]}', "true", "true"],
+            ['{"type": ["string", "boolean"]}', "True", '"True"'],
+            ['{"type": ["string", "object"]}', '{"a": 1}', '{"a": 1}'],
+            ['{"enum": ["1", "2"]}', "1", '"1"'],
+            ['{"enum": ["1", "2"]}', "3", '"3"'],
+            ['{"const": "12"}', "12", '"12"'],
+            ['{"enum": ["low", 3]}', "3", "3"],
+            [choice, "1", '"1"'],
+            [choice, "3", "3"],
+            [itself, "12", '"12"'],
+            [itself, '["a"]', '["a"]'],
+            ['{"$ref": "#/$defs/nothing_but_itself"}', "12", "12"],
+            # the quotes of a text belong to it
+            ['{"type": "string"}', '"foo bar"', '"\\"foo bar\\""'],
+            ['{"type": "string"}', '""', '"\\"\\""'],
+            ['{"type": "string"}', '  "x"', '"  \\"x\\""'],
+            [maybe_text, '"foo bar"', '"\\"foo bar\\""'],
+            [list, '"a"', '"\\"a\\""'],
+            [number, '"12"', '"\\"12\\""'],
+            # as before: the kind is clear, or nothing is said about it
+            ['{"type": "string"}', "null", '"null"'],
+            ['{"type": "integer"}', "12", "12"],
+            ['{"type": "integer"}', "many", '"many"'],
+            ['{"type": "boolean"}', "True", "true"],
+            ['{"anyOf": [{"type": "integer"}, {"type": "null"}]}', "None", "null"],
+            ["{}", "12", "12"],
+            ["{}", "False", "false"],
+            ['{"description": "a name"}', "Oslo", '"Oslo"'],
+            ['{"anyOf": [{"type": "string"}, {}]}', "12", "12"],
+        ])
+    var wrong = 0
+    for one in all:
+        var about = parse('{"$defs": {"name": {"type": "string"}, "tree": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"$ref": "#/$defs/tree"}}, {"$ref": "#/$defs/tree"}]}, "nothing_but_itself": {"$ref": "#/$defs/nothing_but_itself"}}, "definitions": {"old": {"type": "string"}}}')
+        var parts = new_object()
+        parts.put("x", parse(one[0]))
+        about.put("properties", parts^)
+        var got = arguments_of(tok, call_of(tok, "x", one[1]), about)
+        if got != String('{"x": ', one[2], "}"):
+            wrong += 1
+            print("  ", one[0], one[1], "became", got)
+    print("OK  " if not wrong else "FAIL", "arguments of the kind that the tool wants:", len(all) - wrong, "of", len(all))
+    return wrong
 
 
 def main() raises:
@@ -190,5 +331,6 @@ def main() raises:
                         print("  ", i, s.bad)
     print("OK  " if not wrong and calls else "FAIL", "calls as the template writes them:", calls, "calls,", wrong, "conversations with one that does not fit")
     print("OK  " if not bad and held else "FAIL", "calls with slips:", held, "calls,", bad, "conversations with one that cannot be used,", cut, "cut off; a form took at most", Int(took * 1e6), "us")
+    wrong += strange_tools(tok) + kinds_of_arguments(tok)
     if wrong or bad or not calls:
         exit(1)

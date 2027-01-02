@@ -3,6 +3,7 @@
 from base.json import *
 from text.families.family import Family
 from text.grammar import ALWAYS, Grammar, allowed
+from text.kinds import A_TEXT, Kinds, UNSAID, kind_of
 from text.letters import Cutter, LETTER, Letters, MARK
 from text.pieces import *
 
@@ -51,7 +52,7 @@ def calls(text: String, tools: Value) raises -> List[Piece]:
     var name = between(text, "<function=", ">", 0)
     if not name[0] or "\n" in name[0]:
         return []
-    var types = tools.get(name[0])
+    var about = tools.get(name[0])
     var all = new_object()
     var place = 0
     while True:  # <parameter=name>\nvalue\n</parameter>
@@ -66,19 +67,27 @@ def calls(text: String, tools: Value) raises -> List[Piece]:
             break
         place = value[1]
         var x = String(value[0].removeprefix("\n"))
-        all.put(key[0], typed(String(x.removesuffix("\n")), types.get(key[0])))
+        all.put(key[0], typed(String(x.removesuffix("\n")), about.get("properties").get(key[0]), about))
     return [Piece(Says.CALL, name[0]), Piece(Says.ARGUMENTS, all.json())]
 
 
-def typed(text: String, schema: Value) -> Value:
-    """An argument written without quotes, as the type its tool asks for. Without one, a number, list or object is what it looks like."""
-    var kinds = schema.get("type")
-    if kinds.kind == Kind.TEXT and kinds.text == "string":
+def typed(text: String, schema: Value, about: Value) -> Value:
+    """An argument written without quotes, as a kind that its tool takes. Where a text is one of these, it is anything else only if that is one
+    of them too. If nothing is said, a number, list or object is what it looks like. `about`: where a '$ref' of the schema looks."""
+    var said = Kinds(about)
+    var kinds = said.of(schema)
+    if kinds & A_TEXT and text in said.texts:
         return Value.of(text)
-    if kinds.kind == Kind.LIST:
-        for i in range(len(kinds)):
-            if kinds[i].text == "string" and (len(kinds) == 1 or text != "null"):
-                return Value.of(text)
+    if kinds & A_TEXT and kinds != UNSAID:
+        var others = kinds & ~A_TEXT  # a text stays as it was written, also one that stands in quotes
+        if others:
+            try:
+                var v = parse(text)
+                if others & kind_of(v):
+                    return v^
+            except:
+                pass
+        return Value.of(text)
     try:
         return parse(text)
     except:

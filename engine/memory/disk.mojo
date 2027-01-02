@@ -14,7 +14,7 @@ from std.ffi import external_call
 
 from base.system import File, Writer, make_dir, remove_file, rename_file
 from memory.layers import There
-from memory.places import OVERLAP, back_to, common
+from memory.places import back_to, common, is_earlier_state
 
 comptime MAGIC = 0x3445564153564B  # another number for another form of these files
 comptime LEAST_SAVED = 512  # shorter conversations are read again as quickly
@@ -134,7 +134,7 @@ struct Disk(Movable):
             var same = common(file.tokens, tokens)
             if same == len(tokens):
                 return (file.slot, False)
-            if same >= file.asked - OVERLAP:
+            if is_earlier_state(file.asked, len(file.tokens), same):
                 return (file.slot, True)
             if oldest < 0 or file.written < self.files[oldest].written:
                 oldest = i

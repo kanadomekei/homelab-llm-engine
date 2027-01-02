@@ -2,7 +2,7 @@
 
 from base.system import File, Writer
 from memory.disk import Disk, LEAST_SAVED, Match, SLOTS, write_all
-from memory.places import Kept, OVERLAP, back_to, common
+from memory.places import Kept, back_to, common, is_earlier_state
 from memory.ram import Ram
 from memory.vram import Saved, Vram
 
@@ -86,7 +86,7 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
         if len(taken) == SLOTS or written >= most:
             break
         ref k = ram.kept[i]
-        if len(k.tokens) < LEAST_SAVED or common(k.tokens, vram.now.held) >= k.asked - OVERLAP:
+        if len(k.tokens) < LEAST_SAVED or is_earlier_state(k.asked, len(k.tokens), common(k.tokens, vram.now.held)):
             continue  # an earlier state of the one in VRAM
         var place = disk.slot_for(k.tokens, taken)
         taken.append(place[0])

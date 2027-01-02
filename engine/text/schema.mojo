@@ -4,12 +4,16 @@ from std.collections import Dict
 
 from base.json import *
 from text.grammar import ALWAYS, Grammar, NAMED, Part, in_order
+from text.kinds import *
 from text.pattern import pattern
 from text.ranges import Bounds, numbers, whole_numbers
 
 # What would need a check that is not made here
 comptime UNKNOWN = "multipleOf uniqueItems contains minProperties maxProperties patternProperties propertyNames dependentRequired dependentSchemas if then else not unevaluatedProperties unevaluatedItems"
-comptime BOUNDS = "minimum maximum exclusiveMinimum exclusiveMaximum"
+# These say by themselves what a value is. Beside them no other condition is checked but 'type'
+comptime CHOICES = "$ref const enum anyOf oneOf allOf"
+comptime CONDITIONS = BOUNDS + " pattern minLength maxLength items prefixItems minItems maxItems properties required additionalProperties"
+comptime LARGEST = 1_000_000_000_000_000  # bound of a number
 
 
 struct Schema(Movable):
@@ -41,65 +45,73 @@ struct Schema(Movable):
         for word in String(UNKNOWN).split(" "):
             if String(word) in s:
                 raise Error("the schema's '", word, "' is not supported")
-        for word in String(BOUNDS + " pattern").split(" "):
-            for other in ["$ref", "const", "enum", "anyOf", "oneOf", "allOf"]:
-                if String(word) in s and other in s:
-                    raise Error("the schema's '", word, "' beside '", other, "' is not supported")
-        if "$ref" in s:
-            return self.named(g, s["$ref"].text)
-        if "const" in s:
-            return g.text(s["const"].json())
-        if "enum" in s:
-            var all = List[Int]()
-            for v in s["enum"].items[]:
-                all.append(g.text(v.json()))
-            return g.any(all^)
-        for choice in ["anyOf", "oneOf", "allOf"]:
-            if choice in s:
-                var options = s[choice]
-                if choice == "allOf" and len(options) > 1:
-                    raise Error("the schema's 'allOf' with more than one part is not supported")
-                var all = List[Int]()
-                for x in options.items[]:
-                    all.append(self.of(g, x))
-                return g.any(all^)
-        var kinds = List[String]()
-        var type = s.get("type")
-        if type.kind == Kind.TEXT:
-            kinds.append(type.text)
-        elif type.true():
-            for x in type.items[]:
-                kinds.append(x.text)
-        else:
-            for word in String(BOUNDS).split(" "):
-                if String(word) in s and len(kinds) == 0:
-                    kinds.append("number")
-            if "minLength" in s or "maxLength" in s or "pattern" in s:
-                kinds.append("string")
-            if "items" in s or "prefixItems" in s or "minItems" in s or "maxItems" in s:
-                kinds.append("array")
-            if "properties" in s or "required" in s or "additionalProperties" in s:
-                kinds.append("object")
-        if len(kinds) == 0:
+        var types = types_of(s)
+        var choices = [String(word) for word in String(CHOICES).split(" ") if String(word) in s]
+        if len(choices):
+            return self.chosen(g, s, choices, types)
+        if len(types) == 0:
+            types = meant_types(s)
+        if len(types) == 0:
             return g.value
         var all = List[Int]()
-        for kind in kinds:
-            all.append(self.typed(g, kind, s))
+        for type in types:
+            all.append(self.typed(g, type, s))
         return g.any(all^)
+
+    def chosen(mut self, mut g: Grammar, s: Value, choices: List[String], types: List[String]) raises -> Int:
+        """What `choices` say, of these types if there are any."""
+        var choice = choices[0]
+        if len(choices) > 1 and choices != ["const", "enum"]:  # some programs write both of these
+            raise Error("the schema's '", choice, "' beside '", choices[len(choices) - 1], "' is not supported")
+        for word in String(CONDITIONS).split(" "):
+            if String(word) in s and not asks_nothing(String(word), s[String(word)]):
+                raise Error("the schema's '", word, "' beside '", choice, "' is not supported")
+        var kinds = 0 if len(types) else UNSAID
+        for type in types:
+            if not kinds_named(type):
+                raise Error("the schema's type '", type, "' is not known")
+            kinds |= kinds_named(type)
+        if choice == "const" or choice == "enum":
+            var values = part(s, "enum", Kind.LIST, "a list").items[].copy() if "enum" in s else [s["const"]]
+            var all = List[Int]()
+            for v in values:
+                var fits = kinds & kind_of(v) != 0
+                if not fits and kinds & WHOLE and v.kind == Kind.REAL:  # 3.0 is an integer too
+                    fits = v.as_float() == round(v.as_float())
+                if fits and ("const" not in s or v == s["const"]):
+                    all.append(g.text(v.json()))
+            if len(values) and len(all) == 0:
+                raise Error("no value of the schema's '", choice, "' fits what stands beside it")
+            return g.any(all^)
+        var made: Int
+        if choice == "$ref":
+            if s["$ref"].kind != Kind.TEXT:
+                raise Error("the schema's '$ref' must be a text")
+            made = self.named(g, s["$ref"].text)
+        else:
+            var options = part(s, choice, Kind.LIST, "a list")
+            if choice == "allOf" and len(options) > 1:
+                raise Error("the schema's 'allOf' with more than one part is not supported")
+            var all = List[Int]()
+            for x in options.items[]:
+                all.append(self.of(g, x))
+            made = g.any(all^)
+        if kinds != UNSAID:
+            var only = new_object()  # without the type
+            only.put(choice, s[choice])
+            var all = Kinds(self.whole)
+            if all.of(only) & ~kinds:
+                raise Error("the schema's 'type' beside '", choice, "' is not supported, unless all its parts are of this type")
+        return made
 
     def named(mut self, mut g: Grammar, name: String) raises -> Int:
         if name not in self.names:
             var here = g.add(Part(NAMED, [g.nothing]))  # known before it is made, as it may contain itself
             self.names[name] = here
-            var found = self.whole.copy()
-            for part in name.removeprefix("#").split("/"):
-                if not part:
-                    continue
-                var key = String(part).replace("~1", "/").replace("~0", "~")
-                if key not in found:
-                    raise Error("the schema has no '", name, "'")
-                found = found.get(key)
-            var made = self.of(g, found)
+            var meant = found(self.whole, name)
+            if not meant:
+                raise Error("the schema has no '", name, "'")
+            var made = self.of(g, meant.value())
             g.all[here].parts[0] = made
         return self.names[name]
 
@@ -108,7 +120,7 @@ struct Schema(Movable):
             return self.object(g, s)
         if kind == "array":
             var low, high = self.limits(s, "minItems", "maxItems")
-            var first = s.get("prefixItems")
+            var first = part(s, "prefixItems", Kind.LIST, "a list")
             if first.true():  # all of them, even where the schema would let the last ones go
                 var n = len(first)
                 var others = s.get("items")
@@ -148,7 +160,7 @@ struct Schema(Movable):
             if not v.exists():
                 return None
             var whole = Int(v.as_float()) if v.kind == Kind.REAL and abs(v.as_float()) < 1e15 else v.number
-            if (v.kind != Kind.INT and v.kind != Kind.REAL) or Float64(whole) != v.as_float() or abs(whole) > 1_000_000_000_000_000:
+            if (v.kind != Kind.INT and v.kind != Kind.REAL) or Float64(whole) != v.as_float() or not -LARGEST <= whole <= LARGEST:
                 raise Error("the schema's '", name, "' must be a whole number, and not a very large one")
             return whole
 
@@ -173,11 +185,13 @@ struct Schema(Movable):
         return (low, high)
 
     def object(mut self, mut g: Grammar, s: Value) raises -> Int:
-        var parts = s.get("properties")
-        var must = s.get("required")
+        var parts = part(s, "properties", Kind.OBJECT, "an object")
+        var must = part(s, "required", Kind.LIST, "a list of texts")
         var more = s.get("additionalProperties")
         var names = List[String]()
         for m in must.items[]:
+            if m.kind != Kind.TEXT:
+                raise Error("the schema's 'required' must be a list of texts")
             names.append(m.text)
             if m.text not in parts:
                 raise Error("the schema requires '", m.text, "' without describing it")
@@ -193,3 +207,20 @@ struct Schema(Movable):
             var form = self.of(g, more)
             others = g.every([g.string, g.colon, form])
         return g.inside("{", "}", in_order(g, pairs, others))
+
+
+def part(s: Value, name: String, kind: Kind, what: String) raises -> Value:
+    """What stands there, if anything does, and if it is of this kind."""
+    var v = s.get(name)
+    if kind == Kind.OBJECT and v.kind == Kind.LIST and len(v) == 0:
+        return new_object()  # as PHP writes an empty object
+    if v.exists() and v.kind != kind:
+        raise Error("the schema's '", name, "' must be ", what)
+    return v^
+
+
+def asks_nothing(word: String, v: Value) -> Bool:
+    """Whether this condition lets everything through, as programs write some of them always."""
+    if v.kind == Kind.INT:
+        return v.number == 0 and (word == "minLength" or word == "minItems")
+    return not v.exists() or (v.kind == Kind.BOOL and v.true()) or (v.kind.holds() and len(v) == 0)

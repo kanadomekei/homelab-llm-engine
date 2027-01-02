@@ -93,8 +93,7 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
             (names.iter().map(one).collect::<Result<_, _>>()?, vec![models::find_file(root, model)?])
         }
     };
-    let programs = compile(root, &chosen)?;
-    let mut failed = vec![];
+    let (programs, mut failed) = compile(root, &chosen)?;
     let mut unseen = vec![];
     if args.is_empty() {
         for name in prepared::names(root).into_iter().filter(|name| with.iter().all(|m| m.name != *name)) {
@@ -106,7 +105,8 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
             }
         }
     }
-    for check in chosen {
+    // one that cannot be compiled is said at the end, and keeps none of the others from running
+    for check in chosen.into_iter().filter(|c| c.given == Given::Template || programs.contains_key(c.name)) {
         let models: Vec<_> = if check.needs_model() { with.iter().map(Some).collect() } else { vec![None] };
         for model in models {
             let name = check.name.to_string() + &model.map(|m| format!(" with {}", m.name)).unwrap_or_default();
@@ -132,13 +132,13 @@ fn unknown(name: &str) -> String {
     format!("there is no check \"{name}\"; there are: {}", all.join(", "))
 }
 
-/// The checks as programs in data/tests. Those whose files have not changed since the last time are there already.
-fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathBuf>, Problem> {
+/// The checks as programs in data/tests, and what is to say of those that could not be compiled. Those whose files have not changed since the
+/// last time are there already.
+fn compile(root: &Path, checks: &[&Check]) -> Result<(HashMap<&'static str, PathBuf>, Vec<String>), Problem> {
     let out = root.join("data/tests");
     fs::create_dir_all(&out)?;
     let shared: Vec<_> = ["engine", "kernels", "shared"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
-    let mut programs = HashMap::new();
-    let mut todo = vec![];
+    let (mut programs, mut failed, mut todo) = (HashMap::new(), vec![], vec![]);
     for check in checks.iter().filter(|c| c.given != Given::Template) {
         let from = root.join(format!("tests/engine/test_{}.mojo", check.name));
         let program = out.join(format!("test_{}", check.name));
@@ -147,33 +147,30 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<HashMap<&'static str, PathB
         let number = prepared::number_of_files(root, &files)?;
         let stamp = program.with_extension("sources");
         if !(program.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number)) {
-            todo.push((from, program.clone(), stamp, number));
+            todo.push((check.name, from, program.clone(), stamp, number));
         }
         programs.insert(check.name, program);
     }
     for some in todo.chunks(AT_ONCE) {
         let mut running = vec![];
-        for (from, program, stamp, number) in some {
+        for (name, from, program, stamp, number) in some {
             eprintln!("compiling {}", from.strip_prefix(root)?.display());
             let _ = fs::remove_file(stamp);
             // each in a process of its own, as one process can limit one program at a time
             let mut command = Command::new(std::env::current_exe()?.with_file_name("skiff"));
             command.args(["limit", "mojo", "build", "-I"]).arg(root.join("engine")).arg("-I").arg(root).arg(from).arg("-o").arg(program);
-            running.push((command.env("MEM", "6").stdin(Stdio::null()).spawn()?, stamp, number));
+            running.push((command.env("MEM", "6").stdin(Stdio::null()).spawn()?, name, stamp, number));
         }
-        let mut bad = false;
-        for (mut child, stamp, number) in running {
+        for (mut child, name, stamp, number) in running {
             if child.wait()?.success() {
                 fs::write(stamp, number)?;
             } else {
-                bad = true;
+                programs.remove(name);
+                failed.push(format!("{name} (could not be compiled)"));
             }
         }
-        if bad {
-            return Err("a check could not be compiled".into());
-        }
     }
-    Ok(programs)
+    Ok((programs, failed))
 }
 
 fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<&Model>) -> Result<i32, Problem> {

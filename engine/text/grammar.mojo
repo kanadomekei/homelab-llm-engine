@@ -222,12 +222,14 @@ def letters_of(s: String) -> List[String]:
 
 
 def allowed(tool: Value) -> Optional[List[String]]:
-    """The arguments that this tool takes, or None if it does not say that it takes no others."""
+    """The arguments that this tool takes, or None if it does not say that it takes no others, or nothing that makes sense."""
     var about = tool.get("function").get("parameters")
     var more = about.get("additionalProperties")
     if more.kind != Kind.BOOL or more.true() or "patternProperties" in about:
         return None
     var parts = about.get("properties")
+    if parts.true() and parts.kind != Kind.OBJECT:
+        return None
     var names = List[String]()
     for i in range(len(parts)):
         names.append(parts.keys[][i])

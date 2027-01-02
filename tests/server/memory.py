@@ -9,8 +9,9 @@ import subprocess
 import sys
 import urllib.request
 
+from tests.server.common import engines, server_at
+
 port, key, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
-pid = subprocess.run(["pgrep", "-x", "llm"], capture_output=True, text=True, check=True).stdout.split()[0]
 
 
 def ask(words, tokens, **more):
@@ -38,6 +39,8 @@ def now():
     return rss["RssAnon"], rss["VmRSS"], int(vram)
 
 
+ask("Say OK.", 10)  # so that there is an engine
+pid = engines(server_at(port))[0]
 print("requests  tokens read  written   own RAM MiB   all RAM MiB   VRAM MiB")
 read = written = asked = 0
 for r in range(rounds + 1):

@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::openai::arguments_in;
 use super::parts::{Part, add_call, add_text, parts_in, text_of};
 
 /// The same request for openai.rs, which checks what it says.
@@ -141,7 +142,11 @@ pub fn whole(chat: &Value) -> Value {
         content.push(json!({"type": "text", "text": said}));
     }
     for call in message["tool_calls"].as_array().into_iter().flatten() {
-        let input: Value = serde_json::from_str(call["function"]["arguments"].as_str().unwrap_or("")).unwrap_or(json!({}));
+        let arguments = call["function"]["arguments"].as_str().unwrap_or("");
+        if choice["finish_reason"] == "length" && serde_json::from_str::<Value>(arguments).is_err() {
+            continue; // it was cut off. Anthropic's API may leave it out as well, and "max_tokens" says why there is none
+        }
+        let input = arguments_in(arguments);
         content.push(json!({"type": "tool_use", "id": call["id"], "name": call["function"]["name"], "input": input}));
     }
     let stop = choice["stop_reason"].as_str().map(String::from);
@@ -199,7 +204,10 @@ impl Stream {
                 }
                 Part::Arguments(new) => self.delta(json!({"type": "input_json_delta", "partial_json": new}), &mut out),
                 Part::Over { reason, stop } => {
-                    self.close(&mut out);
+                    // A call that was cut off stays open, as in Anthropic's API: programs carry out a call when its block ends
+                    if !(reason == "length" && self.open == Some("tool_use")) {
+                        self.close(&mut out);
+                    }
                     self.over = json!({"stop_reason": reason_of(&reason, &stop), "stop_sequence": stop});
                 }
                 Part::Used(usage) => {
@@ -263,6 +271,37 @@ mod tests {
         );
         assert_eq!((&chat["tool_choice"], &chat["reasoning_effort"]), (&json!("required"), &json!("none")));
         assert!(as_chat(&json!({"max_tokens": 1, "messages": [{"role": "user", "content": [{"type": "image"}]}]})).is_err());
+    }
+
+    /// What one of OpenAI's answers, with a text and a call, becomes in one piece.
+    fn with_call(arguments: &str, reason: &str) -> Value {
+        let calls = json!([{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": arguments}}]);
+        whole(&json!({"id": "chatcmpl-1", "model": "m", "choices": [{"finish_reason": reason, "message": {"content": "b", "tool_calls": calls}}]}))
+    }
+
+    #[test]
+    fn a_call_that_was_cut_off_is_no_call() {
+        let out = with_call("{\"path\": \"a", "length");
+        assert_eq!((&out["content"], &out["stop_reason"]), (&json!([{"type": "text", "text": "b"}]), &json!("max_tokens")));
+        assert_eq!(with_call("{\"a\": 1}", "length")["content"][1]["input"], json!({"a": 1})); // one that was whole, before the cut
+        assert_eq!(with_call("", "tool_calls")["content"][1]["input"], json!({}));
+        assert_eq!(with_call("{a", "tool_calls")["content"][1]["input"], json!({"INVALID_JSON": "{a"})); // the model's own mistake
+
+        let delta = |delta: Value| json!({"id": "chatcmpl-1", "model": "m", "choices": [{"delta": delta, "finish_reason": null}]});
+        let mut stream = Stream::default();
+        let all: Vec<_> = [
+            delta(json!({"tool_calls": [{"index": 0, "id": "x", "function": {"name": "f", "arguments": ""}}]})),
+            delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"path\": \"a"}}]})),
+            json!({"choices": [{"delta": {}, "finish_reason": "length"}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}),
+        ]
+        .iter()
+        .flat_map(|chunk| stream.add(chunk))
+        .collect();
+        let kinds: Vec<_> = all.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        // the block stays open
+        assert_eq!(kinds, ["message_start", "content_block_start", "content_block_delta", "message_delta", "message_stop"]);
+        assert_eq!(all[3]["delta"]["stop_reason"], "max_tokens");
     }
 
     #[test]

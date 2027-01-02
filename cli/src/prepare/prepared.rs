@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -26,9 +28,32 @@ pub struct Ready {
     tools: String,                                       // and Mojo and MAX
 }
 
+/// Whether a model can be used, and if not, why.
+pub enum State {
+    Ready(Ready),
+    OfBefore,    // prepared for other versions of this engine, Mojo or MAX, or for another GPU
+    InPart,      // that was interrupted, or is going on right now
+    NotMeasured, // all but the last step is done
+    Never,
+}
+
+impl State {
+    /// What is missing, in words for whoever wants to use the model.
+    pub fn problem(&self) -> &'static str {
+        match self {
+            State::Ready(_) => "",
+            State::OfBefore => "it was prepared for another version of this engine, Mojo or MAX, or for another GPU",
+            State::InPart => "it was prepared only in part, or is being prepared right now",
+            State::NotMeasured => "how much of the GPU's memory it needs was not measured yet",
+            State::Never => "it was never prepared",
+        }
+    }
+}
+
 /// What models/ writes, and before version 8 not in a folder for each GPU but in the model's own.
 const FILES: [&str; 7] = ["graph.mef", "weights.bin", "model.json", "tokens.bin", "tokens.json", "chat.json", "ready.json"];
 const FP8: &str = "-fp8";
+const MOMENT: Duration = Duration::from_millis(50); // in which models/ renames a few files
 
 /// A model can be prepared for several kinds of GPUs, and with conversations in 16 or in 8 bits. Each has a folder in this one, such as
 /// sm_89 or sm_89-fp8, and `chosen` is the name of the one in use.
@@ -70,14 +95,45 @@ pub fn choose(root: &Path, model: &str, folder: &Path) -> Result<(), Problem> {
     Ok(())
 }
 
-/// A prepared model that this engine can run: with other versions of Mojo and MAX it must be prepared again.
+/// With other versions of Mojo and MAX a model must be prepared again.
+pub fn state(root: &Path, model: &str) -> State {
+    let folder = folder(root, model);
+    let begun = folder.join("graph.mef").exists();
+    let mut found = read(&folder);
+    if found.is_none() && begun {
+        sleep(MOMENT); // models/ may be putting new files in the place of the old ones, and ready.json comes last
+        found = read(&folder);
+    }
+    match found {
+        Some(ready) if !ready.fits(root) => State::OfBefore,
+        Some(ready) if !ready.measured => State::NotMeasured,
+        Some(ready) => State::Ready(ready),
+        None if begun || folder.with_added_extension("new").exists() => State::InPart,
+        None if prepared_once(&all_of(root, model)) => State::OfBefore,
+        None => State::Never,
+    }
+}
+
+/// A prepared model that this engine can run.
 pub fn ready(root: &Path, model: &str) -> Option<Ready> {
-    ready_in(root, &folder(root, model)).filter(|r| r.measured)
+    if let State::Ready(ready) = state(root, model) { Some(ready) } else { None }
+}
+
+/// Until this is dropped, no other skiff prepares the model: both would write into the same folder.
+pub fn alone(root: &Path, model: &str) -> Result<fs::File, Problem> {
+    let all = all_of(root, model);
+    fs::create_dir_all(&all)?;
+    let folder = fs::File::open(all)?;
+    if folder.try_lock().is_err() {
+        eprintln!("waiting for another skiff, which is preparing {model}");
+        folder.lock()?;
+    }
+    Ok(folder)
 }
 
 /// The same for one of its folders, even if what it needs of the GPU's memory was not measured yet.
 pub fn ready_in(root: &Path, folder: &Path) -> Option<Ready> {
-    read(folder).filter(|r| r.version == version() && r.tools == tools(root))
+    read(folder).filter(|r| r.fits(root))
 }
 
 /// The names of all, also of those that this engine cannot run.
@@ -107,6 +163,11 @@ fn read(folder: &Path) -> Option<Ready> {
 }
 
 impl Ready {
+    /// Whether it was made for these versions of the engine, Mojo and MAX.
+    fn fits(&self, root: &Path) -> bool {
+        self.version == version() && self.tools == tools(root)
+    }
+
     /// GB of RAM that the engine may take with this model: its experts, conversations, and what MAX needs.
     pub fn engine_ram(&self) -> u64 {
         self.ram + 7
@@ -197,6 +258,54 @@ mod tests {
         let changed = old();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!((noted.as_str(), changed.as_str()), ("", "model"));
+    }
+
+    #[test]
+    fn why_a_model_cannot_be_used() {
+        let root = std::env::temp_dir().join(format!("llm-state-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("pixi.toml"), "mojo = \"==1\"\nmax = \"==1\"\n").unwrap();
+        let place = folder_with(&root, "m", false);
+        let now = || {
+            let state = state(&root, "m");
+            assert_eq!(matches!(state, State::Ready(_)), ready(&root, "m").is_some());
+            state.problem().split(' ').take(4).collect::<Vec<_>>().join(" ")
+        };
+        let write = |folder: &Path, version: u64| {
+            let about = serde_json::json!({"version": version, "ram": 1, "fp8_kv": false, "sources": {}, "tools": tools(&root)});
+            fs::write(folder.join("ready.json"), about.to_string()).unwrap();
+        };
+        let mut seen = vec![now()];
+        fs::create_dir_all(place.with_added_extension("new")).unwrap(); // while models/ works
+        seen.push(now());
+        fs::rename(place.with_added_extension("new"), &place).unwrap();
+        fs::write(place.join("graph.mef"), "").unwrap(); // the files are in place, but for the last
+        seen.push(now());
+        write(&place, version());
+        seen.push(now());
+        fs::write(place.join("measured.json"), "").unwrap();
+        seen.push(now());
+        write(&place, version() - 1);
+        seen.push(now());
+        write(&place, version());
+        fs::write(root.join("pixi.toml"), "mojo = \"==2\"\nmax = \"==1\"\n").unwrap();
+        seen.push(now());
+        fs::rename(&place, place.with_file_name("another-gpu")).unwrap();
+        seen.push(now());
+        // ready.json is away for a moment when models/ changes some of the files
+        fs::rename(place.with_file_name("another-gpu"), &place).unwrap();
+        fs::remove_file(place.join("ready.json")).unwrap();
+        let moment = std::thread::scope(|all| {
+            all.spawn(|| {
+                sleep(MOMENT / 5);
+                write(&place, version());
+            });
+            now()
+        });
+        fs::remove_dir_all(&root).unwrap();
+        let (part, before) = ("it was prepared only", "it was prepared for");
+        assert_eq!(seen, ["it was never prepared", part, part, "how much of the", "", before, before, before]);
+        assert_eq!(moment, "");
     }
 
     #[test]

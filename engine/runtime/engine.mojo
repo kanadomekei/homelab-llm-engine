@@ -7,7 +7,7 @@ from device import Gpu
 from memory.conversations import Conversations
 from memory.disk import Disk
 from memory.layers import Here, Layers
-from runtime.budget import fit, spare_ram
+from runtime.budget import available_ram, fit, ram_limit
 from runtime.experts import Experts
 from runtime.max_c import BF16, F32, FP8, Lent
 from runtime.prepared import Prepared
@@ -49,6 +49,7 @@ struct Engine(Movable):
     var past: Conversations
     var drafts: Bool  # whether several tokens are tried at once
     var ready: Int  # experts that were in VRAM before the first question
+    var keeps_what_it_can: Bool  # nobody has said how much RAM other conversations may take
 
     def __init__(out self, var about: Prepared, how: Settings) raises:
         about.set_length(how.length)
@@ -90,8 +91,17 @@ struct Engine(Movable):
         self.words = Words(about)
         print(t"experts loaded in {tenths(seconds() - t)} s")
         var layers = Layers(gpu, memory^, about.memories.copy(), about.window)
-        self.past = Conversations(layers^, how.keep if how.keep >= 0 else spare_ram(), Disk(how.saved if how.keep else "", about.identity))
+        self.keeps_what_it_can = how.keep < 0
+        var keep = ram_limit(0, 0, available_ram(), layers.one_point(), layers.fixed) if self.keeps_what_it_can else how.keep
+        self.past = Conversations(layers^, keep, Disk(how.saved if how.keep else "", about.identity))
         self.about = about^
+
+    def look_for_ram(mut self) -> Bool:
+        """Whether other conversations may take more RAM from now on: the PC may have been short of it when the engine started."""
+        if not self.keeps_what_it_can:
+            return False
+        ref layers = self.past.vram.layers
+        return self.past.grow(ram_limit(self.past.ram.limit, self.past.used(), available_ram(), layers.one_point(), layers.fixed))
 
     # One step
 

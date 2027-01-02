@@ -3,7 +3,7 @@
 A new form in shared/forms/ needs its line in `plain`, written from the form's description and not from the kernel.
 """
 
-from kernels.device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _join_kernel, _kernel, _threads
+from kernels.device import JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _few_rows, _join_kernel, _kernel, _threads
 from kernels.attention.scores import Everything
 from kernels.attention.turn import THREADS as TURN_THREADS, _turn_kernel
 from kernels.pointers import as_imm, as_mut
@@ -385,7 +385,7 @@ def run_attention_path[KV: DType](
         grid_dim=(prefill * (cols // HEAD) + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
         block_dim=TURN_THREADS,
     )
-    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, True, KV]](
+    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, MANY_ROWS, KV]](
         as_mut(g_y_p.unsafe_ptr()),
         as_mut(g_pieces.unsafe_ptr()),
         as_imm(g_q_p.unsafe_ptr()),
@@ -397,8 +397,8 @@ def run_attention_path[KV: DType](
         as_imm(g_start0.unsafe_ptr()),
         Int32(0),
         Everything(),
-        grid_dim=(prefill * SHARE + MANY_ROWS - 1) // MANY_ROWS * kv_heads,
-        block_dim=_threads(True),
+        grid_dim=(prefill + MANY_ROWS // SHARE - 1) // (MANY_ROWS // SHARE) * kv_heads,
+        block_dim=_threads(MANY_ROWS),
     )
     var g_q_d = ctx.enqueue_create_buffer[DType.bfloat16](heads * HEAD)
     var g_y_d = ctx.enqueue_create_buffer[DType.bfloat16](heads * HEAD)
@@ -420,7 +420,7 @@ def run_attention_path[KV: DType](
         grid_dim=(cols // HEAD + TURN_THREADS // 32 - 1) // (TURN_THREADS // 32),
         block_dim=TURN_THREADS,
     )
-    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, False, KV]](
+    ctx.enqueue_function[_kernel[Everything, HEAD, SHARE, True, _few_rows(SHARE), KV]](
         as_mut(g_y_d.unsafe_ptr()),
         as_mut(g_pieces.unsafe_ptr()),
         as_imm(g_q_d.unsafe_ptr()),
@@ -433,11 +433,12 @@ def run_attention_path[KV: DType](
         Int32(0),
         Everything(),
         grid_dim=MOST_BLOCKS // kv_heads * kv_heads,
-        block_dim=_threads(False),
+        block_dim=_threads(_few_rows(SHARE)),
     )
     ctx.enqueue_function[_join_kernel[Everything, HEAD]](
         as_mut(g_y_d.unsafe_ptr()),
         as_imm(g_pieces.unsafe_ptr()),
+        Int32(1),
         Int32(heads),
         Int32(kv_heads),
         Int32(held),
