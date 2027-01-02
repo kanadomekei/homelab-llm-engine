@@ -1,6 +1,6 @@
 """Pointer and workspace helpers for launching Mojo GPU kernels."""
 
-from extensibility import Tensor, TileTensorable
+from extensibility import MutableInput, Output, Tensor, TileTensorable
 from extensibility.workspace import Workspace, workspace_to_tile_tensor
 
 
@@ -18,8 +18,9 @@ def size[i: Int](t: Some[Tensor]) -> Int:
 
 @always_inline
 def mut_ptr[T: DType](t: Some[Tensor]) -> MutPointer[Scalar[T], MutUntrackedOrigin]:
-    """Where an operation's output, or an input that it changes, lies."""
+    """Where an operation's output, or an input that it changes, lies. MAX does not expect that any other input changes, so that must not compile."""
     comptime assert conforms_to(type_of(t), TileTensorable)
+    comptime assert conforms_to(type_of(t), Output) or conforms_to(type_of(t), MutableInput), "an operation must not write into this input"
     return t.to_tile_tensor[T]().unsafe_ptr().unsafe_mut_cast[True]().unsafe_origin_cast[MutUntrackedOrigin]()
 
 
