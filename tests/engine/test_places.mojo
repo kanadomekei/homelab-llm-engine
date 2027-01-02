@@ -1,33 +1,22 @@
 """Checks the decisions about where a conversation goes on, without a model: for every kind of layers, thousands of questions in no order,
-against a slow and simple account of what the memory really holds. Then how much RAM conversations may take, and that none is lost that
-could stay: with the engine's own code and small layers, in the PC's memory instead of the GPU's. And what the engine is told when it starts.
+against a slow and simple account of what the memory really holds. Then that no conversation is lost that could stay: with the engine's own code and small layers, in the PC's memory instead of the GPU's. And what the engine is told when it starts.
 Usage: test_places."""
 
 from max.gpu.host import DeviceContext
 from std.ffi import external_call
 from std.sys import CompilationTarget, exit
 
-from base.system import MIB, remove_file, zero
+from base.system import remove_file, zero
+from chance import Chance, say
 from front.arguments import Arguments
 from memory.conversations import Conversations, WORTH_IT
 from memory.disk import Disk, SLOTS
-from memory.layers import Here, Layers, Memory
-from memory.places import *
-from runtime.budget import FOR_OTHERS, MOST_KEPT, ram_limit
+from memory.layers import Here, Layers
+from plan.places import *
+from plan.shapes import Memory, Shapes
 
 comptime Nothing = List[Int]  # what a return point has saved: only its numbers matter here
 comptime QUESTIONS = 3000
-
-
-struct Chance(Movable):
-    var at: UInt64
-
-    def __init__(out self, seed: Int):
-        self.at = UInt64(seed) * 0x9E3779B97F4A7C15 + 1
-
-    def below(mut self, n: Int) -> Int:
-        self.at = self.at * 6364136223846793005 + 1442695040888963407
-        return Int((self.at >> 33) % UInt64(n))
 
 
 def works(now: Now[Nothing], first: Int, end: Int, at: Int) -> Bool:
@@ -139,38 +128,6 @@ def walk(name: String, var now: Now[Nothing]) raises -> Bool:
     return True
 
 
-def say(good: Bool, what: String) -> Bool:
-    print("OK  " if good else "FAIL", what)
-    return good
-
-
-def ram_rule() -> Bool:
-    """The limit for conversations, with any amounts of RAM."""
-    var chance = Chance(2)
-    for _ in range(QUESTIONS):
-        var point = chance.below(200) * MIB
-        var needs = chance.below(2) == 0
-        var least = 2 * point if needs else 0
-        var limit = 0
-        for _ in range(6):  # questions
-            var used = chance.below(limit // MIB + 1) * MIB
-            var available = chance.below(20000) * MIB
-            var new = ram_limit(limit, used, available, point, needs)
-            var half = max(available - FOR_OTHERS, 0) // 2
-            if new < limit or new < least or new < min(used + half, MOST_KEPT) or new > max(limit, least, min(used + half, MOST_KEPT)):
-                var with_ = String("with ", available // MIB, " MiB of RAM free and ", used // MIB, " used")
-                return say(False, String(with_, ", the limit goes from ", limit // MIB, " to ", new // MIB))
-            limit = new
-    return say(
-        ram_limit(0, 0, 3 << 30, 63 * MIB, False) == 0
-        and ram_limit(0, 0, 3 << 30, 63 * MIB, True) == 126 * MIB
-        and ram_limit(0, 0, 6 << 30, 63 * MIB, True) == 512 * MIB
-        and ram_limit(512 * MIB, 500 * MIB, 3 << 30, 63 * MIB, True) == 512 * MIB
-        and ram_limit(126 * MIB, 0, 30 << 30, 63 * MIB, True) == 2048 * MIB,
-        "the RAM for conversations grows when the PC has more, and never shrinks",
-    )
-
-
 def small(gpu: DeviceContext[], kind: String, limit: Int, var folder: String = "") raises -> Conversations:
     """What the engine has, with layers of a few bytes. `kind`: of the layer beside the one that remembers everything."""
     var about: List[Memory] = [Memory("all", "fp8", [2, 4096, 1, 1])]
@@ -181,7 +138,7 @@ def small(gpu: DeviceContext[], kind: String, limit: Int, var folder: String = "
     var memory = List[Here]()
     for m in about:
         memory.append(gpu.enqueue_create_buffer[DType.uint8](m.size()))
-    return Conversations(Layers(gpu, memory^, about^, 64 if kind != "fixed" else 0), limit, Disk(folder^, 1))
+    return Conversations(Layers(gpu, memory^, Shapes(about^, 64 if kind != "fixed" else 0)), limit, Disk(folder^, 1))
 
 
 def ask(mut past: Conversations, ids: List[Int], written: Int) raises -> Int:
@@ -208,7 +165,7 @@ def little_ram(gpu: DeviceContext[], kind: String, points: Int) raises -> Bool:
     needs for its next question must always be there, and the limit holds but for one point."""
     var chance = Chance(points + 3)
     var past = small(gpu, kind, 0)
-    var point = past.vram.layers.one_point()
+    var point = past.vram.layers.shapes.one_point()
     past.set_limit(points * point)
     var talks: List[List[Int]] = [[1, 2, 3, 4, 5]]
     var last = -1  # the one that is in VRAM
@@ -379,7 +336,6 @@ def main() raises:
     good = walk("layers with a window", Now[Nothing](partly=True, fixed=False, window=64, circle=128)) and good
     good = walk("layers of a fixed size", Now[Nothing](partly=True, fixed=True, window=0, circle=0)) and good
     good = earlier_states() and good
-    good = ram_rule() and good
     good = told() and good
     var host = DeviceContext[CompilationTarget()](api="cpu")
     # the same thing, but for its type: the engine knows only that of a GPU

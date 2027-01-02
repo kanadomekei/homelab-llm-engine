@@ -6,8 +6,8 @@ Usage: test_reuse PREPARED_FOLDER MODEL.gguf ANSWERS_LONG.json
 from std.sys import argv
 
 from follow import *
-from memory.conversations import reads_between_points
-from memory.places import common
+from plan.budget import reads_between_points
+from plan.places import common
 
 comptime CHUNK = 512
 
@@ -32,7 +32,7 @@ def in_turns(mut e: Engine, before: List[Int], both: List[List[Int]], limit: Int
     e.past.forget()
     var usual = (e.past.ram.limit, e.past.sparse)
     e.past.ram.limit = limit
-    e.past.sparse = reads_between_points(e.past.vram.layers, limit)
+    e.past.sparse = reads_between_points(e.past.vram.layers.shapes, limit)
     var first = Reading(e, before.copy())
     while not in_name_only(first, e):
         pass
@@ -82,7 +82,7 @@ def after_many_turns(mut e: Engine, limit: Int, turns: Int) raises -> Tuple[Bool
     e.past.forget()
     var usual = (e.past.ram.limit, e.past.sparse)
     e.past.ram.limit = limit
-    e.past.sparse = reads_between_points(e.past.vram.layers, limit)
+    e.past.sparse = reads_between_points(e.past.vram.layers.shapes, limit)
 
     def write(mut e: Engine, mut all: List[Int], n: Int) raises:
         """As in front/answering.mojo: a token is read when the next one is wanted, so the last one has not been."""
@@ -161,10 +161,10 @@ def main() raises:
     check("the same chunks", [Talk(start^, [])], prompt, short, len(prompt) - 2 * CHUNK, exact=True)
     check("a new question", [talk.copy()], next_one, some, len(question))
     var changed = plus(plus(List[Int](Span(prompt)[:1500]), question), List[Int](Span(prompt)[1600:]))
-    var points = CHUNK * e.past.sparse if e.past.vram.layers.fixed else 1  # linear attention can go on from a return point only
+    var points = CHUNK * e.past.sparse if e.past.vram.layers.shapes.fixed else 1  # linear attention can go on from a return point only
     check("changed in the middle", [talk.copy()], changed, more, len(prompt) - 1500 // points * points)
     var begin = common(prompt, talk_2.prompt)  # the template's own words
-    if len(e.past.vram.layers.near) and len(talk_2.prompt) + len(talk_2.answer) > e.past.vram.layers.circle:
+    if len(e.past.vram.layers.shapes.near) and len(talk_2.prompt) + len(talk_2.answer) > e.past.vram.layers.shapes.circle:
         begin = 0  # their windows are gone
     check("another conversation", [talk_2.copy()], prompt, more, len(prompt) - begin)
     check("the same prompt again", [talk.copy()], prompt, more, max(tail, 1))
@@ -173,7 +173,7 @@ def main() raises:
     check("back and forth", [talk.copy(), talk_2.copy(), third^, Talk(talk_2.prompt.copy(), [])], plus(plus(next_one, answer), question), short, len(question))
     # what a model thinks before its answer is left out of its next question
     var thought = List[Int]()
-    while len(thought) < (e.past.vram.layers.circle + 100 if e.past.vram.layers.circle else 1000):  # so long that the windows before it are overwritten
+    while len(thought) < (e.past.vram.layers.shapes.circle + 100 if e.past.vram.layers.shapes.circle else 1000):  # so long that the windows before it are overwritten
         thought.append(answer[len(thought) % len(answer)])
     var left = len(question) + tail
     check("after a long thought", [Talk(prompt.copy(), thought.copy())], plus(prompt, question), more, left)
@@ -196,10 +196,10 @@ def main() raises:
     if cuts[0] == 0:
         _ = cuts.pop(0)
     var places = List[Int]()
-    if e.past.vram.layers.fixed:  # it also stops shortly before the end of what it is given
+    if e.past.vram.layers.shapes.fixed:  # it also stops shortly before the end of what it is given
         cuts.clear()
         places = with_a_beginning(e, known, len(same) + len(other))
-    check("a third one with the same beginning", ones, plus(same, other), more, len(same) + len(other) - known, exact=not e.past.vram.layers.fixed, cuts=cuts, places=places)
+    check("a third one with the same beginning", ones, plus(same, other), more, len(same) + len(other) - known, exact=not e.past.vram.layers.shapes.fixed, cuts=cuts, places=places)
     print("     read in pieces up to", String(cuts if len(cuts) else places))
     # its next question drops the words that began the answer, and the window has moved on when the second conversation begins
     var one_turn = Talk(prompt.copy(), short.copy())
@@ -243,8 +243,8 @@ def main() raises:
     var before = numbers(4000, 3)
     var long = numbers(4300, 7)
     var longer = numbers(6900, 11)
-    ref layers = e.past.vram.layers
-    var whole_size = layers.bytes(layers.far, 0, len(longer)) + 2 * layers.one_point()
+    ref shapes = e.past.vram.layers.shapes
+    var whole_size = shapes.far_bytes(len(longer)) + 2 * shapes.one_point()
     var stuck = 0
     var in_vain = 0
     var changed_turns = 0
@@ -264,7 +264,7 @@ def main() raises:
     )
     # a long conversation has a return point for every turn; those must not keep a short question waiting
     var turns_before = 40
-    var last_one = layers.bytes(layers.far, 0, 150 * turns_before + 400) + 6 * layers.one_point()
+    var last_one = shapes.far_bytes(150 * turns_before + 400) + 6 * shapes.one_point()
     var how = after_many_turns(e, last_one, turns_before)
     checks.say(
         how[0] and how[1] == 0 and how[2] <= max(tail, 4),

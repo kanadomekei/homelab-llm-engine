@@ -1,7 +1,7 @@
-"""Decides where a conversation can go on, and what must be saved for that. Only numbers here: vram.mojo moves the data,
-and what a return point has saved can be of any type (`Saved`).
+"""Decides where a conversation can go on, and what must be saved for that. What a return point has saved can be of any
+type here (`Saved`): memory/vram.mojo moves the data.
 
-Layers that see only the last `window` tokens keep little more than those, in a circle (layers.mojo). To go back further, the engine
+Layers that see only the last `window` tokens keep little more than those, in a circle (shapes.mojo). To go back further, the engine
 leaves return points: the window before a position, saved to RAM just before new tokens would overwrite it.
 
 Layers with a memory of fixed size go on only from where they are, or from a return point. The next question often begins a little

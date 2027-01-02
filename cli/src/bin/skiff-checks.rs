@@ -50,10 +50,11 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 16] = [
+const CHECKS: [Check; 17] = [
     check("format", false, Given::Format),
     check("picking", false, Given::Nothing),
     check("forms", false, Given::Forms),
+    check("plan", false, Given::Nothing),
     check("places", false, Given::Nothing),
     check("packing", false, Given::Nothing),
     check("template", false, Given::Template),
@@ -144,7 +145,8 @@ fn compile(root: &Path, checks: &[&Check]) -> Result<(HashMap<&'static str, Path
         let from = root.join(format!("tests/engine/test_{}.mojo", check.name));
         let program = out.join(format!("test_{}", check.name));
         let mut files = shared.clone();
-        files.extend([root.join("tests/engine/follow.mojo"), from.clone()]);
+        files.extend(["follow", "chance"].map(|name| root.join(format!("tests/engine/{name}.mojo"))));
+        files.push(from.clone());
         let number = prepared::number_of_files(root, &files)?;
         let stamp = program.with_extension("sources");
         if !(program.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number)) {
@@ -265,11 +267,12 @@ mod tests {
     fn no_folder_of_the_engine_uses_one_above_it() {
         let may_use = |folder: &str| match folder {
             "base" => vec!["base"],
-            "memory" => vec!["base", "memory"],
+            "plan" => vec!["base", "plan"],
+            "memory" => vec!["base", "plan", "memory"],
             "device" => vec!["base", "device"],
-            "runtime" => vec!["base", "device", "memory", "runtime"],
+            "runtime" => vec!["base", "plan", "device", "memory", "runtime"],
             "text" => vec!["base", "text"],
-            _ => vec!["base", "device", "memory", "runtime", "text", "front"],
+            _ => vec!["base", "plan", "device", "memory", "runtime", "text", "front"],
         };
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine");
         for file in prepared::mojo_files(&engine) {
@@ -280,6 +283,7 @@ mod tests {
                 if !used.is_empty() && engine.join(used).is_dir() {
                     assert!(may_use(folder).contains(&used), "{} uses {used}", place.display());
                 }
+                assert!(folder != "plan" || used != "max", "{} decides, and must not know MAX", place.display());
             }
         }
     }

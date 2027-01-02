@@ -3,8 +3,8 @@
 from std.collections import Set
 
 from memory.layers import size
-from memory.places import Kept, common
 from memory.vram import Saved, Vram
+from plan.places import Kept, common
 
 
 def size_of(talk: Kept[Saved]) -> Int:
@@ -60,19 +60,19 @@ struct Ram(Movable):
 
     def needs(self, vram: Vram) -> Int:
         """Bytes, to save the conversation in VRAM."""
-        ref layers = vram.layers
-        var bytes = layers.bytes(layers.far, 0, len(vram.now.held))
+        ref shapes = vram.layers.shapes
+        var bytes = shapes.far_bytes(len(vram.now.held))
         for place in vram.now.last_points():
-            bytes += layers.bytes(layers.near, place[0], place[1])
+            bytes += shapes.point_bytes(place[0], place[1])
         return bytes
 
     def has_room_for_both(self, vram: Vram, other: Int) -> Bool:
         """Whether the conversation in VRAM can wait here with all its return points, beside those that wait already and one of `other` tokens
         that has not begun (0: there is none). While that one is read it needs two return points."""
-        ref layers = vram.layers
+        ref shapes = vram.layers.shapes
         var bytes = self.used(vram, waiting=True) + self.needs(vram)
         if other:
-            bytes += layers.bytes(layers.far, 0, other) + 2 * layers.one_point()
+            bytes += shapes.far_bytes(other) + 2 * shapes.one_point()
         return bytes <= self.limit
 
     def make_room_for_both(mut self, mut vram: Vram, other: Int) raises -> Bool:
@@ -117,4 +117,4 @@ struct Ram(Movable):
                 _ = self.kept.pop(i)
         self.make_room(vram, bytes + beside)
         var points = vram.points()
-        self.kept.append(Kept[Saved](vram.now.held.copy(), vram.now.asked, vram.layers.saved(vram.layers.far, 0, n), points^))
+        self.kept.append(Kept[Saved](vram.now.held.copy(), vram.now.asked, vram.layers.saved(vram.layers.shapes.far, 0, n), points^))

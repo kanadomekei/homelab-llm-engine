@@ -2,9 +2,9 @@
 
 from base.system import File, Writer
 from memory.disk import Disk, LEAST_SAVED, Match, SLOTS, write_all
-from memory.places import Kept, back_to, common, is_earlier_state
 from memory.ram import Ram
 from memory.vram import Saved, Vram
+from plan.places import Kept, back_to, common, is_earlier_state
 
 
 def load(mut vram: Vram, ram: Ram, disk: Disk, stored: Match) raises -> Bool:
@@ -28,21 +28,21 @@ def _load(mut vram: Vram, ram: Ram, disk: Disk, stored: Match) raises -> List[In
     var f = File(disk.path(about.slot))
     var place = about.data
     var n = len(about.tokens)
-    var all = layers.bytes(layers.far, 0, n)
+    var all = layers.shapes.far_bytes(n)
     for p in range(len(about.firsts)):
-        all += layers.bytes(layers.near, about.firsts[p], about.ends[p])
+        all += layers.shapes.point_bytes(about.firsts[p], about.ends[p])
     if place + all != f.size():
         raise Error("its size does not fit its content")
 
     def read(l: Int, first: Int, end: Int, at: Int) raises {imm} -> Saved:
         """One layer's positions, which stand at byte `at` of the file."""
-        var bytes = vram.layers.bytes(l, first, end)
+        var bytes = vram.layers.shapes.bytes(l, first, end)
         var buffer = vram.layers.gpu.enqueue_create_host_buffer[DType.uint8](bytes)
         if not f.read(Int(buffer.unsafe_ptr()), bytes, at):
             raise Error("cannot be read")
         return [buffer^]
 
-    for l in layers.far:
+    for l in layers.shapes.far:
         var one = read(l, 0, n, place)  # one at a time: there may not be RAM for all
         layers.copy(l, 0, stored.at, one[0], back=True)
         layers.gpu.synchronize()
@@ -51,14 +51,14 @@ def _load(mut vram: Vram, ram: Ram, disk: Disk, stored: Match) raises -> List[In
     for p in range(len(about.firsts)):
         var first = about.firsts[p]
         var end = about.ends[p]
-        var bytes = layers.bytes(layers.near, first, end)
-        var fits = ram.used(vram) + bytes <= ram.limit and back_to(first, end, stored.at, layers.window) >= 0
+        var bytes = layers.shapes.point_bytes(first, end)
+        var fits = ram.used(vram) + bytes <= ram.limit and back_to(first, end, stored.at, layers.shapes.window) >= 0
         if fits or p == stored.point:
             var saved = Saved()
             var at = place
-            for l in layers.near:
+            for l in layers.shapes.near:
                 saved.extend(read(l, first, end, at))
-                at += layers.bytes(l, first, end)
+                at += layers.shapes.bytes(l, first, end)
             if p == stored.point:
                 vram.return_to(stored.at, first, saved)
                 vram.layers.gpu.synchronize()
@@ -102,22 +102,22 @@ def write(vram: Vram, mut disk: Disk, slot: Int, k: Kept[Saved], from_vram: Bool
     var n = len(k.tokens)
     var firsts = List[Int]()
     var ends = List[Int]()
-    var bytes = layers.bytes(layers.far, 0, n)
+    var bytes = layers.shapes.far_bytes(n)
     for p in k.points:
         firsts.append(p.first)
         ends.append(p.end)
-        bytes += layers.bytes(layers.near, p.first, p.end)
+        bytes += layers.shapes.point_bytes(p.first, p.end)
 
     def content(mut w: Writer) raises {imm}:
         write_all(w, k.saved)
         if from_vram:
-            for l in layers.far:
+            for l in layers.shapes.far:
                 var one = layers.saved([l], 0, n)  # one at a time: there may not be RAM for all
                 layers.gpu.synchronize()
                 write_all(w, one)
         for p in k.points:
-            for i in range(len(layers.near)):
-                layers.write(w, layers.near[i], p.first, p.end, p.saved[i])
+            for i in range(len(layers.shapes.near)):
+                layers.write(w, layers.shapes.near[i], p.first, p.end, p.saved[i])
 
     layers.gpu.synchronize()
     disk.write(slot, k.tokens, k.asked, firsts, ends, bytes, content)

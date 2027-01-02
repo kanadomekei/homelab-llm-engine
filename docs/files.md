@@ -21,7 +21,10 @@
 | `engine/` | 内容 |
 |---|---|
 | `main.mojo` | 入り口。モデルを1つ読み、質問を待つ |
-| `runtime/engine.mojo`、`budget.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算、VRAMの配分、会話に使うRAMの上限 |
+| `plan/` | **決めるだけの計算。** 数字を受け取り、数字を返す。MAXもGPUもファイルも知らないので、GPUなしで何千通りも検査できる |
+| `plan/places.mojo` | どこから続けられるか |
+| `plan/shapes.mojo`、`budget.mojo` | 会話と戻り点が何バイトか、VRAMの配分と、会話に使うRAMの上限 |
+| `runtime/engine.mojo` | **エンジンの本体**。設定（`Settings`）、1回分の計算 |
 | `runtime/measuring.mojo` | 準備の最後に1回だけ、計算に要るVRAMを測る |
 | `device/` | **GPUに聞くことはここだけ。** 種類、空いているVRAM。ほかのファイルは `__init__.mojo` から受け取り、メーカーごとの中身は `nvidia.mojo` |
 | `runtime/runner.mojo` | GPUで計算を走らせる。MAX、設計図、入出力の場所、サイズ別（1・2・4・8トークン）の記録と再生 |
@@ -29,9 +32,8 @@
 | `runtime/experts.mojo`、`usage.mojo` | エキスパートの置き場（RAMとVRAM）、よく使うものをSSDに覚えておき、起動のときに先に置く |
 | `runtime/words.mojo`、`pairs.mojo` | 言葉の表、Qwen4だけが使うn-gram表（SSDから読む） |
 | `runtime/max_c.mojo`、`prepared.mojo`、`weights.mojo` | MAXをC言語用の入口から呼ぶ、準備したモデルを読む、重みをまとめて並べ替える（1つずつの形は `shared/forms/`） |
-| `memory/places.mojo` | **どこから続けられるかを決める。** 数字だけの計算なので、GPUなしで検査できる |
 | `memory/conversations.mojo` | **会話の記憶の入り口**。新しい質問が来たら、いちばん得な所から続けられるようにする |
-| `memory/vram.mojo`、`ram.mojo`、`stored.mojo` | 今の会話（VRAM）、ほかの会話とRAMの上限、SSDへの書き出しと読み戻し |
+| `memory/vram.mojo`、`ram.mojo`、`stored.mojo` | 今の会話（VRAM）、ほかの会話と、どれを忘れるか、SSDへの書き出しと読み戻し |
 | `memory/layers.mojo`、`disk.mojo` | 層の種類ごとの出し入れ、SSDのファイルの形と、どれを置き換えるか |
 | `text/tokenizer.mojo`、`letters.mojo` | 文字とトークンの変換、単語分割・Unicode正規化 |
 | `text/limit.mojo` | 長すぎる考えを終わらせ、答えを書かせる |

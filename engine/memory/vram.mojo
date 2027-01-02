@@ -1,7 +1,7 @@
-"""The conversation in VRAM: what is known of it (places.mojo) and its layers (layers.mojo), which only change together."""
+"""The conversation in VRAM: what is known of it (plan/places.mojo) and its layers (layers.mojo), which only change together."""
 
 from memory.layers import Layers, There
-from memory.places import Kept, Now, Point
+from plan.places import Kept, Now, Point
 
 comptime Saved = List[There]  # some layers' bytes in RAM
 
@@ -13,7 +13,7 @@ struct Vram(Movable):
     var numbers: Int  # return points so far
 
     def __init__(out self, var layers: Layers):
-        self.now = Now[Saved](partly=len(layers.near) > 0, fixed=layers.fixed, window=layers.window, circle=layers.circle)
+        self.now = Now[Saved](partly=len(layers.shapes.near) > 0, fixed=layers.shapes.fixed, window=layers.shapes.window, circle=layers.shapes.circle)
         self.marked = 0
         self.numbers = 0
         self.layers = layers^
@@ -30,7 +30,7 @@ struct Vram(Movable):
         return Point[Saved](first, end, saved^, self.numbers)
 
     def new_point(mut self, first: Int, end: Int) raises -> Point[Saved]:
-        return self.new_point(first, end, self.layers.saved(self.layers.near, first, end))
+        return self.new_point(first, end, self.layers.saved(self.layers.shapes.near, first, end))
 
     def points(mut self) raises -> List[Point[Saved]]:
         """Its return points, with those that it needs to go on later from where it is."""
@@ -43,18 +43,18 @@ struct Vram(Movable):
 
     def bring(mut self, talk: Kept[Saved], at: Int) raises:
         """Makes the first `at` tokens of `talk` the conversation here. `synchronize` before `talk` goes."""
-        for i in range(len(self.layers.far)):
-            self.layers.copy(self.layers.far[i], 0, at, talk.saved[i], back=True)
+        for i in range(len(self.layers.shapes.far)):
+            self.layers.copy(self.layers.shapes.far[i], 0, at, talk.saved[i], back=True)
         self.now.held = List[Int](talk.tokens[:at])
         self.now.points = talk.points.copy()
         self.now.wishes.clear()
 
     def return_to(mut self, at: Int, first: Int, saved: Saved) raises:
         """Puts the layers that do not remember everything back to position `at`. `saved` begins at `first`. `synchronize` before it goes."""
-        var begin = max(at - self.layers.window, 0)
-        for i in range(len(self.layers.near)):
-            self.layers.copy(self.layers.near[i], begin, at, saved[i], begin - first, back=True)
-        self.now.oldest = begin if not self.layers.fixed else at
+        var begin = max(at - self.layers.shapes.window, 0)
+        for i in range(len(self.layers.shapes.near)):
+            self.layers.copy(self.layers.shapes.near[i], begin, at, saved[i], begin - first, back=True)
+        self.now.oldest = begin if not self.layers.shapes.fixed else at
 
     # Trying tokens that may turn out wrong
 
@@ -64,7 +64,7 @@ struct Vram(Movable):
 
     def take_back(mut self, right: Int) raises -> Int:
         """Of the tokens since `mark` only the first `right` were right. Returns how many of those must be read again."""
-        if self.layers.fixed:
+        if self.layers.shapes.fixed:
             self.layers.back_to_mark()
             self.now.oldest = self.marked
             self.now.held.shrink(self.marked)

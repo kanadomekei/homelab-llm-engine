@@ -6,22 +6,12 @@ Usage: test_walk PREPARED_FOLDER MODEL.gguf ANSWERS_LONG.json EMPTY_FOLDER [STEP
 
 from std.sys import argv
 
+from chance import Chance
 from follow import *
 from runtime.runner import TRIED
 from memory.disk import Disk
 
 comptime SHOWN = 4  # tokens whose logits are compared after every question
-
-
-struct Chance(Movable):
-    var at: UInt64
-
-    def __init__(out self, seed: Int):
-        self.at = UInt64(seed) * 0x9E3779B97F4A7C15 + 1
-
-    def below(mut self, n: Int) -> Int:
-        self.at = self.at * 6364136223846793005 + 1442695040888963407
-        return Int((self.at >> 33) % UInt64(n))
 
 
 def main() raises:

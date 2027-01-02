@@ -14,7 +14,7 @@ from std.ffi import external_call
 
 from base.system import File, Writer, make_dir, remove_file, rename_file
 from memory.layers import There
-from memory.places import back_to, common, is_earlier_state
+from plan.places import back_to, common, is_earlier_state
 
 comptime MAGIC = 0x3445564153564B  # another number for another form of these files
 comptime LEAST_SAVED = 512  # shorter conversations are read again as quickly

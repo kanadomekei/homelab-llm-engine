@@ -8,7 +8,7 @@ from std.sys import argv
 from base.system import File, Writer
 from follow import *
 from memory.disk import Disk
-from memory.places import OVERLAP, common
+from plan.places import OVERLAP, common
 
 comptime CHUNK = 512
 
@@ -58,7 +58,7 @@ def main() raises:
     checks.say(follow(e, talk, again=False, keep=False).read == max(tail, 1), "the same prompt needs no reading")
     checks.say(e.past.store() == 0, "and is not written once more")
     start_again()
-    var fixed = Bool(e.past.vram.layers.fixed)  # then all can be read in the same pieces, to be the same bit for bit
+    var fixed = Bool(e.past.vram.layers.shapes.fixed)  # then all can be read in the same pieces, to be the same bit for bit
     var pieces_one = after(e, talk, len(next_one)) if fixed else List[Int]()
     var pieces_two = after(e, talk_2, len(next_two)) if fixed else List[Int]()
     check("its next question", next_one, len(question), pieces_one)
@@ -120,8 +120,8 @@ def main() raises:
         cut_off()
     _ = follow(e, talk_2, again=False, keep=False)
     # the few tokens the two begin with are still in VRAM, except where layers have already forgotten them
-    ref layers = e.past.vram.layers
-    var forgotten = len(layers.near) > 0 and layers.window + OVERLAP < len(talk_2.prompt)
+    ref shapes = e.past.vram.layers.shapes
+    var forgotten = len(shapes.near) > 0 and shapes.window + OVERLAP < len(talk_2.prompt)
     var known = 0 if forgotten else common(next_one, talk_2.prompt)
     check("a file that has become unreadable: all is read", next_one, len(next_one) - known)
     start_again()

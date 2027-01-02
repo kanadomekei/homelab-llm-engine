@@ -4,25 +4,21 @@ A token's keys and values depend only on the tokens up to it, so whatever two co
 8,000 tokens takes about 15 ms, reading them again more than a second.
 
 One conversation is in VRAM (vram.mojo), others are in RAM (ram.mojo). When nobody asks for a while, and when the engine ends, the last ones
-go to the SSD (stored.mojo, disk.mojo), and the next engine finds them there. Where a conversation can go on is decided in places.mojo.
+go to the SSD (stored.mojo, disk.mojo), and the next engine finds them there. Where a conversation can go on is decided in plan/places.mojo.
 """
 
 from base.system import MIB
 from memory.disk import Disk, LEAST_SAVED, SLOTS
 from memory.layers import Layers
-from memory.places import Found, LEAST, TAIL, common
 from memory.ram import Ram, size_of
 from memory.stored import load, store
 from memory.vram import Vram
+from plan.budget import reads_between_points
+from plan.places import Found, LEAST, TAIL, common
 
 
 comptime LONG = 8000  # tokens of a conversation that should have room in RAM
 comptime WORTH_IT = 64 * MIB  # a smaller growth helps nobody, and every one is said
-
-
-def reads_between_points(layers: Layers, limit: Int) -> Int:
-    """The less RAM, the fewer return points a long prompt gets."""
-    return 1 + 32 * layers.one_point() // max(limit, 1)
 
 
 struct Conversations(Movable):
@@ -42,10 +38,10 @@ struct Conversations(Movable):
 
     def set_limit(mut self, limit: Int):
         """How many bytes of RAM conversations may take, and all that follows from it."""
-        ref layers = self.vram.layers
+        ref shapes = self.vram.layers.shapes
         self.ram.limit = limit
-        self.tail = TAIL if layers.fixed and limit else 0
-        self.sparse = reads_between_points(layers, limit)
+        self.tail = TAIL if shapes.fixed and limit else 0
+        self.sparse = reads_between_points(shapes, limit)
 
     def grow(mut self, limit: Int) -> Bool:
         """Takes this limit if it is higher than the one so far by enough, and says whether it is."""
@@ -56,8 +52,8 @@ struct Conversations(Movable):
 
     def forgets(self, length: Int) -> Bool:
         """Whether not even one long conversation has room in RAM, where one can have `length` tokens."""
-        ref layers = self.vram.layers
-        return layers.bytes(layers.far, 0, min(length, LONG)) + layers.one_point() > self.ram.limit
+        ref shapes = self.vram.layers.shapes
+        return shapes.far_bytes(min(length, LONG)) + shapes.one_point() > self.ram.limit
 
     def used(self) -> Int:
         """Bytes in RAM."""
@@ -94,9 +90,9 @@ struct Conversations(Movable):
 
     def recall(mut self, ids: List[Int]) raises -> Int:
         """Brings back what is known of `ids`, and returns how many tokens that is. The next step must start there."""
-        ref layers = self.vram.layers
+        ref shapes = self.vram.layers.shapes
         var found = self.vram.now.find(self.ram.kept, ids)
-        var stored = self.disk.find(ids, layers.window, len(layers.near) > 0)
+        var stored = self.disk.find(ids, shapes.window, len(shapes.near) > 0)
         var same = common(self.vram.now.held, ids)
         var known = max(same, stored.same)  # so many tokens have been read before, whether there is a way back or not
         for k in self.ram.kept:
@@ -173,7 +169,7 @@ struct Conversations(Movable):
         """Called before the positions from `start` to `end` are written."""
         for place in self.vram.now.overwrite(start, end):
             if self.ram.limit:
-                self.ram.make_room(self.vram, self.vram.layers.bytes(self.vram.layers.near, place[0], place[1]))
+                self.ram.make_room(self.vram, self.vram.layers.shapes.point_bytes(place[0], place[1]))
                 self.vram.now.points.append(self.vram.new_point(place[0], place[1]))
 
     def held(self) -> ref[self.vram.now.held] List[Int]:
@@ -188,7 +184,7 @@ struct Conversations(Movable):
     # Trying tokens that may turn out wrong
 
     def can_undo_for_free(self) -> Bool:
-        return not self.vram.layers.fixed
+        return not self.vram.layers.shapes.fixed
 
     def mark(mut self) raises:
         self.vram.mark()

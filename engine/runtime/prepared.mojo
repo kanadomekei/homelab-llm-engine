@@ -5,7 +5,7 @@ from std.os.path import exists
 from base.json import *
 from base.system import *
 from device import Gpu
-from memory.layers import Memory
+from plan.shapes import Memory
 from shared.agreed import ALL, VERSION, form_of
 
 comptime MEASURED = "/measured.json"
@@ -197,9 +197,3 @@ struct Prepared(Movable):
         for m in range(len(self.memories)):
             if self.memories[m].kind == ALL:
                 self.memories[m].shape[1] = length
-
-    def memory_bytes(self) -> Int:
-        var out = 0
-        for m in self.memories:
-            out += m.size()
-        return out

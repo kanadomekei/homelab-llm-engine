@@ -21,6 +21,13 @@ comptime GPU = Int32(1)
 comptime Library = ArcPointer[OwnedDLHandle]
 
 
+def allow(bytes: Int):
+    """How much of the GPU's memory MAX may take. It must be said before MAX starts."""
+    comptime MANAGER = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_"
+    set_variable(MANAGER + "SIZE", String(bytes))
+    set_variable(MANAGER + "VMM_PAGE_MB", "2")  # it takes memory in pieces of this size
+
+
 struct Owned[give_back: StaticString](Movable):
     """Something of MAX's that belongs to us until `give_back` is called with it."""
 

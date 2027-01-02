@@ -32,6 +32,17 @@ def tenths(x: Float64) -> Float64:
     return Float64(Int(x * 10 + 0.5)) / 10
 
 
+def available_ram() -> Int:
+    """What programs can still take, in bytes; 0 if Linux does not say it."""
+    try:
+        for line in read_text("/proc/meminfo").split("\n"):
+            if line.startswith("MemAvailable:"):
+                return atol(String(line).split(":")[1].replace("kB", "").strip()) << 10
+    except:
+        pass
+    return 0
+
+
 # Files
 
 

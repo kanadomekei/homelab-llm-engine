@@ -3,8 +3,9 @@ it, and it is another number for every model and every GPU. So it is measured on
 
 from base.system import *
 from device import CONTEXT, Gpu, SPARE
-from runtime.budget import allow
+from plan.budget import without_experts
 from runtime.engine import Engine, Settings
+from runtime.max_c import allow
 from runtime.prepared import MEASURED, Prepared
 
 comptime SLOTS = 4
@@ -18,7 +19,7 @@ def measure(var about: Prepared) raises:
     var file = about.folder + MEASURED
     about.set_length(LENGTH)
     var slots = min(SLOTS, about.experts)
-    var known = about.memory_bytes() + about.weight_bytes + slots * about.slot_bytes()
+    var known = without_experts(about.memories, about.weight_bytes) + slots * about.slot_bytes()
     var free = gpu.free()
     allow(free - SPARE - CONTEXT)
     var e = Engine(about^, Settings(LENGTH, keep=0, slots=slots, empty=True))
