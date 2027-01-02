@@ -3,7 +3,7 @@
 from std.collections import Dict
 
 from base.json import *
-from text.grammar import ALWAYS, Grammar, NAMED, Part, in_order
+from text.grammar import ALWAYS, Grammar, Part, PartKind, in_order
 from text.kinds import *
 from text.pattern import pattern
 from text.ranges import Bounds, numbers, whole_numbers
@@ -106,7 +106,7 @@ struct Schema(Movable):
 
     def named(mut self, mut g: Grammar, name: String) raises -> Int:
         if name not in self.names:
-            var here = g.add(Part(NAMED, [g.nothing]))  # known before it is made, as it may contain itself
+            var here = g.add(Part(PartKind.named, [g.nothing]))  # known before it is made, as it may contain itself
             self.names[name] = here
             var meant = found(self.whole, name)
             if not meant:

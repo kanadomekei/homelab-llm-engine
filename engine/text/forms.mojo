@@ -7,7 +7,7 @@ the likeliest token that fits it. So the answer can always be read by a program,
 from std.collections import Dict
 
 from base.json import *
-from text.grammar import ALL, ANY, Grammar, NAMED, ONE
+from text.grammar import Grammar
 from text.picking import Picker, likeliest
 from text.pieces import Says
 from text.readers import AnswerReader
@@ -91,26 +91,26 @@ struct TextForm(Movable):
                 continue
             var top = self.tops[stack]
             var rest = self.rests[stack]
+            var parts = self.g.all[top].parts.copy()
             var kind = self.g.all[top].kind
-            if kind == ONE:
-                out.append(stack)
-            elif kind == ALL:
-                var parts = self.g.all[top].parts.copy()
-                for i in range(len(parts) - 1, -1, -1):
-                    rest = self.push(parts[i], rest)
-                todo.append(rest)
-            elif kind == ANY or kind == NAMED:
-                var parts = self.g.all[top].parts.copy()
-                for p in parts:
-                    if self.can[p]:
-                        todo.append(self.push(p, rest))
-            else:
-                if self.g.all[top].low == 0:
+            match kind:
+                case .one:
+                    out.append(stack)
+                case .every:
+                    for i in range(len(parts) - 1, -1, -1):
+                        rest = self.push(parts[i], rest)
                     todo.append(rest)
-                if self.g.all[top].high != 0 and self.can[self.g.all[top].parts[0]]:
-                    var less = self.g.after_one(top)
-                    var again = self.push(less, rest)
-                    todo.append(self.push(self.g.all[top].parts[0], again))
+                case .any | .named:
+                    for p in parts:
+                        if self.can[p]:
+                            todo.append(self.push(p, rest))
+                case .times:
+                    if self.g.all[top].low == 0:
+                        todo.append(rest)
+                    if self.g.all[top].high != 0 and self.can[parts[0]]:
+                        var less = self.g.after_one(top)
+                        var again = self.push(less, rest)
+                        todo.append(self.push(parts[0], again))
         sort(out)
         var name = String()
         for s in out:

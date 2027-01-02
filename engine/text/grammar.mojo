@@ -2,24 +2,28 @@
 
 from base.json import *
 
-# The pieces' kinds
-comptime ONE = 0  # one byte out of a set
-comptime ALL = 1  # all parts, one after the other
-comptime ANY = 2  # one of the parts
-comptime TIMES = 3  # the part, `low` to `high` times; the part must not be empty
-comptime NAMED = 4  # what stands under a name, so that a form can contain itself
 comptime ALWAYS = -1  # as `high`: as often as it likes
 
 
+enum PartKind(Equatable, TrivialRegisterPassable):
+    """What a piece is. The compiler says if a `match` leaves one out."""
+
+    case one  # one byte out of a set
+    case every  # all parts, one after the other
+    case any  # one of the parts
+    case times  # the part, `low` to `high` times; the part must not be empty
+    case named  # what stands under a name, so that a form can contain itself
+
+
 struct Part(Copyable, Movable):
-    var kind: Int
+    var kind: PartKind
     var parts: List[Int]
     var low: Int
     var high: Int
     var set: SIMD[DType.uint64, 4]  # of bytes
-    var less: Int  # TIMES: the same after one of them, once it was needed
+    var less: Int  # with `times`: the same after one of them, once it was needed
 
-    def __init__(out self, kind: Int, var parts: List[Int] = [], low: Int = 0, high: Int = 0):
+    def __init__(out self, kind: PartKind, var parts: List[Int] = [], low: Int = 0, high: Int = 0):
         self.kind = kind
         self.parts = parts^
         self.low = low
@@ -86,7 +90,7 @@ struct Grammar(Movable):
         self.colon = self.every([self.text(":"), self.space])
         self.comma = self.every([self.text(","), self.space])
         self.string = self.quoted(0, ALWAYS)
-        self.value = self.add(Part(NAMED, [0]))
+        self.value = self.add(Part(PartKind.named, [0]))
         self.object = self.inside("{", "}", self.listed(self.every([self.string, self.colon, self.value]), 0, ALWAYS))
         var anything = self.any([
             self.object,
@@ -106,7 +110,7 @@ struct Grammar(Movable):
         return len(self.all) - 1
 
     def one(mut self, ranges: List[Tuple[Int, Int]]) -> Int:
-        var p = Part(ONE)
+        var p = Part(PartKind.one)
         for r in ranges:
             for b in range(r[0], r[1] + 1):
                 p.set[b >> 6] |= UInt64(1) << UInt64(b & 63)
@@ -119,16 +123,16 @@ struct Grammar(Movable):
         return self.every(parts^)
 
     def every(mut self, var parts: List[Int]) -> Int:
-        return self.add(Part(ALL, parts^))
+        return self.add(Part(PartKind.every, parts^))
 
     def any(mut self, var parts: List[Int]) -> Int:
-        return self.add(Part(ANY, parts^))
+        return self.add(Part(PartKind.any, parts^))
 
     def maybe(mut self, part: Int) -> Int:
         return self.any([self.nothing, part])
 
     def times(mut self, part: Int, low: Int, high: Int) -> Int:
-        return self.add(Part(TIMES, [part], low, high))
+        return self.add(Part(PartKind.times, [part], low, high))
 
     def after_one(mut self, i: Int) -> Int:
         """A repeated piece after one of its times."""
@@ -154,16 +158,20 @@ struct Grammar(Movable):
                 if can[i]:
                     continue
                 ref p = self.all[i]
-                var now = p.kind == ALL
-                if p.kind == ONE:
-                    now = p.set.reduce_or() != 0
-                elif p.kind == TIMES:
-                    now = p.low == 0 or (can[p.parts[0]] and (p.high == ALWAYS or p.high >= p.low))
-                else:
-                    for part in p.parts:
-                        if can[part] != now:
-                            now = not now
-                            break
+                var now: Bool
+                match p.kind:
+                    case .one:
+                        now = p.set.reduce_or() != 0
+                    case .times:
+                        now = p.low == 0 or (can[p.parts[0]] and (p.high == ALWAYS or p.high >= p.low))
+                    case .every:
+                        now = True
+                        for part in p.parts:
+                            now = now and can[part]
+                    case .any | .named:
+                        now = False
+                        for part in p.parts:
+                            now = now or can[part]
                 can[i] = now
                 more = more or now
         return can^
@@ -188,7 +196,7 @@ struct Grammar(Movable):
         var m = mark.as_bytes()
         var seen = List[Int]()  # how much of the mark has come: a piece for each
         for _ in m:
-            seen.append(self.add(Part(NAMED, [])))
+            seen.append(self.add(Part(PartKind.named, [])))
         seen.append(self.nothing)
         for n in range(len(m)):
             var to = List[List[Tuple[Int, Int]]](length=len(m) + 1, fill=[])

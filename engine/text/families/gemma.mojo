@@ -2,7 +2,7 @@
 
 from base.json import *
 from text.families.family import Family
-from text.grammar import ALWAYS, Grammar, NAMED, Part, allowed
+from text.grammar import ALWAYS, Grammar, Part, PartKind, allowed
 from text.letters import Cutter, LETTER, Letters
 from text.pieces import *
 
@@ -30,7 +30,7 @@ def cut(c: Cutter, t: Letters, i: Int) -> Int:
 def form(mut g: Grammar, tools: Value) raises -> Int:
     var quoted = g.every([g.text(QUOTE), g.until(QUOTE)])
     var bare = g.times(g.one([(45, 46), (48, 57), (65, 90), (95, 95), (97, 122), (128, 255)]), 1, ALWAYS)
-    var value = g.add(Part(NAMED, []))
+    var value = g.add(Part(PartKind.named, []))
     var object = g.every([g.text("{"), listed(g, g.every([g.any([bare, quoted]), g.text(":"), value])), g.text("}")])
     var list = g.every([g.text("["), listed(g, value), g.text("]")])
     g.all[value].parts = [quoted, g.number, g.text("true"), g.text("false"), g.text("null"), object, list]

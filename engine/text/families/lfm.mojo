@@ -2,7 +2,7 @@
 
 from base.json import *
 from text.families.family import Family
-from text.grammar import ALWAYS, Grammar, NAMED, Part, allowed
+from text.grammar import ALWAYS, Grammar, Part, PartKind, allowed
 from text.letters import Cutter, LETTER, Letters
 from text.pieces import *
 
@@ -32,7 +32,7 @@ def form(mut g: Grammar, tools: Value) raises -> Int:
         var escaped = g.every([g.one([(92, 92)]), g.one([(0, 255)])])
         texts.append(g.every([quote, g.times(g.any([plain, escaped]), 0, ALWAYS), quote]))
     var text = g.any(texts^)
-    var value = g.add(Part(NAMED, []))
+    var value = g.add(Part(PartKind.named, []))
     var pair = g.every([text, g.colon, value])
     var kinds: List[Int] = [text, g.number, g.inside("[", "]", g.listed(value, 0, ALWAYS)), g.inside("{", "}", g.listed(pair, 0, ALWAYS))]
     for word in ["True", "False", "None", "true", "false", "null"]:
