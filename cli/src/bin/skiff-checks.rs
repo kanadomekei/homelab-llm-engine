@@ -290,14 +290,14 @@ mod tests {
 
     #[test]
     fn only_one_folder_of_the_kernels_is_for_one_maker() {
-        let kernels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kernels");
-        for file in prepared::mojo_files(&kernels) {
-            let place = file.strip_prefix(&kernels).unwrap().to_str().unwrap().to_string();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for file in ["kernels", "shared"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))) {
+            let place = file.strip_prefix(&root).unwrap().to_str().unwrap().to_string();
             let text = fs::read_to_string(&file).unwrap();
             let uses = |what: &str| text.lines().any(|line| !line.trim_start().starts_with('#') && line.contains(what));
-            if !place.starts_with("device/nvidia/") {
+            if !place.starts_with("kernels/device/nvidia/") {
                 assert!(!uses("inlined_assembly") && !uses("compute.mma"), "{place} has instructions of one maker's GPUs");
-                assert!(place == "device/__init__.mojo" || !uses("nvidia."), "{place} uses kernels/device/nvidia/ itself");
+                assert!(place == "kernels/device/__init__.mojo" || !uses("nvidia."), "{place} uses kernels/device/nvidia/ itself");
             }
         }
     }
