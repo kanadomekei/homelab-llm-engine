@@ -53,12 +53,12 @@ struct PairRows(Movable):
         var wrong_at = wrong.unsafe_ptr()
 
         def read(worker: Int) {imm}:
-            var own = self.room.address + worker * bytes
+            var own = self.room.part(worker * bytes, bytes)
             for i in range(worker, len(rows), workers):
                 try:
-                    if not self.file.read(own, bytes, table.place + rows[i] * bytes):
+                    if not self.file.read(own, table.place + rows[i] * bytes):
                         raise Error("cannot read the n-gram table")
-                    unpack(table.kind, own, blocks, to + i // each * step + i % each * table.columns * NUMBER, 1)
+                    unpack(table.kind, Int(own.unsafe_ptr()), blocks, to + i // each * step + i % each * table.columns * NUMBER, 1)
                 except problem:
                     wrong_at[unsafe_offset=worker] = String(problem)
                     return

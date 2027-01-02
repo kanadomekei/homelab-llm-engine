@@ -44,7 +44,7 @@ struct Stored(Copyable, Movable):
         if n < 0 or points < 0 or Int(numbers[2]) != f.size() or self.data > f.size():
             raise Error("not whole")
         var rest = List[Int64](length=2 * points + n, fill=0)
-        if not f.read(Int(rest.unsafe_ptr()), len(rest) * 8, NUMBERS * 8):
+        if not f.read(Span(rest), NUMBERS * 8):
             raise Error("cannot be read")
         self.firsts = List[Int]()
         self.ends = List[Int]()
@@ -95,7 +95,7 @@ struct Disk(Movable):
         try:
             var f = File(self.path(slot))
             var numbers = List[Int64](length=NUMBERS, fill=0)
-            if f.read(Int(numbers.unsafe_ptr()), NUMBERS * 8, 0) and Int(numbers[0]) == MAGIC and Int(numbers[1]) == self.model:
+            if f.read(Span(numbers), 0) and Int(numbers[0]) == MAGIC and Int(numbers[1]) == self.model:
                 self.files.append(Stored(slot, numbers^, f))
         except:
             pass  # there is none, or it is not whole: its slot is free
@@ -157,7 +157,7 @@ struct Disk(Movable):
         var path = self.path(slot)
         try:
             var w = Writer(path + ".new")
-            w.write(Int(numbers.unsafe_ptr()), len(numbers) * 8)
+            w.write(Span(numbers))
             more(w)
             if w.at != Int(numbers[2]):
                 raise Error("the file has another size than it should")
@@ -166,9 +166,8 @@ struct Disk(Movable):
         except problem:
             remove_file(path + ".new")
             raise problem^
-        _ = numbers^
 
 
 def write_all(mut w: Writer, buffers: List[There]) raises:
     for b in buffers:
-        w.write(Int(b.unsafe_ptr()), len(b))
+        w.write(b.as_span())

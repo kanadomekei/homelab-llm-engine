@@ -60,11 +60,12 @@ struct Layers(Movable):
         """Layer l's positions from `first` to `end` to a file. `host` begins at `first`, and may know more than up to `end`: a point is cut
         short when the conversation goes on in another way."""
         if self.shapes.about[l].fixed():
-            w.write(Int(host.unsafe_ptr()), len(host))
+            w.write(host.as_span())
             return
         var row = self.shapes.about[l].row()
         for i in range(2):  # keys, values
-            w.write(Int(host.unsafe_ptr()) + i * (len(host) // 2), (end - self.shapes.begin(l, first, end)) * row)
+            var begin = i * (len(host) // 2)
+            w.write(host.as_span()[begin : begin + (end - self.shapes.begin(l, first, end)) * row])
 
     # Trying something, for layers of a fixed size: the others need only be overwritten
 

@@ -545,8 +545,7 @@ def another(gpu: DeviceContext[], head: Int, question: Int) raises -> Bool:
     for slot in range(SLOTS):
         remove_file(past.disk.path(slot))
     var path = zero(folder)
-    _ = external_call["rmdir", Int32](Int(path.unsafe_ptr()))
-    _ = path^
+    _ = external_call["rmdir", Int32](path.unsafe_ptr())
     var what = String("a question of ", question, " tokens, after ", head, " as in another one: ", in_ram, " kept in RAM, ", files, " files, ")
     if not alone:
         what += "the first one was lost when the other was saved later; "
@@ -690,8 +689,7 @@ def saved_with_fewer(gpu: DeviceContext[], kind: String) raises -> Bool:
         for s in range(SLOTS):
             remove_file(past.disk.path(s))
     var path = zero(folder)
-    _ = external_call["rmdir", Int32](Int(path.unsafe_ptr()))
-    _ = path^
+    _ = external_call["rmdir", Int32](path.unsafe_ptr())
     return say(good and least < most, String("a file with ", least, " return points beside a layer of kind ", kind, " is as good as one with all ", most))
 
 
@@ -728,8 +726,7 @@ def rewritten(gpu: DeviceContext[], kind: String) raises -> Bool:
         for s in range(SLOTS):
             remove_file(past.disk.path(s))
     var path = zero(folder)
-    _ = external_call["rmdir", Int32](Int(path.unsafe_ptr()))
-    _ = path^
+    _ = external_call["rmdir", Int32](path.unsafe_ptr())
     return say(good, String("what was written in another way pushes out no other conversation, beside a layer of kind ", kind))
 
 

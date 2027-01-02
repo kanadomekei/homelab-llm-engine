@@ -108,12 +108,12 @@ def main() raises:
     var files = len(e.past.disk.files)
     var broken = e.past.disk.path(e.past.disk.files[0].slot)
     var half = List[UInt8](length=100_000, fill=0)
-    if not File(broken).read(Int(half.unsafe_ptr()), len(half), 0):
+    if not File(broken).read(Span(half), 0):
         raise Error("cannot read ", broken)
 
     def cut_off() raises {imm}:
         var w = Writer(broken)
-        w.write(Int(half.unsafe_ptr()), len(half))
+        w.write(Span(half))
 
     for i in range(files):  # they shrink after the engine has looked at them
         broken = e.past.disk.path(e.past.disk.files[i].slot)

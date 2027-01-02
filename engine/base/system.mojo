@@ -1,6 +1,10 @@
-"""What the engine asks of Linux: files, memory, time and settings. Addresses are whole numbers here."""
+"""What the engine asks of Linux: files, memory, time and settings.
+
+What only a call needs is handed over as a pointer or a span, which know whose memory that is: it stays until the call is over. An address as a
+whole number does not know it, and is for what stays longer anyway."""
 
 from std.ffi import external_call
+from std.sys import size_of
 from std.time import perf_counter_ns
 
 comptime Bytes = Pointer[UInt8, MutUntrackedOrigin]
@@ -18,7 +22,7 @@ def peek[T: DType](address: Int, i: Int = 0) -> Scalar[T]:
 
 
 def zero(text: String) -> List[UInt8]:
-    """The text as C wants it. Keep it (`_ = z^`) until the call is over: Mojo frees values after their last use."""
+    """The text as C wants it. Hand over its `unsafe_ptr()` and not that as an Int: Mojo frees values after their last use."""
     var out = List[UInt8](text.as_bytes())
     out.append(0)
     return out^
@@ -54,11 +58,10 @@ struct File(Movable):
 
     def __init__(out self, path: String, direct: Bool = False) raises:
         var z = zero(path)
-        self.fd = external_call["open64", Int32](Int(z.unsafe_ptr()), Int32(0x4000 if direct else 0), Int32(0))
+        self.fd = external_call["open64", Int32](z.unsafe_ptr(), Int32(0x4000 if direct else 0), Int32(0))
         self.direct = direct and self.fd >= 0
         if direct and self.fd < 0:  # not every file system can
-            self.fd = external_call["open64", Int32](Int(z.unsafe_ptr()), Int32(0), Int32(0))
-        _ = z^
+            self.fd = external_call["open64", Int32](z.unsafe_ptr(), Int32(0), Int32(0))
         if self.fd < 0:
             raise Error("cannot open ", path)
 
@@ -68,11 +71,13 @@ struct File(Movable):
     def size(self) -> Int:
         return external_call["lseek", Int](self.fd, 0, Int32(2))
 
-    def read(self, into: Int, n: Int, place: Int) -> Bool:
-        """Whether all `n` bytes from `place` on are now at `into`."""
+    def read[T: DType, o: MutOrigin](self, into: Span[Scalar[T], o], place: Int) -> Bool:
+        """Whether `into` is now full of what the file has from its byte `place` on."""
+        var n = len(into) * size_of[Scalar[T]]()
+        var to = into.unsafe_ptr().unsafe_bitcast[UInt8]()
         var got = 0
         while got < n:
-            var more = external_call["pread64", Int](self.fd, into + got, n - got, place + got)
+            var more = external_call["pread64", Int](self.fd, to.unsafe_offset(got), n - got, place + got)
             if more <= 0:
                 return False
             got += more
@@ -81,12 +86,12 @@ struct File(Movable):
     def read_near(self, room: Int, n: Int, place: Int) -> Int:
         """Reads into `room`, which begins at a page and has two pages more than `n`. Returns where the bytes are, or 0."""
         if not self.direct:
-            return room if self.read(room, n, place) else 0
+            return room if self.read(Span(unsafe_ptr=at(room), length=n), place) else 0
         var skip = place % PAGE
         var whole = (skip + n + PAGE - 1) // PAGE * PAGE
         var got = 0
         while got < skip + n:
-            var more = external_call["pread64", Int](self.fd, room + got, whole - got, place - skip + got)
+            var more = external_call["pread64", Int](self.fd, at(room + got), whole - got, place - skip + got)
             if more <= 0:
                 return 0
             got += more
@@ -101,19 +106,20 @@ struct Writer(Movable):
 
     def __init__(out self, path: String) raises:
         var z = zero(path)
-        self.fd = external_call["open64", Int32](Int(z.unsafe_ptr()), Int32(0x241), Int32(0o600))  # O_WRONLY | O_CREAT | O_TRUNC
+        self.fd = external_call["open64", Int32](z.unsafe_ptr(), Int32(0x241), Int32(0o600))  # O_WRONLY | O_CREAT | O_TRUNC
         self.at = 0
-        _ = z^
         if self.fd < 0:
             raise Error("cannot write ", path)
 
     def __deinit__(deinit self):
         _ = external_call["close", Int32](self.fd)
 
-    def write(mut self, source: Int, n: Int) raises:
+    def write[T: DType](mut self, source: Span[Scalar[T], _]) raises:
+        var n = len(source) * size_of[Scalar[T]]()
+        var from_ = source.unsafe_ptr().unsafe_bitcast[UInt8]()
         var sent = 0
         while sent < n:
-            var more = external_call["pwrite64", Int](self.fd, source + sent, n - sent, self.at)
+            var more = external_call["pwrite64", Int](self.fd, from_.unsafe_offset(sent), n - sent, self.at)
             if more <= 0:
                 raise Error("cannot write: is the disk full?")
             sent += more
@@ -125,24 +131,19 @@ def make_dir(path: String):
     for i in range(1, path.byte_length() + 1):
         if i == path.byte_length() or path.as_bytes()[i] == 47:
             var z = zero(String(StringSpan(unsafe_from_utf8=path.as_bytes()[:i])))
-            _ = external_call["mkdirat", Int32](Int32(-100), Int(z.unsafe_ptr()), UInt32(0o700))  # AT_FDCWD
-            _ = z^
+            _ = external_call["mkdirat", Int32](Int32(-100), z.unsafe_ptr(), UInt32(0o700))  # AT_FDCWD
 
 
 def rename_file(source: String, to: String) raises:
     var a = zero(source)
     var b = zero(to)
-    var bad = external_call["rename", Int32](Int(a.unsafe_ptr()), Int(b.unsafe_ptr()))
-    _ = a^
-    _ = b^
-    if bad:
+    if external_call["rename", Int32](a.unsafe_ptr(), b.unsafe_ptr()):
         raise Error("cannot rename ", source)
 
 
 def remove_file(path: String):
     var z = zero(path)
-    _ = external_call["unlink", Int32](Int(z.unsafe_ptr()))
-    _ = z^
+    _ = external_call["unlink", Int32](z.unsafe_ptr())
 
 
 def read_text(path: String) raises -> String:
@@ -171,7 +172,7 @@ struct Mapped(Movable):
 
 
 struct Room(Movable):
-    """Memory that begins at a page."""
+    """Memory that begins at a page. Whoever has its address, or a part of it, must keep it."""
 
     var address: Int
 
@@ -181,6 +182,9 @@ struct Room(Movable):
     def __deinit__(deinit self):
         external_call["free", NoneType](self.address)
 
+    def part(self, first: Int, n: Int) -> Span[UInt8, MutUntrackedOrigin]:
+        return Span(unsafe_ptr=at(self.address + first), length=n)
+
 
 # Settings
 
@@ -188,6 +192,4 @@ struct Room(Movable):
 def set_variable(name: String, value: String):
     var n = zero(name)
     var v = zero(value)
-    _ = external_call["setenv", Int32](Int(n.unsafe_ptr()), Int(v.unsafe_ptr()), Int32(1))
-    _ = n^
-    _ = v^
+    _ = external_call["setenv", Int32](n.unsafe_ptr(), v.unsafe_ptr(), Int32(1))

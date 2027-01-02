@@ -29,16 +29,14 @@ def save_usage(e: Experts, about: Prepared, folder: String) raises:
     var head: List[Int64] = [MAGIC, Int64(about.identity), Int64(e.layers)]
     try:
         var w = Writer(path + ".new")
-        w.write(Int(head.unsafe_ptr()), len(head) * 8)
+        w.write(Span(head))
         for l in range(e.layers):
-            w.write(Int(state.unsafe_ptr()) + l * STATE_WIDTH * NUMBER, KEPT * NUMBER)
+            w.write(state.as_span()[l * STATE_WIDTH : l * STATE_WIDTH + KEPT])
         _ = w^
         rename_file(path + ".new", path)
     except problem:
         remove_file(path + ".new")
         raise problem^
-    _ = head^
-    _ = state^
 
 
 def bring_most_used(mut e: Experts, about: Prepared, folder: String) raises -> Int:
@@ -49,11 +47,11 @@ def bring_most_used(mut e: Experts, about: Prepared, folder: String) raises -> I
     try:
         var f = File(folder + NAME)
         var head = List[Int64](length=3, fill=0)
-        if f.size() != 24 + len(kept) * NUMBER or not f.read(Int(head.unsafe_ptr()), 24, 0):
+        if f.size() != 24 + len(kept) * NUMBER or not f.read(Span(head), 0):
             return 0
         if Int(head[0]) != MAGIC or Int(head[1]) != about.identity or Int(head[2]) != e.layers:
             return 0
-        if not f.read(Int(kept.unsafe_ptr()), len(kept) * NUMBER, 24):
+        if not f.read(Span(kept), 24):
             return 0
     except:
         return 0  # there is none yet

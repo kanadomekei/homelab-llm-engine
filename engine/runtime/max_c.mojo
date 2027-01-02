@@ -1,4 +1,5 @@
-"""MAX's documented C interface (max.modular.com/api/c), called from Mojo. Pointers travel as Int, which has the same size.
+"""MAX's documented C interface (max.modular.com/api/c), called from Mojo. MAX's own things, and what stays longer than
+a call, are addresses as Int, which has the same size.
 
 What MAX gives us must be given back. Every such thing is an `Owned` here, which does that by itself, also when a step fails half-way. What it
 was made from has to live longer, so `Model` holds on to `Max`, and `Recording` to `Model`.
@@ -84,8 +85,7 @@ struct Max(Movable):
     def tensor(self, map: TensorMap, name: String) raises -> MaxTensor:
         """One of a map. It has only borrowed the numbers: the map must stay as long as they are used."""
         var z = zero(name)
-        var out = MaxTensor(self.lib, self.lib[].call["M_getTensorByNameFrom", Int](map.address, Int(z.unsafe_ptr()), self.status.address))
-        _ = z^
+        var out = MaxTensor(self.lib, self.lib[].call["M_getTensorByNameFrom", Int](map.address, z.unsafe_ptr(), self.status.address))
         self.check(name)
         return out^
 
@@ -136,7 +136,7 @@ struct Inputs(Movable):
             m.lib, m.lib[].call["M_newTensorSpec", Int](Int(x.shape.unsafe_ptr()), Int64(len(x.shape)), x.dtype, Int(z.unsafe_ptr()), device.address)
         )
         m.lib[].call["M_borrowTensorInto"](self.map.address, x.address, spec.address, m.status.address)
-        _ = spec^
+        _ = spec^  # MAX does not say how long it reads these two
         _ = z^
         m.check(String("input ", self.count))
         self.count += 1
@@ -190,7 +190,7 @@ struct Model(Movable):
         var config = [lib.call["M_newCompileConfig", Int]()]  # `M_compileModelSync` takes it from us
         lib.call["M_setModelPath"](config[0], Int(z.unsafe_ptr()))
         self.compiled = lib.call["M_compileModelSync", Int](m.ctx.address, Int(config.unsafe_ptr()), m.status.address)
-        _ = z^
+        _ = z^  # it is read while the graph is opened
         _ = config^
         m.check("opening the graph")
         self.graph = Owned["M_freeModel"](

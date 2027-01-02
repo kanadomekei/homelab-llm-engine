@@ -38,7 +38,7 @@ def _load(mut vram: Vram, ram: Ram, disk: Disk, stored: Match) raises -> List[In
         """One layer's positions, which stand at byte `at` of the file."""
         var bytes = vram.layers.shapes.bytes(l, first, end)
         var buffer = vram.layers.gpu.enqueue_create_host_buffer[DType.uint8](bytes)
-        if not f.read(Int(buffer.unsafe_ptr()), bytes, at):
+        if not f.read(buffer.as_span(), at):
             raise Error("cannot be read")
         return [buffer^]
 
