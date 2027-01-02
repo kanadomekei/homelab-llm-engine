@@ -12,6 +12,19 @@ comptime SLOTS = 4
 comptime LENGTH = 4096
 
 
+def working_bytes(free: Int, left: Int, known: Int, chunk: Int) raises -> Int:
+    """What a step needs for each of the `chunk` tokens that it reads at once. `free` bytes of the GPU's memory there were before, `left` are
+    left, and `known` of what is gone are for other things. The GPU says only how much all programs have together. So if another one takes
+    or gives back some meanwhile, the number is wrong, and nobody would notice later. What cannot be is refused; a small change stays unseen."""
+    var used = free - left
+    var working = used - known - CONTEXT
+    if working <= 0:
+        raise Error("this needed no more of the GPU's memory than the weights alone: another program must have given some back meanwhile. Try again")
+    if used > free - SPARE:  # MAX may not take that much
+        raise Error("more of the GPU's memory is in use than the engine may take: another program must have taken some meanwhile. Try again")
+    return working // chunk + 1
+
+
 def measure(var about: Prepared) raises:
     """Writes it beside the model's other files."""
     var gpu = Gpu()
@@ -29,9 +42,9 @@ def measure(var about: Prepared) raises:
         for i in range(chunk):
             ids.append(1000 + (start + i) * 7919 % 50000)
         e.step(ids, start)
-    var used = free - gpu.free()
-    var working = max(used - known - CONTEXT, 0) // chunk + 1
-    print(t"{used // MIB} MiB in use, {known // MIB} of them for weights, {slots} experts of each layer and {LENGTH} tokens: {working} bytes for each token that is read at once", flush=True)
+    var left = gpu.free()
+    var working = working_bytes(free, left, known, chunk)
+    print(t"{(free - left) // MIB} MiB in use, {known // MIB} of them for weights, {slots} experts of each layer and {LENGTH} tokens: {working} bytes for each token that is read at once", flush=True)
     var new = file + ".new"
     with open(new, "w") as f:
         f.write(String('{"working": ', working, "}\n"))

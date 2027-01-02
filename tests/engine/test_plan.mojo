@@ -1,12 +1,14 @@
 """Checks the arithmetic in engine/plan/ that decides who gets how much memory, against the same counted one by one. Which place a conversation
-goes on from is checked by test_places. Usage: test_plan."""
+goes on from is checked by test_places. And what the engine makes of a measurement. Usage: test_plan."""
 
 from std.sys import exit
 
 from base.system import MIB
 from chance import Chance, say
+from device import CONTEXT, SPARE
 from plan.budget import *
 from plan.shapes import Memory, Shapes
+from runtime.measuring import working_bytes
 
 comptime TIMES = 3000
 
@@ -141,10 +143,28 @@ def return_points() raises -> Bool:
     return say(good, "the less RAM, the fewer return points")
 
 
+def measured_rule() raises -> Bool:
+    """What a step needs, from how much of the GPU's memory was free before and after (runtime/measuring.mojo)."""
+    var free, known, chunk = 9000 * MIB, 3000 * MIB, 2048
+    var good = True
+    for each in [100, 150_000, 600_000]:
+        var found = working_bytes(free, free - known - CONTEXT - each * chunk, known, chunk)
+        good = say(each <= found <= each + 1, String(each, " bytes for each token are measured as ", found)) and good
+    for left in [free + MIB, free - known, free - known - CONTEXT, SPARE - MIB, 0]:  # others gave some back, or took some
+        var refused = False
+        try:
+            _ = working_bytes(free, left, known, chunk)
+        except:
+            refused = True
+        good = say(refused, String("with ", left // MIB, " of ", free // MIB, " MiB left, the measurement is refused")) and good
+    return good
+
+
 def main() raises:
     var good = byte_counts()
     good = vram_rule() and good
     good = ram_rule() and good
     good = return_points() and good
+    good = measured_rule() and good
     if not good:
         exit(1)
