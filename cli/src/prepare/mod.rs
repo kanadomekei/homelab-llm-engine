@@ -65,7 +65,7 @@ pub fn prepare(root: &Path, args: &[String]) -> Result<i32, Problem> {
     let before = prepared::fp8_kv(root, &model.name);
     let fp8_kv = fp8_kv.unwrap_or(before);
     let folder = prepared::folder_with(root, &model.name, fp8_kv);
-    if let Some(ready) = prepared::ready_in(root, &folder).filter(|r| r.measured) {
+    if let Some(ready) = prepared::ready_in(root, &folder).filter(|r| r.measured && r.is_from(&model.file)) {
         let old = ready.old(root);
         if old == ["text"] {
             // this takes seconds, all of it a minute or two
@@ -96,7 +96,7 @@ fn make_ready(root: &Path, model: &Model, fp8_kv: bool) -> Result<i32, Problem> 
         let from_env = Limits::from_env()?;
         limited::run(&command, &Limits { memory: from_env.memory.or(Some(ram)), stdin: false, ..from_env })
     };
-    let code = renew(root, &folder, || make(root, model, &folder, fp8_kv.then_some("--fp8-kv")), measure)?;
+    let code = renew(root, &folder, &model.file, || make(root, model, &folder, fp8_kv.then_some("--fp8-kv")), measure)?;
     if code == 0 {
         prepared::choose(root, &model.name, &folder)?;
     }
@@ -108,10 +108,11 @@ fn make_ready(root: &Path, model: &Model, fp8_kv: bool) -> Result<i32, Problem> 
 fn renew(
     root: &Path,
     folder: &Path,
+    file: &Path,
     make: impl FnOnce() -> Result<i32, Problem>,
     measure: impl FnOnce(&Path, u64) -> Result<i32, Problem>,
 ) -> Result<i32, Problem> {
-    if !prepared::waits(root, folder) {
+    if !prepared::waits(root, folder, file) {
         let code = make()?;
         if code != 0 {
             return Ok(code);
@@ -145,14 +146,14 @@ fn make(root: &Path, model: &Model, folder: &Path, setting: Option<&str>) -> Res
 }
 
 /// Sees to it that the model can be used: prepares it if that is still to do. If only what turns text into tokens is old, that alone is made
-/// again, which takes seconds; if it fails, the old files are still there, and better than no answer.
+/// again, which takes seconds; if it fails, the old files are still there, and better than no answer. But not if they are from another file.
 fn bring_up_to_date(
     root: &Path,
-    model: &str,
+    Model { name: model, file }: &Model,
     make_text: impl FnOnce() -> Result<i32, Problem>,
     make_all: impl FnOnce() -> Result<i32, Problem>,
 ) -> Result<(), Problem> {
-    let old = || prepared::ready(root, model).map(|ready| ready.old(root).join(" ")); // None: it cannot be used
+    let old = || prepared::ready(root, model).filter(|r| r.is_from(file)).map(|r| r.old(root).join(" ")); // None: it cannot be used
     if old().is_none_or(|parts| parts == "text") {
         let _alone = prepared::alone(root, model)?; // and then look again, as another skiff may have done it meanwhile
         if old().is_some_and(|parts| parts == "text") {
@@ -193,7 +194,7 @@ pub fn get_ready(root: &Path, name: &str) -> Result<Start, Problem> {
     let model = models::find_file(root, name)?;
     bring_up_to_date(
         root,
-        &model.name,
+        &model,
         || make_text(root, &model, &prepared::folder(root, &model.name)),
         || make_ready(root, &model, prepared::fp8_kv(root, &model.name)),
     )?;
@@ -235,6 +236,10 @@ mod tests {
         serde_json::json!({"version": crate::AGREED["prepared"], "ram": 1, "fp8_kv": false, "sources": sources, "tools": ""}).to_string()
     }
 
+    fn m() -> Model {
+        Model { name: "m".into(), file: "m.gguf".into() }
+    }
+
     fn never() -> Result<i32, Problem> {
         panic!("this was not to be made")
     }
@@ -248,13 +253,13 @@ mod tests {
             fs::write(place.join("ready.json"), about("new"))?;
             Ok(0)
         };
-        let results = [bring_up_to_date(&root, "m", make, never), bring_up_to_date(&root, "m", never, never)];
+        let results = [bring_up_to_date(&root, &m(), make, never), bring_up_to_date(&root, &m(), never, never)];
         // if that fails, the old ones are used; but whoever stops it does not want to go on
         fs::write(place.join("ready.json"), about("old")).unwrap();
         let failed = [
-            bring_up_to_date(&root, "m", || Ok(1), never).is_ok(),
-            bring_up_to_date(&root, "m", || Err("no python".into()), never).is_ok(),
-            bring_up_to_date(&root, "m", || Ok(INTERRUPTED), never).is_ok(),
+            bring_up_to_date(&root, &m(), || Ok(1), never).is_ok(),
+            bring_up_to_date(&root, &m(), || Err("no python".into()), never).is_ok(),
+            bring_up_to_date(&root, &m(), || Ok(INTERRUPTED), never).is_ok(),
         ];
         let still = prepared::ready(&root, "m").is_some();
         fs::remove_dir_all(&root).unwrap();
@@ -262,16 +267,24 @@ mod tests {
         assert_eq!((failed, still), ([true, true, false], true));
     }
 
+    /// The beginning of a model's file, whose tokens have this name: as long as with another one of the same length.
+    fn header(name: &str) -> Vec<u8> {
+        let text = |text: &str| [&(text.len() as u64).to_le_bytes(), text.as_bytes()].concat();
+        [b"GGUF".as_slice(), &3u32.to_le_bytes(), &0u64.to_le_bytes(), &1u64.to_le_bytes(), &text("name"), &8u32.to_le_bytes(), &text(name)].concat()
+    }
+
     #[test]
     fn the_old_files_stay_until_the_new_ones_are_measured() {
         let root = std::env::temp_dir().join(format!("llm-renew-{}", std::process::id()));
-        let place = prepared::folder_with(&root, "m", false);
+        let (place, file) = (prepared::folder_with(&root, "m", false), root.join("m.gguf"));
         let new = prepared::beside(&place);
         fs::create_dir_all(&place).unwrap();
+        fs::write(&file, header("one")).unwrap();
         let write = |folder: &Path, graph: &str| {
             fs::create_dir_all(folder).unwrap();
             fs::write(folder.join("graph.mef"), graph).unwrap();
-            let about = serde_json::json!({"version": crate::AGREED["prepared"], "ram": 1, "fp8_kv": false, "sources": {}, "tools": ""});
+            let about = serde_json::json!({"version": crate::AGREED["prepared"], "ram": 1, "fp8_kv": false, "sources": {}, "tools": "",
+                "header": gguf::number(&file).unwrap()});
             fs::write(folder.join("ready.json"), about.to_string()).unwrap();
         };
         write(&place, "old");
@@ -297,21 +310,53 @@ mod tests {
         };
         let mut seen = vec![];
         let results = [
-            renew(&root, &place, || Ok(1), |_, _| panic!("there is nothing to measure")).unwrap(),
-            renew(&root, &place, make("new"), |_, _| Ok(1)).unwrap(), // such as when other programs have the GPU's memory
+            renew(&root, &place, &file, || Ok(1), |_, _| panic!("there is nothing to measure")).unwrap(),
+            renew(&root, &place, &file, make("new"), |_, _| Ok(1)).unwrap(), // such as when other programs have the GPU's memory
         ];
         seen.push(used());
-        let stopped = renew(&root, &place, never, |_, _| Err("no engine".into())).is_err(); // no need to make them once more
+        let stopped = renew(&root, &place, &file, never, |_, _| Err("no engine".into())).is_err(); // no need to make them once more
         seen.push(used());
-        let last = renew(&root, &place, never, measure).unwrap();
+        let last = renew(&root, &place, &file, never, measure).unwrap();
+        seen.push(used());
+        // those that wait for their measurement are of no use if the model's file is another one by now
+        renew(&root, &place, &file, make("newer"), |_, _| Ok(1)).unwrap();
+        fs::write(&file, header("two")).unwrap();
+        renew(&root, &place, &file, make("newest"), measure).unwrap();
         seen.push(used());
         let left = new.exists();
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!((results, stopped, last, made.get(), left), ([1, 1], true, 0, 1, false));
+        assert_eq!((results, stopped, last, made.get(), left), ([1, 1], true, 0, 3, false));
         assert_eq!(
             seen.iter().map(|(usable, files)| (*usable, files.as_str())).collect::<Vec<_>>(),
-            [(true, "old old"), (true, "old old"), (true, "new new")]
+            [(true, "old old"), (true, "old old"), (true, "new new"), (true, "newest new")]
         );
+    }
+
+    #[test]
+    fn another_file_of_the_same_name_and_size_is_prepared() {
+        let (root, place) = root_with_old_text("file");
+        let model = Model { name: "m".into(), file: root.join("m.gguf") };
+        let write = |header: Option<String>| {
+            let mut ready: serde_json::Value = serde_json::from_str(&about("new")).unwrap();
+            ready["header"] = header.into();
+            fs::write(place.join("ready.json"), ready.to_string())
+        };
+        fs::write(&model.file, header("one")).unwrap();
+        assert_eq!(gguf::number(&model.file).unwrap(), "9677261d61768854"); // the same in tests/preparing.py
+        write(None).unwrap(); // as it was prepared before this was noted
+        bring_up_to_date(&root, &model, never, never).unwrap();
+        write(Some(gguf::number(&model.file).unwrap())).unwrap();
+        bring_up_to_date(&root, &model, never, never).unwrap();
+        fs::write(&model.file, header("two")).unwrap();
+        let made = Cell::new(false);
+        let make = || {
+            made.set(true);
+            write(Some(gguf::number(&model.file)?))?;
+            Ok(0)
+        };
+        bring_up_to_date(&root, &model, never, make).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(made.get());
     }
 
     #[test]
@@ -327,10 +372,10 @@ mod tests {
                     fs::write(place.join("ready.json"), about("new"))?;
                     Ok(0)
                 };
-                bring_up_to_date(&root, "m", make, never).unwrap();
+                bring_up_to_date(&root, &m(), make, never).unwrap();
             });
             has_begun.recv().unwrap();
-            bring_up_to_date(&root, "m", never, never).unwrap();
+            bring_up_to_date(&root, &m(), never, never).unwrap();
         });
         fs::remove_dir_all(&root).unwrap();
     }

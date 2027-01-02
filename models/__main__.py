@@ -64,6 +64,11 @@ def save_text(meta, out):
     save_chat(meta, out / "chat.json")
 
 
+def header_number(f):
+    """Another one if the model's file was replaced by another with the same name and size. As in cli/src/prepare/gguf.rs."""
+    return number_of("".join(number_of(part.header) for part in f.parts).encode())
+
+
 def main(path, out, *settings):
     if settings not in ((), ("--fp8-kv",), ("--only-text",)):
         raise SystemExit(__doc__)
@@ -94,8 +99,8 @@ def main(path, out, *settings):
     weight_bytes = sum(a.nbytes for a in weights.values())
     weights.clear()
 
-    sizes = file_sizes(f)
-    identity = number_of(json.dumps((sources, tools(), sizes, memories(made.c))).encode())
+    sizes, header = file_sizes(f), header_number(f)
+    identity = number_of(json.dumps((sources, tools(), sizes, header, memories(made.c))).encode())
     model = about(made, places, weight_bytes, identity)
     (new / "model.json").write_text(json.dumps(asdict(model), ensure_ascii=False))
     for what, names in zip(("settings", "weights"), f.unread()):
@@ -108,6 +113,7 @@ def main(path, out, *settings):
         "version": VERSION,
         "ram": round((sum(sizes) - bytes_on_disk(model.pairs, f)) / 1e9),  # GB that can come to lie there
         "fp8_kv": made.c.fp8_kv,
+        "header": header,
         "sources": {"model": sources, "text": text_sources()},
         "tools": tools(),
     }

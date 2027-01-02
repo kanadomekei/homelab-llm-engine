@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::gpu;
+use super::{gguf, gpu};
 use crate::{AGREED, Problem};
 
 /// Of prepared models, as they are made now.
@@ -24,6 +24,7 @@ pub struct Ready {
     ram: u64,                                            // GB of experts
     pub fp8_kv: bool,                                    // whether conversations are kept in 8 bits
     pub measured: bool,                                  // whether the engine knows how much of the GPU's memory a step needs
+    header: Option<String>,                              // the number of the model's file (gguf::number); older ones have none
     sources: BTreeMap<String, BTreeMap<String, String>>, // the files of ours that its parts were made with
     tools: String,                                       // and Mojo and MAX
 }
@@ -95,11 +96,11 @@ pub fn beside(folder: &Path) -> PathBuf {
     folder.with_added_extension("new")
 }
 
-/// Whether all of a model lies there, made from our files as they are now, so that only the measurement is left.
-pub fn waits(root: &Path, folder: &Path) -> bool {
+/// Whether all of a model lies there, made from this file and from our files as they are now, so that only the measurement is left.
+pub fn waits(root: &Path, folder: &Path, file: &Path) -> bool {
     let new = beside(folder);
     // the graph is the first that is moved away: if it is there, all are
-    new.join(FILES[0]).exists() && ready_in(root, &new).is_some_and(|r| r.old(root).is_empty())
+    new.join(FILES[0]).exists() && ready_in(root, &new).is_some_and(|r| r.header.is_some() && r.is_from(file) && r.old(root).is_empty())
 }
 
 /// Moves what was made beside the folder into it. Meanwhile ready.json is missing, so the folder counts as not complete.
@@ -177,6 +178,7 @@ fn read(folder: &Path) -> Option<Ready> {
         ram: about["ram"].as_u64()?,
         fp8_kv: about["fp8_kv"].as_bool()?,
         measured: folder.join("measured.json").exists(),
+        header: about["header"].as_str().map(String::from),
         tools: about["tools"].as_str().unwrap_or("").into(),
         sources: serde_json::from_value(about["sources"].clone()).ok()?,
     })
@@ -191,6 +193,11 @@ impl Ready {
     /// GB of RAM that the engine may take with this model: its experts, conversations, and what MAX needs.
     pub fn engine_ram(&self) -> u64 {
         self.ram + 7
+    }
+
+    /// Whether it was made from this file, as far as the file's header tells: another one can have the same name and size.
+    pub fn is_from(&self, file: &Path) -> bool {
+        self.header.as_ref().is_none_or(|header| gguf::number(file).is_ok_and(|now| now == *header))
     }
 
     /// Which of its parts were made with files of ours that have changed since: "model", and "text" for what turns text into tokens.

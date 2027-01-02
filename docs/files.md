@@ -13,7 +13,7 @@
 | `engine/stats.rs` | 起動してからの速さなどを足し合わせる（`/stats`） |
 | `chat/mod.rs`、`terminal.rs`、`client.rs` | ターミナルの会話と `say`、行の入力、動いている窓口のエンジンか自分で起動したエンジンに同じやり方で聞く |
 | `prepare/mod.rs`、`models.rs`、`prepared.rs` | エンジンのコンパイルとモデルの準備、GGUFのモデルを探す・一覧にする、準備が今のコード・GPU・Mojo・MAXに合っているかの判定 |
-| `prepare/gguf.rs`、`gpu.rs` | GGUFの先頭だけを読み、準備できないファイルを理由付きで断る、GPUの種類を調べる |
+| `prepare/gguf.rs`、`gpu.rs` | GGUFの先頭だけを読み、準備できないファイルを理由付きで断り、別のファイルに替わったことに気付く、GPUの種類を調べる |
 | `template.rs` | 会話を、モデルが学習した形の1つの文章に組み立てる（[minijinja](https://github.com/mitsuhiko/minijinja)） |
 | `limited.rs` | `systemd-run` によるRAM・CPU・ネットワークの制限と、メモリの見張り。止められたときは、その理由（RAM不足など）を言う |
 | `bin/skiff-checks.rs` | `pixi run test`。使う人のプログラム（`skiff`）には入らない |

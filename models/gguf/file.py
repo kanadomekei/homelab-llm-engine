@@ -41,7 +41,10 @@ class Part:
                     shape.pop(0)
                 self.at[name] = shape, one("I"), one("Q")  # rows first, as in NumPy
             step = self.meta.get("general.alignment", 32)
-            base = -(-f.tell() // step) * step
+            end = f.tell()
+            base = -(-end // step) * step
+            f.seek(0)
+            self.header = f.read(end)
         self.path, self.base = path, base
         self.data = np.memmap(path, np.uint8, "r", offset=base) if tensors else None
 

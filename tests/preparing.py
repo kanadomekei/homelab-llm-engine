@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from models import definition_of
+from models.__main__ import header_number
 from models.agreed import FORMS
+from models.gguf.file import GGUF
 from models.saving.about import about
 from models.saving.sources import ROOT, imported, kernel_files, operations
 from tests.unchanged import pretend_gpu
@@ -202,6 +204,14 @@ def check_weights(folder):
     check("a name that is missing is said", "blk.7.x" in refused(lambda: made.file.raw("blk.7.x")))
 
 
+def check_header(folder):
+    """cli/src/prepare/gguf.rs has the same file and number."""
+    path = gguf(f"{folder}/one.gguf", {"name": "one"}, {})
+    check(
+        "the number of a header", header_number(GGUF(path)) == "9677261d61768854", header_number(GGUF(path))
+    )
+
+
 # Imports
 
 
@@ -258,6 +268,7 @@ def main():
     pretend_gpu()
     with TemporaryDirectory() as folder:
         check_weights(folder)
+        check_header(folder)
         check_imports(folder)
     print("FAIL" if failed else "OK")
     return bool(failed)

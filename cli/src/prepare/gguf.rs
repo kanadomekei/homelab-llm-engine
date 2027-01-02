@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::prepared::number_of;
 use crate::Problem;
 
 /// What we want to know of a file, or of all parts of one.
@@ -83,6 +84,22 @@ fn read_all(file: &Path) -> Result<Header, Problem> {
         read(&mut BufReader::new(File::open(&part).map_err(|e| format!("{}: {e}", part.display()))?), &mut all)?;
     }
     Ok(all)
+}
+
+/// Another one if the file was replaced by one that says something else of itself, even if it has the same name and size. Weights alone that
+/// are others do not show: to read them all takes too long. As in models/__main__.py.
+pub fn number(file: &Path) -> Result<String, Problem> {
+    let mut all = String::new();
+    for part in parts_of(file) {
+        let mut from = BufReader::new(File::open(part)?);
+        read(&mut from, &mut Header::default())?;
+        let end = from.stream_position()?;
+        from.rewind()?;
+        let mut header = vec![];
+        from.take(end).read_to_end(&mut header)?;
+        all += &number_of(&header);
+    }
+    Ok(number_of(all.as_bytes()))
 }
 
 /// All files of a model, of which this is the first: large ones come as NAME-00001-of-00003.gguf and so on.
