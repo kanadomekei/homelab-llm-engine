@@ -18,17 +18,21 @@ use tokio::time::{Instant, sleep_until, timeout};
 use super::lines::{Failure, Said};
 use super::running::{About, Asking, Input, Running};
 use super::stats::Stats;
-use crate::limited::{STOPPED, unit_of};
-use crate::prepare::models::Model;
+use crate::limited::{STOPPED, free_ram, unit_of};
+use crate::prepare::{models::Model, prepared};
 use crate::template::Template;
 
 /// So long it may say nothing while it starts. The first time, the engine is compiled and the model prepared; each step says that it begins.
 const SILENCE: Duration = Duration::from_secs(600);
 const STOP: Duration = Duration::from_secs(30); // it may have some GB of conversations to write
+const GB: u64 = 1_000_000_000;
 const TIDY: Duration = Duration::from_secs(5); // `skiff engine` needs a moment after its engine's end
 
 /// Starts an engine with this model, and waits until it is ready. `input_of` gets the way to it at once: whoever has no lock needs it to end it.
 pub async fn start(root: &Path, settings: &[String], model: Model, quiet: bool, input_of: &RefCell<Option<Input>>) -> Result<Running, String> {
+    if let Some(short) = needed_ram(root, &model.name).and_then(|needed| short_of_ram(needed, free_ram()?)) {
+        println!("{short}"); // no more than that: what other programs have may be free in a moment
+    }
     // not by its name: another program may be there by now, or none, if skiff was compiled again since we started
     let exe = std::env::var_os("ENGINE_CMD").unwrap_or("/proc/self/exe".into());
     let mut command = Command::new(&exe);
@@ -68,6 +72,18 @@ pub async fn start(root: &Path, settings: &[String], model: Model, quiet: bool, 
             Err(problem)
         }
     }
+}
+
+/// Bytes that a prepared model takes when it starts: all its weights, in round GB. `Ready::engine_ram` is more, as that is what it may take at most.
+fn needed_ram(root: &Path, model: &str) -> Option<u64> {
+    let about: Value = serde_json::from_slice(&std::fs::read(prepared::folder(root, model).join("ready.json")).ok()?).ok()?;
+    Some(about["ram"].as_u64()? * GB)
+}
+
+fn short_of_ram(needed: u64, free: u64) -> Option<String> {
+    let in_gb = |bytes: u64| bytes as f64 / GB as f64;
+    let what = || format!("the PC has only {:.1} GB of RAM free, and this model needs about {}", in_gb(free), in_gb(needed));
+    (free < needed).then(|| what() + ": it may be slow to start, or be stopped")
 }
 
 /// Until nothing has been heard for too long.
@@ -228,6 +244,13 @@ mod tests {
             assert!(matches!(said.try_recv(), Ok(Said::Failed(why)) if why.status == 500), "{line}");
             assert_eq!(sent.try_recv().unwrap().unwrap(), b"leave 7\n");
         }
+    }
+
+    #[test]
+    fn too_little_ram_is_said() {
+        assert_eq!(short_of_ram(21 * GB, 21 * GB), None);
+        let said = short_of_ram(21 * GB, 9_540_000_000).unwrap();
+        assert!(said.starts_with("the PC has only 9.5 GB of RAM free, and this model needs about 21:"), "{said}");
     }
 
     #[test]

@@ -260,12 +260,17 @@ fn stop_unit(unit: &str) {
     let _ = systemctl(&["stop", unit]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// Bytes of RAM that programs can still get.
+pub fn free_ram() -> Option<u64> {
+    let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
+    let free_kib = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    Some(free_kib << 10)
+}
+
 /// `(free MiB, pressure)` when the PC is short of RAM: when little is free, or not much while programs already wait for it. Pressure alone says
 /// nothing: a program that reaches its own limit makes it too.
 fn check_memory_low() -> Option<(u64, u64)> {
-    let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
-    let free_kib = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok()?;
-    let free_mib = free_kib / 1024;
+    let free_mib = free_ram()? >> 20;
     let psi = fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
     let pressure = psi
         .lines()

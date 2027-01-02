@@ -397,9 +397,17 @@ try:
 
     if not REAL:  # what people should know of a model
         file, about = Path(temporary.name, f"models/{B}.gguf"), pretended / A / "pretend/ready.json"
+        before = about.read_text()
+        about.write_text(
+            json.dumps(json.loads(before) | {"ram": 9999, "sources": {"model": {"gone.mojo": ""}}})
+        )
         file.write_text("broken")
         said.clear()
         server = start()
+        for _ in range(2):
+            ask(A, logit_bias={"7": 12345})
+        text = "".join(said)
+        check("it is said that the PC has too little RAM", "this model needs about 9999" in text, text)
         first, again = ask(B), ask(B)
         check("an engine that cannot start", first[0] == 503 and "model is broken" in str(first), first)
         right = again[0] == 503 and "model is broken" in str(again) and "next try" in str(again)
@@ -408,6 +416,7 @@ try:
         last = engines()
         ask(B)
         check("and keeps no other from running", running() == A and engines() == last, running())
+        about.write_text(before)
         file.write_text("")
         server.terminate()
         server.wait(20)
