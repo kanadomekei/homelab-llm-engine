@@ -10,6 +10,7 @@ from std.sys import CompilationTarget, exit
 from base.system import remove_file, zero
 from chance import Chance, say
 from front.arguments import Arguments
+from front.service import TURN, Turn
 from memory.conversations import Conversations, WORTH_IT
 from memory.disk import Disk, SLOTS
 from memory.layers import Here, Layers
@@ -773,6 +774,14 @@ def told() raises -> Bool:
     return say(good, "settings that are neither on nor off, or no number, are refused")
 
 
+def asked_again() -> Bool:
+    """An answer that could not make way for another one is asked again later, and not for every token."""
+    var turn = Turn(100)
+    var good = not turn.is_over(100) and not turn.is_over(99.9 + TURN) and turn.is_over(100 + TURN)
+    turn.goes_on(100 + TURN)
+    return say(good and not turn.is_over(100.1 + TURN) and turn.is_over(100 + 2 * TURN), "who could not make way is asked again after a while")
+
+
 def main() raises:
     var good = walk("layers that remember everything", Now[Nothing](partly=False, fixed=False, window=0, circle=0))
     good = walk("layers with a window", Now[Nothing](partly=True, fixed=False, window=64, circle=128)) and good
@@ -780,6 +789,7 @@ def main() raises:
     good = earlier_states() and good
     good = fewer_saved() and good
     good = told() and good
+    good = asked_again() and good
     var host = DeviceContext[CompilationTarget()](api="cpu")
     # the same thing, but for its type: the engine knows only that of a GPU
     var gpu = Pointer[DeviceContext[], MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))[].copy()

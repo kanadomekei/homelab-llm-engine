@@ -173,6 +173,23 @@ struct Open(Movable):
         self.used = Counters()
 
 
+struct Turn(Movable):
+    """When an answer should let another one go on."""
+
+    var since: Float64
+
+    def __init__(out self, now: Float64):
+        self.since = now
+
+    def is_over(self, now: Float64) -> Bool:
+        return now - self.since >= TURN
+
+    def goes_on(mut self, now: Float64):
+        """There was no RAM for both conversations. That is asked again after another turn, not before every token: there may be more by then,
+        or a shorter question may be the next one."""
+        self.since = now
+
+
 struct Service(Movable):
     var pipe: Pipe
     var queue: List[Waiting]
@@ -235,9 +252,8 @@ struct Service(Movable):
 
     def turn(mut self, mut e: Engine, tok: Tokenizer) raises:
         """Goes on with the first answer until it is over, or until it is another one's turn."""
-        var since = seconds()
+        var turn = Turn(seconds())
         var before = e.experts.counters()
-        var alone = False  # there is no RAM for both
 
         def count() raises {mut self, mut before, imm e}:
             var now = e.experts.counters()
@@ -247,16 +263,11 @@ struct Service(Movable):
 
         while not (self.open[0].answering.finished or self.open[0].enough or self.open[0].left or self.pipe.over):
             var others = len(self.open) > 1 or len(self.queue) > 0
-            if others and not alone and seconds() - since >= TURN:
+            if others and turn.is_over(seconds()):
                 var new = len(self.open) < TOGETHER and len(self.queue) > 0
                 if new:
                     self.look_for_ram(e)
-                alone = not self.open[0].answering.pause(e, len(self.queue[0].question.ids) if new else 0)
-                if alone and not self.said:
-                    var room = e.past.ram.limit // MIB
-                    print(t"{room} MiB of RAM are too few for two conversations: one answer waits for the end of the other", flush=True)
-                    self.said = True
-                if not alone:
+                if self.open[0].answering.pause(e, len(self.queue[0].question.ids) if new else 0):
                     count()
                     if new:
                         self.begin(e, tok)
@@ -265,6 +276,11 @@ struct Service(Movable):
                         self.open.append(last^)
                         self.open[0].answering.resume(e)
                     return
+                turn.goes_on(seconds())
+                if not self.said:
+                    var room = e.past.ram.limit // MIB
+                    print(t"{room} MiB of RAM are too few for two conversations: one answer waits for the other", flush=True)
+                    self.said = True
             var pieces = self.open[0].answering.next(e, tok)
             self.pipe.send(lines(self.open[0].number, pieces))
             if len(self.open[0].answering.written) == 1:  # what reading needed does not count
