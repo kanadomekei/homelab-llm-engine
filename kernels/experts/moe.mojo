@@ -20,7 +20,7 @@ from ..products.one_token import MOE_MAX_FFN, MOE_THREADS, _round
 from .lookup import _resolve
 from .moe_steps import Columns, MOE_COPY_BLOCKS, _moe_kernel
 from shared.cache_state import *
-from shared.forms import ADDED, FormOf, TIMES, Weights, _packed, known_form
+from shared.forms import ADDED, FormOf, TIMES, Weights, _packed
 
 comptime FEW = 8  # up to so many experts in use, each block works for one alone: that is faster for a single token
 
@@ -89,7 +89,6 @@ struct ExpertCacheMoe:
         ctx: DeviceContext,
     ) raises:
         comptime D = type_of(x).dtype
-        comptime assert known_form(FORM), "there is no such form of weights"
         comptime assert known_activation(ACT), "there is no such activation"
         comptime Form: Weights = FormOf[FORM]
         comptime Act: Activation = ActivationOf[ACT]

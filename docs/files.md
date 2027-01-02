@@ -49,7 +49,7 @@
 
 | `shared/` | エンジンとGPUの処理の両方が使うもの（Mojo） |
 |---|---|
-| `agreed.mojo` | `format/shared.json` と `weights.json` から `pixi run agree` で作る。**手で直さない** |
+| `agreed.mojo` | `format/shared.json` から `pixi run agree` で作る。**手で直さない** |
 | `cache_state.mojo` | エキスパートの置き場の「今どこに何があるか」の並び |
 | `forms/` | **重みの形式**（Q4_0、Q4_K、8bit、MXFP4、NVFP4）。1つの形式について、GGUFの中の並び、RAMでの詰め方、GPUでの読み方を同じファイルに書く |
 

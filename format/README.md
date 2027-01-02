@@ -7,4 +7,6 @@ Python（`models/`）、Mojo（`engine/`、`kernels/`）、Rust（`cli/`）が�
 - `families.json`: 対応するモデルの系統。名前はGGUFの `general.architecture`。`models/families/` のどの定義か（`definition`）、エキスパートに使える形（`experts`）、エキスパートがなくても動くか（`without_experts`）、定義がまだ扱えないファイルの条件と理由（`refused`。`numbers` は0でなければ断る数、`matrices` は `form` の形式でなければ断る行列。`if` があれば、その行列が `form` のときだけ調べる）。モデルの系統を足すときは、ここに1行足す。
 - `lines.txt`: CLIとエンジンの間を行き来する行の見本。`>` はエンジンへ、`<` はエンジンから。それぞれの意味は `engine/front/service.mojo` にある。
 
+重みの形式は、Mojoでは `shared/forms/` の型が同じ数を自分で持つ。`format/` と同じかどうかは、検査（`format`）が比べる。
+
 PythonとRustはこのファイルを読んで使う。Mojoはコンパイル中にファイルを読めないので、`pixi run agree` がここから `shared/agreed.mojo` を作る（書き換えたら実行する。`pixi run check` が、同じかどうかを見る）。

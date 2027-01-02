@@ -5,8 +5,8 @@ from max.algorithm import sync_parallelize
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 
 from base.system import File, Room
-from shared.agreed import bytes_of_16, form_of
 from shared.cache_state import OWNER, STATE_WIDTH, TOTAL_MISS, TOTAL_NEED
+from shared.forms import bytes_of_16, form_of
 from memory.layers import Here, There
 from runtime.max_c import I32, Lent, U8
 from runtime.prepared import Prepared

@@ -6,7 +6,8 @@ from base.json import *
 from base.system import *
 from device import Gpu
 from plan.shapes import Memory
-from shared.agreed import ALL, VERSION, form_of
+from shared.agreed import ALL, VERSION
+from shared.forms import form_of
 
 comptime MEASURED = "/measured.json"
 

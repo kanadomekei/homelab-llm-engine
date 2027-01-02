@@ -11,6 +11,7 @@ from .form import ADDED, Blocks, Floats, Group, Scales, TIMES, Weights, load, pu
 struct Float4(Weights):
     """MXFP4: small floats, a sign and one of 0, 1, 2, 3, 4, 6, 8, 12. In order, two in each byte."""
 
+    comptime NAME = "mxfp4"
     comptime BITS = 4
     comptime BESIDE = ADDED
     comptime PLUS = 16
@@ -45,6 +46,7 @@ struct Halves4(Weights):
     numbers from 0 to 12 become up to 127, and what rounding them changes is as little as with the products' inputs.
     """
 
+    comptime NAME = "nvfp4"
     comptime BITS = 4
     comptime BLOCK = 64
     comptime HALVES = True

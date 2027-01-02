@@ -12,7 +12,7 @@ from kernels.products.mixer import MIXER_THREADS, _up_mix_kernel
 from kernels.products.matrix import Matrix, Rows
 from kernels.products.numbers import Activation, ActivationOf, _rounded
 from kernels.products.one_token import MOE_THREADS, MOE_TILE, _gemv_floats, _gemv_whole, _round
-from shared.forms import ADDED, FormOf, TIMES, Weights
+from shared.forms import ADDED, FormOf, PACKED, TIMES, Weights
 from max.gpu import block_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 from std.math import exp
@@ -20,8 +20,6 @@ from std.memory import bitcast, unsafe_stack_allocation
 from std.sys import exit
 from std.time import perf_counter_ns
 
-comptime FORMS = 5
-comptime FORM[i: Int]: StaticString = "q4_0" if i == 0 else "mxfp4" if i == 1 else "q4_k" if i == 2 else "nvfp4" if i == 3 else "q8_0"
 comptime ACT[i: Int]: StaticString = "silu" if i == 0 else "gelu" if i == 1 else "clamped" if i == 2 else "situ"
 comptime F = DType.float32
 comptime K = 4  # rows of work for each token, where they are shuffled as for experts
@@ -500,11 +498,11 @@ def check_fp8_kv(ctx: DeviceContext) raises -> Bool:
 def main() raises:
     var ctx = DeviceContext()
     var good = True
-    comptime for what in range(FORMS):
-        good &= check[FORM[what]](ctx)
+    comptime for what in range(len(PACKED)):
+        good &= check[PACKED[what].NAME](ctx)
     good &= check_mixer(ctx)
     good &= check_fp8_kv(ctx)
-    comptime for what in range(FORMS):
-        time[FORM[what]](ctx)
+    comptime for what in range(len(PACKED)):
+        time[PACKED[what].NAME](ctx)
     if not good:
         exit(1)

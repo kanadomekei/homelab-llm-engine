@@ -7,6 +7,7 @@ from .q8_0 import Whole8
 struct Signed4(Weights):
     """GGUF's Q4_0: numbers from -8 to 7, stored plus 8. The low halves of 16 bytes hold the first 16, the high halves the others."""
 
+    comptime NAME = "q4_0"
     comptime BITS = 4
     comptime PLUS = 8
     comptime BLOCK = 64

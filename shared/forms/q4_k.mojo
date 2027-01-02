@@ -9,6 +9,7 @@ from .q8_0 import Whole8
 struct Blocks4(Weights):
     """GGUF's Q4_K: numbers from 0 to 15 in Signed4's order. Every 256 weights have 16 bytes for the scales and what is taken away."""
 
+    comptime NAME = "q4_k"
     comptime BITS = 4
     comptime LESS = True
     comptime BLOCK = 256

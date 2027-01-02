@@ -14,6 +14,10 @@ comptime TIMES = 2  # one number, which multiplies all of them
 
 
 trait Weights:
+    """A form as the kernels read it."""
+
+    comptime NAME: StaticString
+    """As in format/weights.json, in the graphs and in model.json."""
     comptime BITS: Int
     comptime BLOCK: Int
     """A row of weights must be a multiple of this."""

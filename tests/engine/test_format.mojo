@@ -5,11 +5,10 @@ from std.sys import argv, exit
 from base.json import *
 from base.system import read_text
 from front.service import ending, failure, message
-from shared import forms
 from runtime.experts import Counters
 from text.pieces import Says
-from shared.agreed import bytes_of_16, form_of
 from shared.cache_state import MAX_EXPERTS, PENDING, STATE_WIDTH
+from shared.forms import KINDS, PACKED, bytes_of_16, form_of
 from text.families.known import family_of
 
 
@@ -26,23 +25,20 @@ def main() raises:
         return [x.text for x in v.items[]]
 
     say(STATE_WIDTH == PENDING + MAX_EXPERTS, "the cache's state")
-    for name in agreed["kernel_forms"].keys[]:
-        say(forms.known_form(name), "the kernels read " + name)
-
-    def size[name: StaticString]() {mut wrong}:
-        var right = forms._packed(16, forms.FormOf[name].BITS) == bytes_of_16(name)
-        wrong += Int(not right)
-        print("OK  " if right else "FAIL", "the size of", name)
-
-    size["q4_0"]()
-    size["mxfp4"]()
-    size["q4_k"]()
-    size["nvfp4"]()
-    size["q8_0"]()
-    comptime for i in range(forms.KINDS):
-        comptime B = forms.BlocksOf[i]
-        var form = form_of(B.GGUF)
-        say(form.weights == B.WEIGHTS and form.bytes == B.BYTES and bytes_of_16(form.read_as) == forms._packed(16, B.Packed.BITS), String("GGUF's form ", B.GGUF))
+    var read = agreed["kernel_forms"]
+    for name in read.keys[]:
+        say(read[name].number == bytes_of_16(name), "the kernels read " + name)
+    say(len(read) == len(PACKED), "and no other form")
+    var files = parse(read_text(folder + "/weights.json"))
+    var packed = 0
+    for name in files.keys[]:
+        var said = files[name]
+        if said.get("experts").kind == Kind.TEXT:  # the others are plain numbers, which the engine does not read
+            var form = form_of(said["gguf"].number)
+            var right = form.weights == said["weights"].number and form.bytes == said["bytes"].number
+            say(right and String(form.read_as) == said["experts"].text, "GGUF's form " + name)
+            packed += 1
+    say(packed == KINDS, "and no other form")
     for style in names(agreed["styles"]):
         _ = family_of(style)
     say(True, "families")
