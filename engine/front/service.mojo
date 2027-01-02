@@ -33,7 +33,8 @@ A question has these, and is refused if it has others
     temperature, top_k, top_p, min_p, seed     or null for what the model's makers say
 
 Two answers take turns, so that a short question need not wait for the end of a long answer: the conversation of the other one is in RAM
-meanwhile. More questions wait for these. There is one thread: it looks between two tokens whether something has come, which takes far less than a token.
+meanwhile. More questions wait for these. There is one thread: it looks between two tokens whether something has come, which takes far less
+than a token.
 Examples of all these lines are in format/lines.txt. What others print goes to the second output, so that nothing gets between these lines.
 """
 
@@ -52,9 +53,9 @@ from text.tokenizer import Tokenizer
 
 comptime CAN_READ = 1  # POLLIN
 comptime QUIET = 60.0  # seconds without a question, after which conversations are saved
+comptime SELDOM = 300.0  # and between two such times: a long one has hundreds of MB
 comptime TURN = 2.0  # seconds, after which an answer lets another one go on
 comptime TOGETHER = 2  # so many answers take turns; the other questions wait
-comptime SELDOM = 300.0  # and between two such times: a long one has hundreds of MB
 comptime BROKEN = "the engine failed; its output says why"
 
 

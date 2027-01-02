@@ -41,6 +41,9 @@ struct Settings(Copyable, Movable):
 
 
 struct Engine(Movable):
+    """Mojo gives the fields back in the order in which they stand here. So `runner` must stay before `experts`, `one` and `past`: MAX and its
+    recorded steps were only lent that memory."""
+
     var about: Prepared
     var length: Int  # tokens a conversation can have
     var runner: Runner
@@ -143,7 +146,8 @@ struct Engine(Movable):
         return 1.5 if self.past.can_undo_for_free() else 2.0
 
     def warm_up(mut self) raises:
-        """Reads something of every size once: the largest first, so that MAX has its room before it records a single token."""
+        """Reads once as much as it can, and then what every answer needs: the largest first, so that MAX has its room before it records a step.
+        The other sizes that are recorded (`RECORDED` in runner.mojo) are when they first come."""
         var nothing = List[Int](length=min(self.about.chunk, self.length), fill=0)
         self.step(nothing, 0)
         self.step(Span(nothing)[:1], 0)

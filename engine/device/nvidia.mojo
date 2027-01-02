@@ -1,4 +1,5 @@
-"""What NVIDIA's management library says about the first GPU. Asked before MAX starts."""
+"""What NVIDIA's management library says about the first GPU. Asked before MAX starts, and after it only to measure
+(runtime/measuring.mojo)."""
 
 from std.ffi import OwnedDLHandle
 

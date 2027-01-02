@@ -59,7 +59,7 @@ struct Runner(Movable):
     var rows_here: Int  # of `logits`
 
     def __init__(out self, about: Prepared) raises:
-        """After budget.fit, which tells MAX how much of the VRAM is its own."""
+        """After `allow`, which tells MAX how much of the VRAM is its own."""
         self.width = about.row_width()
         self.vocab = about.vocab
         var t = seconds()
@@ -109,7 +109,7 @@ struct Runner(Movable):
 
     def step(mut self, n: Int, start: Int, logits: Bool, each: Bool) raises:
         """Reads the `n` tokens whose rows are there, the first of which is at position `start`. Brings back the logits if they are wanted,
-        with `each` those after every token."""
+        with `each` those after every token, which only the recorded sizes have."""
         self.start[0] = Int64(start)
         for i in range(len(materialize[RECORDED]())):
             if materialize[RECORDED]()[i] == n:
