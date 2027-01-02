@@ -13,9 +13,6 @@ from runtime.prepared import Prepared
 from runtime.weights import pack
 
 comptime READERS = 4  # threads that read experts from the file
-comptime READ = 0  # what can go wrong there
-comptime UNREADABLE = 1
-comptime UNFIT = 2
 
 
 struct Counters(Copyable, Movable):
@@ -143,13 +140,12 @@ def read_experts(about: Prepared, first_layer: Int, places: List[Int]) raises:
     var files = List[File]()
     for p in about.paths:
         files.append(File(p, direct=True))
-    var bad = List[Int](length=READERS, fill=READ)
-    var bad_at = Int(bad.unsafe_ptr())
+    var wrong = List[String](length=READERS, fill="")
+    var wrong_at = wrong.unsafe_ptr()
     var places_at = Int(places.unsafe_ptr())
     var jobs = len(places) * about.experts
 
     def read_some(worker: Int) {imm}:
-        var told = Pointer[Int, MutUntrackedOrigin](unsafe_from_address=bad_at).unsafe_offset(worker)
         try:
             var largest = 0
             for both in about.expert_files:
@@ -172,20 +168,16 @@ def read_experts(about: Prepared, first_layer: Int, places: List[Int]) raises:
                     var n = blocks * form_of(t.kind).bytes
                     var raw = files[t.file].read_near(room.address, n, t.place + e * n)
                     if not raw:
-                        told[] = UNREADABLE
-                        return
+                        raise Error("cannot read the experts from ", about.paths[t.file])
                     if not pack(t.kind, raw, blocks, place + e * about.expert_bytes(first_layer + l, part), first, all):
-                        told[] = UNFIT
-                        return
+                        raise Error("a scale of the experts in ", about.paths[t.file], " does not fit in float16: this file cannot be used")
                     first += blocks
             _ = room^
-        except:
-            told[] = UNREADABLE
+        except problem:
+            wrong_at[unsafe_offset=worker] = String(problem)
 
     sync_parallelize(read_some, READERS)
-    for b in bad:
-        if b == UNREADABLE:
-            raise Error("cannot read the experts from ", about.paths[0])
-        if b == UNFIT:
-            raise Error("a scale of the experts does not fit in float16: this file cannot be used")
+    for one in wrong:
+        if one:
+            raise Error(one)
     _ = files^

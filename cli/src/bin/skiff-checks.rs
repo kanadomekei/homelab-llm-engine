@@ -21,7 +21,7 @@ const AT_ONCE: usize = 4; // compilers
 #[derive(Clone, Copy, PartialEq)]
 enum Given {
     Nothing,       // it needs no model either
-    Forms,         // tests/cases/forms.json, and no model
+    Cases,         // the file of its own name in tests/cases, and no model
     Format,        // the folder format/, and no model
     Texts,         // the recorded texts of this family of models
     Template,      // the same. This check is no program but in template.rs
@@ -41,7 +41,7 @@ struct Check {
 
 impl Check {
     fn needs_model(&self) -> bool {
-        !matches!(self.given, Given::Nothing | Given::Forms | Given::Format)
+        !matches!(self.given, Given::Nothing | Given::Cases | Given::Format)
     }
 }
 
@@ -50,10 +50,11 @@ const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
 }
 
 /// In the order in which they run. What each of them is for, the README says.
-const CHECKS: [Check; 17] = [
+const CHECKS: [Check; 18] = [
     check("format", false, Given::Format),
     check("picking", false, Given::Nothing),
-    check("forms", false, Given::Forms),
+    check("forms", false, Given::Cases),
+    check("prepared", false, Given::Cases),
     check("plan", false, Given::Nothing),
     check("places", false, Given::Nothing),
     check("packing", false, Given::Nothing),
@@ -194,8 +195,8 @@ fn run_one(root: &Path, check: &Check, program: Option<&PathBuf>, model: Option<
         return Ok(i32::from(template::check(root, &model.name, &texts(model)?)? > 0));
     };
     let mut command = vec![OsString::from(program)];
-    if check.given == Given::Forms {
-        command.push(cases.join("forms.json").into());
+    if check.given == Given::Cases {
+        command.push(cases.join(format!("{}.json", check.name)).into());
     }
     if check.given == Given::Format {
         command.push(root.join("format").into());

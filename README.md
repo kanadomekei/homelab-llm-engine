@@ -164,7 +164,7 @@ pixi.toml     道具の版と、命令の一覧
 | 命令 | すること | 目安 |
 |---|---|---|
 | `pixi run check` | **GPUを使わない検査を全部。** 変更したら、まずこれ | 3分 |
-| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms plan places packing template text calls answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
+| `pixi run test gpt-oss` | **エンジンの検査を全部。** 後ろに `kernels format picking forms prepared plan places packing template text calls answers reuse saved drafts walk room numbers` のどれかを付けると、それだけ | 5〜8分 |
 | `pixi run -e light check-light` | そのうち、MojoもGPUも要らないもの。GitHubも、変更のたびにこれを動かす（`.github/workflows/check.yml`） | 1分 |
 | `pixi run test-operations` | GPUの計算を1つずつ、NumPyの素直な計算と比べる（注意機構、混ぜ合わせ、選択、線形の注意機構、エキスパートの置き場、MLP）。モデルは要らない。`kernels/` を変えたらこれ | 1分 |
 | `pixi run test-quick` | そのうちGPUを使わないものを、準備したモデル全部で。置き場所が分からず検査しなかったモデルは、名前を出す | 30秒 |
@@ -194,6 +194,7 @@ pixi.toml     道具の版と、命令の一覧
 | `picking` | 言葉を正しい割合で選ぶか | 計算した確率 |
 | `forms` | JSONの形に合う文章の判定 | `tests/cases/` に記録した例 |
 | `template` | 会話を1つの文章に組み立てる | `tests/cases/` に記録した、Jinja2の結果 |
+| `prepared` | 準備が書いた `model.json` を正しく読むか。欠けた項目や意味の通らない項目があれば、その名前を言って断るか。エキスパートを読めないときに、どのファイルかを言うか | `tests/cases/` の作り物の見本 |
 | `plan` | メモリの配分の計算。VRAMにエキスパートをいくつ置けるか、会話に使うRAMの上限、会話と戻り点が何バイトか | 1つずつ足して数えた答え |
 | `places` | 会話のどこから続けるかの判断。でたらめな順の質問を、層の種類ごとに3,000問。RAMの上限がいつも守られるか、RAMやSSDから戻した中身が元と1バイトも違わないか、SSDに書く戻り点を減らしても同じ所から続けられるか、長い質問が来てもほかの会話を忘れないか、短い質問で始まった会話が残るか、起動の設定の間違いも見る | 遅くて素朴な数え方 |
 | `packing` | 重みをファイルの形からGPU用に詰め直しても、元の数のままか。8つの形式すべて | 形式の説明どおりに、検査の中で1つずつ計算した数 |

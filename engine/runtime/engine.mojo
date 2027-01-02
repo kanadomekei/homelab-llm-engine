@@ -53,6 +53,8 @@ struct Engine(Movable):
     var keeps_what_it_can: Bool  # nobody has said how much RAM other conversations may take
 
     def __init__(out self, var about: Prepared, how: Settings) raises:
+        if about.gpu != Gpu().kind():
+            raise Error("the model was prepared for another GPU, ", about.gpu, ": prepare it again")
         about.set_length(how.length)
         if how.chunk:
             about.chunk = max(min(how.chunk, about.chunk), TRIED)
