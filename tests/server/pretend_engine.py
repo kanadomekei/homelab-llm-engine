@@ -130,6 +130,8 @@ questions, left, enough, slow = queue.Queue(), set(), set(), set()
 if __name__ == "__main__":
     assert sys.argv[1] == "engine"
     print("pretending with", sys.argv[2], file=sys.stderr, flush=True)
+    if Path(sys.argv[2]).read_bytes() == b"broken":
+        sys.exit("this model is broken")
     time.sleep(1.5)
     threading.Thread(target=listen, daemon=True).start()
     say("ready", json.dumps({"length": LENGTH}))

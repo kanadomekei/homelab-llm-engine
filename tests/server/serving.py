@@ -157,6 +157,7 @@ def together(*jobs):
 before = vram() if REAL else 0
 temporary = tempfile.TemporaryDirectory()
 pretending = {} if REAL else pretend_root(temporary.name, (A, B))
+pretended = Path(temporary.name, "data/prepared")
 if REAL and subprocess.run(["pgrep", "-x", "llm"], capture_output=True).returncode == 0:
     sys.exit(
         "an engine is running already, perhaps the one of your chat: there is no room on the GPU for another one"
@@ -394,6 +395,23 @@ try:
     server.terminate()
     server.wait(20)
 
+    if not REAL:  # what people should know of a model
+        file, about = Path(temporary.name, f"models/{B}.gguf"), pretended / A / "pretend/ready.json"
+        file.write_text("broken")
+        said.clear()
+        server = start()
+        first, again = ask(B), ask(B)
+        check("an engine that cannot start", first[0] == 503 and "model is broken" in str(first), first)
+        right = again[0] == 503 and "model is broken" in str(again) and "next try" in str(again)
+        check("is not started again at once", right and "".join(said).count(f"starting {B}") == 1, again)
+        ask(A)
+        last = engines()
+        ask(B)
+        check("and keeps no other from running", running() == A and engines() == last, running())
+        file.write_text("")
+        server.terminate()
+        server.wait(20)
+
     # The engine in its unit, as systemd runs it
     has_systemd = subprocess.run(["systemd-run", "--user", "--wait", "--quiet", "true"], capture_output=True)
     if REAL or has_systemd.returncode:
@@ -463,14 +481,14 @@ try:
         check("and nothing is left", wait_for(lambda: not left_behind(units), 3), left_behind(units))
 
     if not REAL:  # models that are there, but cannot start
-        files, prepared = Path(temporary.name) / "models", Path(temporary.name) / "data/prepared"
+        files = Path(temporary.name) / "models"
         family, kind = b"general.architecture", b"gemma4"
         head = b"GGUF" + struct.pack("<IQQ", 3, 0, 1)
         head += struct.pack("<Q", len(family)) + family + struct.pack("<IQ", 8, len(kind)) + kind
         for name in (A, B, "not-prepared", f"{A}-never-prepared"):
             (files / f"{name}.gguf").write_bytes(head)
         (files / "no-model.gguf").write_bytes(b"GGUF")
-        ready = prepared / A / "pretend/ready.json"
+        ready = pretended / A / "pretend/ready.json"
         ready.write_text(
             ready.read_text().replace('"tools": ""', '"tools": "max = another"')
         )  # as after an update
@@ -491,7 +509,7 @@ try:
         check("the same in /v1/messages", status == 400 and A in a["error"]["message"], a)
         check("an unknown one", call("POST", "/v1/chat/completions", question("nothing"))[0] == 404)
         check("nothing has started for these, either", not engines())
-        (prepared / B / "pretend/measured.json").unlink()
+        (pretended / B / "pretend/measured.json").unlink()
         server.terminate()
         server.wait(20)
         said.clear()
