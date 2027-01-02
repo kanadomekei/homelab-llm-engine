@@ -31,6 +31,17 @@ LLVMは、いろいろな言語といろいろなCPUの間に共通の層を1つ
 | 計算に要るVRAM | 準備のときに自動で測る | 準備のときに自動で測る |
 | GPUの処理 | 新しい重みの形式は、32個ごとに目盛りを持つなら `shared/forms/` に部品を足す（ほかに直す所は、`shared/forms/__init__.mojo` の冒頭に順に書いてある）。ほかの形式は掛け算も直す。新しい活性化は `numbers.mojo` に部品を1つと、`tests/engine/gpu_code.mojo` に1行足す | NVIDIAのRTX 30系以降: そのまま（準備し直すだけ）。ほかのメーカー: **`kernels/device/nvidia/` と `engine/device/nvidia.mojo` に当たるものを書く** |
 
+### 新しいモデルを足す手順
+似たモデルの定義を写して始めるのが早い。上から順に進める。
+
+1. **`format/families.json` に1行。** 名前はGGUFの `general.architecture`（[書き方](../format/README.md)）。
+2. **`models/families/名前.py` を書く。** 大きさ（`Config`）、層の並び（`stack`）、ファイルの重みの名前（`weights`）。層の部品は `models/graph/` にある。新しい計算が要るなら `kernels/` に足し、`tests/engine/gpu_code.mojo` にも1行足す。
+3. **文字の扱いを `models/saving/tokens.py` の `FAMILIES` に1行。** トークナイザーの種類と、答えの終わりの印、考える量の名前を決める。答えの書き方（考えの印、道具の呼び出し）が今のどれとも違うときは、さらに次の4つが要る。`engine/text/families/` の1ファイル、`known.mojo` の1行、`format/shared.json` の `styles` への名前（**末尾に足す**）、`tools/new_model/make_cases.py` の `READ` と `BEGIN`。
+4. **準備する**（`pixi run prepare MODEL`）。大きさの合わない重みは、コンパイルの前に名前を言って止まる。ファイルにあるのに**誰も読まなかった設定と重みの名前**も出るので、見落としがないか見る。
+5. **1層ずつ比べる**（`pixi run layers MODEL`）。素直な計算を `tools/new_model/plain/` に、定義と同じ名前で書く。
+6. **見本を作る。** 文字の変換は `pixi run cases`、llama.cppの答えは `pixi run reference`。
+7. **検査する。** `pixi run test MODEL` と `pixi run test-unchanged MODEL weights`（最初は記録だけ）。
+
 ### 別のGPUで動かすには
 1つのメーカーのGPU専用のコードは、`kernels/device/nvidia/` と `engine/device/nvidia.mojo` にだけある。`kernels/` と `shared/` のほかの場所にないことを、検査（`pixi run check`）が確かめる。
 

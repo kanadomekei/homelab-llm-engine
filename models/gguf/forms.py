@@ -1,6 +1,7 @@
 """The forms that weights have in GGUF files, as NumPy arrays: to plain numbers, and to what our GPU operations read (`PACK`).
 
-format/weights.json lists them, for the engine too (shared/forms/).
+format/weights.json lists them. The engine packs the experts itself (shared/forms/). `pack_expert` does the same here for a check
+without the engine, a new model's layers one by one (tools/new_model/layers.py).
 """
 
 import numpy as np
