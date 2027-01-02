@@ -9,7 +9,7 @@ from std.collections import Set
 
 from memory.layers import size
 from memory.vram import Saved, Vram
-from plan.places import Kept, OVERLAP, common
+from plan.places import FEW, Kept, LEAST, OVERLAP, Point, best_points, common
 from plan.shapes import Shapes
 
 comptime STAYS = -1  # instead of a number in `waits`: this one is needed right now
@@ -18,6 +18,15 @@ comptime STAYS = -1  # instead of a number in `waits`: this one is needed right 
 def full_point(shapes: Shapes) -> Int:
     """Bytes of a return point that reaches back as far as they do."""
     return shapes.point_bytes(0, shapes.window + shapes.before_point + OVERLAP)
+
+
+def one_less(k: Kept[Saved], window: Int) -> List[Point[Saved]]:
+    """Its return points without the one that is missed least, as long as there are more than a few."""
+    var parts = [k.shared] if k.shared else List[Int]()
+    var out = List[Point[Saved]]()
+    for i in best_points(k, parts, window, most=max(len(k.points) - 1, FEW)):
+        out.append(k.points[i].copy())
+    return out^
 
 
 struct Ram(Movable):
@@ -50,12 +59,31 @@ struct Ram(Movable):
         return out
 
     def make_room(mut self, mut vram: Vram, new: Int, goes_on: Bool = False) raises:
-        """Forgets the conversations used longest ago, then return points that lie close together, until `new` bytes fit. One whose answer
-        goes on later stays: else two could throw out each other for ever. `goes_on`: the point for the next question stays, too."""
+        """Forgets until `new` bytes fit, first what is missed least: what is in VRAM, too; return points beyond a few; the conversations used
+        longest ago; the last return points of the one in VRAM. One whose answer goes on later stays as it is: else two could throw out each
+        other for ever. `goes_on`: the point for the next question stays, too."""
         if self.used(vram) + new <= self.limit:
             return
         vram.layers.gpu.synchronize()  # copies may be under way
         var i = 0
+        while i < len(self.kept) and self.used(vram) + new > self.limit:
+            ref k = self.kept[i]
+            if not k.waits and len(k.tokens) - common(k.tokens, vram.now.held) < LEAST:
+                _ = self.kept.pop(i)
+            else:
+                i += 1
+        for i in range(len(self.kept)):
+            while not self.kept[i].waits and self.used(vram) + new > self.limit:
+                var fewer = one_less(self.kept[i], vram.layers.shapes.window)
+                if len(fewer) == len(self.kept[i].points):
+                    break
+                self.kept[i].points = fewer^
+        while self.used(vram) + new > self.limit:
+            var fewer = one_less(vram.kept([], vram.now.points.copy()), vram.layers.shapes.window)
+            if len(fewer) == len(vram.now.points):
+                break
+            vram.now.points = fewer^
+        i = 0
         while i < len(self.kept) and self.used(vram) + new > self.limit:
             if self.kept[i].waits:
                 i += 1
@@ -64,7 +92,7 @@ struct Ram(Movable):
         self.thin_out(vram, new, goes_on)
 
     def thin_out(self, mut vram: Vram, new: Int = 0, goes_on: Bool = False) raises:
-        """The second half of `make_room`. No copies may be under way."""
+        """The last part of `make_room`. No copies may be under way."""
         while self.used(vram) + new > self.limit:
             var i = vram.now.closest_point(but=vram.now.next_goes_back_to() if goes_on else -1)
             if i < 0:

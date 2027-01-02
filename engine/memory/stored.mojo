@@ -4,7 +4,7 @@ from base.system import File, Writer
 from memory.disk import Disk, LEAST_SAVED, Match, SLOTS, write_all
 from memory.ram import Ram
 from memory.vram import Saved, Vram
-from plan.places import Kept, back_to, common, is_earlier_state, worth_saving
+from plan.places import Kept, back_to, common, is_earlier_state, best_points
 
 
 def load(mut vram: Vram, ram: Ram, disk: Disk, stored: Match) raises -> Bool:
@@ -81,7 +81,7 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
         if place[1]:
             var points = vram.points(vram.now.last_points())
             var k = vram.kept([], points^)
-            var which = worth_saving(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
+            var which = best_points(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
             write(vram, disk, place[0], k, which, from_vram=True)
             written += 1
     for i in range(len(ram.kept) - 1, -1, -1):
@@ -93,7 +93,7 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
         var place = disk.slot_for(k.tokens, taken)
         taken.append(place[0])
         if place[1]:
-            var which = worth_saving(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
+            var which = best_points(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
             write(vram, disk, place[0], k, which)
             written += 1
     return written

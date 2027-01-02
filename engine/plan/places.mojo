@@ -14,7 +14,7 @@ first: if there is no way back to that place, it is read once more, and gets a r
 
 comptime TAIL = 4  # tokens that start an answer and may be missing or different later: as many as any template leaves out of an ordinary next question (docs/design.md)
 comptime LEAST = 256  # a conversation that would lose fewer tokens than this is not worth a move
-comptime MOST_SAVED = 5  # return points of a conversation on the SSD
+comptime FEW = 5  # return points that a conversation has on the SSD, and that it keeps in RAM before another one is forgotten
 comptime OVERLAP = 32  # the next question may write the last one's end differently, so a return point reaches back a little further
 
 
@@ -85,9 +85,8 @@ struct Kept[Saved: Copyable & Deinitable](Copyable, Movable):
         self.waits = 0
 
 
-def worth_saving[Saved: Copyable & Deinitable](k: Kept[Saved], parts: List[Int], window: Int) -> List[Int]:
-    """Which return points of a conversation go to the SSD with it, where each makes the file larger: at most `MOST_SAVED`, in the order of their
-    ends. First those that the next question is likely to need: for the end, for the last question and a little before its end, and for where
+def best_points[Saved: Copyable & Deinitable](k: Kept[Saved], parts: List[Int], window: Int, most: Int = FEW) -> List[Int]:
+    """The return points of a conversation that are missed most, as each of them takes much room: at most `most`, in the order of their ends. First those that the next question is likely to need: for the end, for the last question and a little before its end, and for where
     that began, to ask it in another way. Then those for `parts`, where others part from this conversation: a new one may begin like them. If
     there is room for more, those that lie far apart."""
     ref points = k.points
@@ -101,7 +100,7 @@ def worth_saving[Saved: Copyable & Deinitable](k: Kept[Saved], parts: List[Int],
                 left[at - 1] = i
             continue
         left.insert(at, i)
-    if len(left) <= MOST_SAVED:
+    if len(left) <= most:
         return left^
     var chosen = List[Int]()
 
@@ -114,7 +113,7 @@ def worth_saving[Saved: Copyable & Deinitable](k: Kept[Saved], parts: List[Int],
             if at > most or (at == most and best >= 0 and i in chosen):
                 best = i
                 most = at
-        if best >= 0 and best not in chosen and len(chosen) < MOST_SAVED:
+        if best >= 0 and best not in chosen and len(chosen) < FEW:
             chosen.append(best)
         return best
 
@@ -127,7 +126,7 @@ def worth_saving[Saved: Copyable & Deinitable](k: Kept[Saved], parts: List[Int],
                 chosen.append(left[i - 1])
     for place in parts:
         _ = choose(place)
-    while len(left) > MOST_SAVED:
+    while len(left) > most:
         var closest = -1
         var least = Int.max
         for i in range(len(left)):

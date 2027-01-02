@@ -13,6 +13,7 @@ from front.arguments import Arguments
 from memory.conversations import Conversations, WORTH_IT
 from memory.disk import Disk, SLOTS
 from memory.layers import Here, Layers
+from memory.ram import full_point, one_less
 from memory.stored import others_part, write
 from memory.vram import Saved
 from plan.places import *
@@ -423,6 +424,48 @@ def branching(gpu: DeviceContext[], kind: String) raises -> Bool:
     return say(forgotten > 0, String("one that another one branches off from stays longest beside a layer of kind ", kind))
 
 
+def long_question(gpu: DeviceContext[], kind: String) raises -> Bool:
+    """Two conversations are in RAM when a long question comes, which leaves a return point after every piece. As long as there is room for the
+    three with a few points each, the two must still be known, whichever of them had many points itself."""
+    var shapes = small(gpu, kind, 0).vram.layers.shapes.copy()
+    var point = full_point(shapes)
+    # their tokens, six points for each (one more is under way), and for a window what reaches back to the last question
+    var least = shapes.far_bytes(700 + 400 + 2100) + 3 * (FEW + 3) * point
+    var lost = 0
+    var tried = 0
+    for limit in range(least, 4 * least, 2 * point):
+        for first in [0, 1]:  # that had the long one
+            var past = small(gpu, kind, limit)
+            past.sparse = 1
+            var talks: List[List[Int]] = [[], []]
+            for i in range(2):
+                _ = ask(past, some_talk(1000 * (i + 1), 600 if i == first else 300), 50)
+                talks[i] = past.held().copy()
+            _ = ask(past, some_talk(3000, 2000), 50)
+            for i in range(2):
+                tried += 1
+                lost += Int(ask(past, talks[i] + [1, 2, 3], 1) < len(talks[i]))
+    return say(lost == 0, String("a long question beside a layer of kind ", kind, " makes the engine forget others ", lost, " of ", tried, " times"))
+
+
+def parting() raises -> Bool:
+    """Where a conversation parted from one that is gone is a place to go back to, also when RAM is short: a third one may begin like them."""
+    var points = List[Point[Saved]]()
+    for end in [1000, 1500, 1600, 3000, 5000, 7000, 9000]:
+        points.append(Point[Saved](end - 1, end, [], end))
+    var k = Kept[Saved](List[Int](length=9000, fill=0), 7000, [], points^)
+    k.shared = 1500
+    while True:
+        var fewer = one_less(k, window=0)
+        if len(fewer) == len(k.points):
+            break
+        k.points = fewer^
+    var stays = False
+    for p in k.points:
+        stays = stays or p.end == 1500
+    return say(stays and len(k.points) == FEW, "the place where two conversations parted stays when return points must go")
+
+
 def growing(gpu: DeviceContext[]) raises -> Bool:
     var past = small(gpu, "both", 0)
     var nothing = (past.tail, past.sparse, past.ram.limit)
@@ -550,12 +593,15 @@ def fewer_saved() -> Bool:
         var parts = List[Int]()
         for _ in range(chance.below(3)):
             parts.append(1 + chance.below(end + 1))
-        var which = worth_saving(k, parts, window)
-        if len(which) != min(len(ends), MOST_SAVED):
+        var which = best_points(k, parts, window)
+        if len(which) != min(len(ends), FEW):
             return say(False, String(len(which), " of ", len(points), " return points are saved"))
         for i in range(1, len(which)):
             if points[which[i - 1]].end >= points[which[i]].end:
                 return say(False, "the return points that are saved have another order, or one is there twice")
+        for most in range(FEW, len(ends)):
+            if len(best_points(k, parts, window, most)) != most:
+                return say(False, String("not ", most, " of ", len(ends), " return points stay"))
         left_out += len(points) - len(which)
 
         def same_way_back(place: Int) {imm} -> Bool:
@@ -632,7 +678,7 @@ def saved_with_fewer(gpu: DeviceContext[], kind: String) raises -> Bool:
             if file.slot == slot:
                 least = min(least, len(file.ends))
                 most = max(most, len(file.ends))
-                good = good and (all or len(file.ends) <= MOST_SAVED)
+                good = good and (all or len(file.ends) <= FEW)
         for w in range(len(ways)):
             var usual = small(gpu, kind, 1 << 20)
             _ = questions(usual)
@@ -703,6 +749,7 @@ def main() raises:
     # the same thing, but for its type: the engine knows only that of a GPU
     var gpu = Pointer[DeviceContext[], MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=host)))[].copy()
     good = growing(gpu) and good
+    good = parting() and good
     good = where_it_began(gpu) and good
     for kind in ["window", "fixed", "both"]:
         for points in [0, 2, 5]:
@@ -710,6 +757,7 @@ def main() raises:
         good = taking_turns(gpu, kind) and good
         good = put_away(gpu, kind) and good
         good = half_read(gpu, kind) and good
+        good = long_question(gpu, kind) and good
         good = branching(gpu, kind) and good
         good = saved_with_fewer(gpu, kind) and good
     for head in [0, 300]:
