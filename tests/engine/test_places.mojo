@@ -695,6 +695,44 @@ def saved_with_fewer(gpu: DeviceContext[], kind: String) raises -> Bool:
     return say(good and least < most, String("a file with ", least, " return points beside a layer of kind ", kind, " is as good as one with all ", most))
 
 
+def rewritten(gpu: DeviceContext[], kind: String) raises -> Bool:
+    """Questions that write the end of the last question or answer in another way leave an old state of the conversation behind. It must not
+    push out other conversations: not from the SSD, and it is the first to go from RAM."""
+    var folder = String("/tmp/skiff-rewritten.", external_call["getpid", Int32](), "/")
+    var good = True
+    for answers in [True, False]:
+        var past = small(gpu, kind, 1 << 20, folder)
+        if not answers:
+            past.sparse = 1000  # then the only way back is far from the end, and the old state is not the first to go
+        var talks = List[List[Int]]()
+        for i in range(SLOTS):
+            talks.append(some_talk(1000 * (i + 2), 1000))
+            _ = ask(past, talks[i], 50)
+        if answers:
+            for i in [0, 1, 0]:
+                talks[i].extend(List[Int](length=60, fill=i))  # where there was an answer
+                _ = ask(past, talks[i], 50)
+        else:
+            _ = ask(past, talks[0], 1)
+            talks[SLOTS - 1] = List[Int](talks[SLOTS - 1][:950]) + List[Int](length=50, fill=5)
+            _ = ask(past, talks[SLOTS - 1], 50)
+        _ = past.store()
+        for i in range(SLOTS):
+            var again = small(gpu, kind, 1 << 20, folder)
+            var known = ask(again, talks[i] + [1], 0)
+            if known < len(talks[i]) - TAIL:
+                good = say(False, String(kind, ": of conversation ", i, " only ", known, " of ", len(talks[i]), " tokens were saved"))
+        if answers:
+            for talk in talks:
+                good = good and common(past.ram.kept[0].tokens, talk) < len(talk)
+        for s in range(SLOTS):
+            remove_file(past.disk.path(s))
+    var path = zero(folder)
+    _ = external_call["rmdir", Int32](Int(path.unsafe_ptr()))
+    _ = path^
+    return say(good, String("what was written in another way pushes out no other conversation, beside a layer of kind ", kind))
+
+
 def where_it_began(gpu: DeviceContext[]) raises -> Bool:
     """Where the last question began is still known when it is asked once more, also after another one, and after it has waited."""
     var past = small(gpu, "both", 1 << 20)
@@ -760,6 +798,7 @@ def main() raises:
         good = long_question(gpu, kind) and good
         good = branching(gpu, kind) and good
         good = saved_with_fewer(gpu, kind) and good
+        good = rewritten(gpu, kind) and good
     for head in [0, 300]:
         for question in [1, 3, 20]:
             good = another(gpu, head, question) and good

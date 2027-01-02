@@ -156,7 +156,10 @@ struct Conversations(Movable):
         self.vram.layers.gpu.synchronize()
         _ = back^
         if stays:
-            self.ram.kept.append(talk^)  # it is now the last one used
+            if len(talk.tokens) - at < LEAST:
+                self.ram.kept.insert(0, talk^)  # the first to go: nearly all of it is in VRAM, too
+            else:
+                self.ram.kept.append(talk^)  # the last one used
 
     # While the engine reads and writes
 

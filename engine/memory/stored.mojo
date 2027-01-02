@@ -4,7 +4,7 @@ from base.system import File, Writer
 from memory.disk import Disk, LEAST_SAVED, Match, SLOTS, write_all
 from memory.ram import Ram
 from memory.vram import Saved, Vram
-from plan.places import Kept, back_to, common, is_earlier_state, best_points
+from plan.places import Kept, LEAST, back_to, common, is_earlier_state, best_points
 
 
 def load(mut vram: Vram, ram: Ram, disk: Disk, stored: Match) raises -> Bool:
@@ -84,19 +84,31 @@ def store(mut vram: Vram, ram: Ram, mut disk: Disk, most: Int) raises -> Int:
             var which = best_points(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
             write(vram, disk, place[0], k, which, from_vram=True)
             written += 1
-    for i in range(len(ram.kept) - 1, -1, -1):
-        if len(taken) == SLOTS or written >= most:
-            break
-        ref k = ram.kept[i]
-        if len(k.tokens) < LEAST_SAVED or is_earlier_state(k.asked, len(k.tokens), common(k.tokens, vram.now.held)):
-            continue  # an earlier state of the one in VRAM
-        var place = disk.slot_for(k.tokens, taken)
-        taken.append(place[0])
-        if place[1]:
-            var which = best_points(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
-            write(vram, disk, place[0], k, which)
-            written += 1
+    for copies in [False, True]:  # first those of which there is no newer state
+        for i in range(len(ram.kept) - 1, -1, -1):
+            if len(taken) == SLOTS or written >= most:
+                return written
+            ref k = ram.kept[i]
+            if len(k.tokens) < LEAST_SAVED or is_earlier_state(k.asked, len(k.tokens), common(k.tokens, vram.now.held)):
+                continue  # an earlier state of the one in VRAM
+            if copies != is_nearly_in_a_newer_one(vram, ram, i):
+                continue
+            var place = disk.slot_for(k.tokens, taken)
+            taken.append(place[0])
+            if place[1]:
+                var which = best_points(k, others_part(k, vram, ram, disk), vram.layers.shapes.window)
+                write(vram, disk, place[0], k, which)
+                written += 1
     return written
+
+
+def is_nearly_in_a_newer_one(vram: Vram, ram: Ram, i: Int) -> Bool:
+    """Whether only a few tokens of this conversation in RAM are in no other that was used after it."""
+    ref tokens = ram.kept[i].tokens
+    var same = common(tokens, vram.now.held)
+    for j in range(i + 1, len(ram.kept)):
+        same = max(same, common(tokens, ram.kept[j].tokens))
+    return len(tokens) - same < LEAST
 
 
 def others_part(k: Kept[Saved], vram: Vram, ram: Ram, disk: Disk) -> List[Int]:
