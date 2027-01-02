@@ -5,6 +5,21 @@ use serde_json::{Value, json};
 
 use super::parts::{Part, add_call, add_text, parts_in, text_of};
 
+/// The settings of a request that are read here. "metadata" only comes back with the answer, as there.
+pub const READ: &[&str] = &[
+    "model",
+    "instructions",
+    "input",
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "stream",
+    "reasoning",
+    "tools",
+    "tool_choice",
+    "text",
+    "metadata",
+];
 const TEXT: &[&str] = &["input_text", "output_text", "text"];
 
 /// The same request for openai.rs, which checks what it says.

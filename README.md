@@ -82,7 +82,7 @@ pixi run serve
 - **短い質問は、長い答えの終わりを待ちません。** 2つの答えが2秒ずつ交代します（待っている会話はRAMに置くので、両方を置くRAMがないときは交代しません）。3つ目からは順番を待ちます。
 - `pixi run serve gpt-oss` のようにモデルを書くと、すぐに起動し、そのモデルだけを動かし続けます。依頼に書かれたモデル名は見ません。
 - **道具の呼び出し**（`tools`、`tool_choice`）と、**決まった形の答え**（`response_format` の `json_object` と `json_schema`）が使えます。JSONの形では、数の範囲（`minimum` など。範囲の端は整数）と `pattern`（先読み `(?=…)` などを除く）も守ります。`multipleOf` や `uniqueItems` などは未対応で、使うと理由を付けて断ります。`$ref`・`const`・`enum`・`anyOf`・`oneOf`・`allOf` の横に書いた条件（`required`、`properties`、`maxLength` など）も、守れないので断ります（`type` と、`title` や `default` などの説明は書けます）。空の `enum` のように、どんな答えも合わない形も断ります。
-- `max_tokens`、`stop`、`temperature`、`top_k`、`top_p`、`min_p`、`seed`、`reasoning_effort` に対応しています。指定しないと、モデルのファイルにある推奨値で選びます。`temperature` を0にすると、いつも最有力の言葉を選びます。
+- `max_tokens`、`stop`、`temperature`、`top_k`、`top_p`、`min_p`、`seed`、`reasoning_effort` に対応しています。指定しないと、モデルのファイルにある推奨値で選びます。`temperature` を0にすると、いつも最有力の言葉を選びます。窓口が読まない項目（`logit_bias` など）は無視し、その名前を窓口の画面に、起動してから1回だけ出します（値は出しません）。
 - 考えは、答えと分けて `reasoning_content` に入れます。Gemma 4は、`reasoning_effort` を付けたときだけ考えます。Qwen3.6はいつも考え、`none` を付けたときだけ考えません。
 - **考える長さの上限**は、窓口全体なら `--think-limit`、依頼ごとなら `thinking_token_budget`（または `thinking_budget_tokens`）で決めます。依頼の値が優先です。上限に来ると、エンジンが考えを終わらせ、そこまでの考えをもとにモデルが答えを書きます。`max_tokens` があるときは、答えの分を残すため、上限をその4分の3までにします。
 

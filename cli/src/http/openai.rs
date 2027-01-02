@@ -8,6 +8,29 @@ use serde_json::{Map, Value, json};
 
 use crate::engine::{End, Said};
 
+/// The settings of a request that are read here, and "model", which front.rs reads.
+pub const READ: &[&str] = &[
+    "model",
+    "messages",
+    "n",
+    "max_completion_tokens",
+    "max_tokens",
+    "thinking_token_budget",
+    "thinking_budget_tokens",
+    "temperature",
+    "top_k",
+    "top_p",
+    "min_p",
+    "seed",
+    "stream",
+    "stream_options",
+    "tools",
+    "tool_choice",
+    "response_format",
+    "reasoning_effort",
+    "chat_template_kwargs",
+    "stop",
+];
 const THOUGHTS: usize = 500; // that are remembered
 const MANY: u64 = 1_000_000_000; // tokens; no model has room for so many
 

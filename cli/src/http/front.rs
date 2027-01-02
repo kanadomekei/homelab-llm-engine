@@ -17,6 +17,7 @@
 //! With ENGINE_API_KEY in the environment, everything but /health needs that key. Web pages from elsewhere are refused with or without one.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -44,6 +45,7 @@ pub struct Front {
     only: Option<Model>,  // then it answers all questions, whatever model they name
     thought: Option<u64>, // tokens to think at most, where a question does not say it
     thoughts: Rc<RefCell<Thoughts>>,
+    ignored: RefCell<BTreeSet<String>>, // settings in requests, of which it was said that they are
     pub engine: Rc<Engine>,
 }
 
@@ -68,7 +70,7 @@ fn status_of(why: &Failure) -> StatusCode {
 
 impl Front {
     pub fn new(root: PathBuf, key: String, only: Option<Model>, thought: Option<u64>, settings: Vec<String>) -> Front {
-        Front { engine: Engine::new(root.clone(), settings, false), root, key, only, thought, thoughts: Rc::default() }
+        Front { engine: Engine::new(root.clone(), settings, false), root, key, only, thought, thoughts: Rc::default(), ignored: RefCell::default() }
     }
 
     pub async fn answer(self: Rc<Self>, request: Request<Incoming>) -> Result<Answer, std::convert::Infallible> {
@@ -174,6 +176,9 @@ impl Front {
             Api::Messages => messages::as_chat(&body),
         };
         let asked = Asked::new(&chat.map_err(wrong)?, &self.thoughts.borrow()).map_err(wrong)?;
+        if let Some(names) = new_names(&body, api.read(), &mut self.ignored.borrow_mut()) {
+            println!("ignored in a request, as this server does not know it: {names}");
+        }
         let mut answer = openai::Answer::new(&model.name, &asked);
         let (question, engine, _) = self.begin(model, &asked.question).await?;
         let mut writing = Writing { question, _engine: engine, engines: self.engine.clone(), thoughts: self.thoughts.clone(), stopped: false };
@@ -262,6 +267,15 @@ enum Api {
 }
 
 impl Api {
+    /// The settings that are read.
+    fn read(self) -> &'static [&'static str] {
+        match self {
+            Api::Chat => openai::READ,
+            Api::Responses => responses::READ,
+            Api::Messages => messages::READ,
+        }
+    }
+
     fn failure(self, why: &Failure) -> Value {
         match self {
             Api::Messages => messages::failure(why.status, &why.message),
@@ -365,6 +379,19 @@ impl Writing {
     }
 }
 
+/// The settings of a request that nobody reads, if they were not among the `known` before. Only their names: a value can be private.
+fn new_names(body: &Value, read: &[&str], known: &mut BTreeSet<String>) -> Option<String> {
+    const MOST: usize = 100; // a program could send new ones for ever
+    let mut new = vec![];
+    for (name, _) in body.as_object()?.iter().filter(|(name, value)| !value.is_null() && !read.contains(&name.as_str())) {
+        let name: String = name.chars().take(60).collect();
+        if known.len() < MOST && known.insert(name.clone()) {
+            new.push(format!("{name:?}")); // whatever is in it, it stays one line
+        }
+    }
+    (!new.is_empty()).then(|| new.join(", "))
+}
+
 /// What was sent, which must be a JSON object.
 async fn body_of(request: Request<Incoming>) -> Result<Value, Failure> {
     // A web page may send other types to this PC without the browser asking first
@@ -420,7 +447,39 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_foreign, same};
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+
+    use super::{is_foreign, messages, new_names, openai, responses, same};
+
+    #[test]
+    fn what_is_ignored_is_said_once() {
+        let known = &mut BTreeSet::new();
+        let body = json!({"messages": [], "logit_bias": {"5": 1}, "user": "a private name", "seed": 1, "logprobs": null});
+        assert_eq!(new_names(&body, openai::READ, known).unwrap(), r#""logit_bias", "user""#);
+        assert_eq!(new_names(&body, openai::READ, known), None);
+        assert_eq!(new_names(&json!({"a\nb": 1, "user": 2}), openai::READ, known).unwrap(), r#""a\nb""#);
+        for i in 0..200 {
+            new_names(&json!({format!("x{i}"): 1}), openai::READ, known);
+        }
+        assert_eq!(known.len(), 100);
+    }
+
+    /// Else the server would say of a setting that it is ignored, although it is not.
+    #[test]
+    fn all_settings_that_are_read_are_known() {
+        for (code, read) in [
+            (include_str!("openai.rs"), openai::READ),
+            (include_str!("responses.rs"), responses::READ),
+            (include_str!("messages.rs"), messages::READ),
+        ] {
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            let names = ["body[\"", "(body, \"", " or(\""].into_iter().flat_map(|before| code.split(before).skip(1));
+            let names: BTreeSet<_> = names.filter_map(|rest| rest.split('"').next()).filter(|name| *name != "functions").collect(); // refused
+            assert_eq!(names, read.iter().copied().filter(|name| *name != "model" || names.contains(name)).collect());
+        }
+    }
 
     #[test]
     fn pages_from_elsewhere_are_known() {

@@ -5,6 +5,23 @@ use serde_json::{Value, json};
 use super::openai::arguments_in;
 use super::parts::{Part, add_call, add_text, parts_in, text_of};
 
+/// The settings of a request that are read here.
+pub const READ: &[&str] = &[
+    "model",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "top_k",
+    "stop_sequences",
+    "stream",
+    "messages",
+    "system",
+    "tools",
+    "tool_choice",
+    "output_config",
+    "thinking",
+];
+
 /// The same request for openai.rs, which checks what it says.
 pub fn as_chat(body: &Value) -> Result<Value, String> {
     if !body["max_tokens"].is_number() {

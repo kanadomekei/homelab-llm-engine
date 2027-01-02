@@ -411,6 +411,11 @@ try:
         check("prepared with older files", old == ["model"], old)
         text = "".join(said)
         check("it is said that the PC has too little RAM", "this model needs about 9999" in text, text)
+        check(
+            "and once what is ignored, without its value",
+            text.count("logit_bias") == 1 and "12345" not in text,
+            text,
+        )
         first, again = ask(B), ask(B)
         check("an engine that cannot start", first[0] == 503 and "model is broken" in str(first), first)
         right = again[0] == 503 and "model is broken" in str(again) and "next try" in str(again)
