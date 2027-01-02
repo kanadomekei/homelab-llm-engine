@@ -8,7 +8,7 @@ VRAMより大きなMoEモデルを、自宅のGPU 1枚で動かすエンジン�
 エキスパート（MoEの計算部品）は全部RAMに置き、最近よく使ったものだけをGPUに残します。足りないものはGPUがRAMから直接読みます。
 モデルは [Modular MAX](https://docs.modular.com/max) の部品と自作の部品で組み立て、エンジンとGPUの処理はMojoで書いています。Pythonは、モデルを最初に1回準備するときだけ使います。MAX本体は改造していません。学習・研究用です。
 
-## 結果（2026-12-25）
+## 結果（2026-12-25に測定）
 
 **Qwen3.6-35B-A3B、gpt-oss-20b、Gemma 4 26B-A4Bでは、同じVRAMの量で llama.cpp より速い。** 答えも llama.cpp と一致する。
 
@@ -153,6 +153,7 @@ pixi.toml     道具の版と、命令の一覧
 | [files.md](docs/files.md) | ファイルの一覧。どこに何があるか |
 | [comparison.md](docs/comparison.md) | **llama.cpp、Strataとの比較** |
 | [design.md](docs/design.md) | **設計。MojoとMAXをどう活かしているか** |
+| [decisions.md](docs/decisions.md) | やらないと決めたことと、その理由 |
 | [next.md](docs/next.md) | 次にすることと、Rustとの分担 |
 | [log/](docs/log/README.md) | これまでに調べたこと、試したこと、測ったこと |
 

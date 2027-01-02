@@ -70,7 +70,7 @@ test-cli-code = { cmd = "cd cli && cargo fmt --check && cargo clippy --release -
 lint = { cmd = "ruff check . && ruff format --check .", description = "Looks for mistakes in the Python code" }
 format = { cmd = "ruff check --fix . && ruff format .", description = "Mends what lint finds" }
 agree = { cmd = "python -c 'from models.agreed import MOJO, in_mojo; MOJO.write_text(in_mojo())'", description = "Tells Mojo what format/ says, after a change there" }
-test-format = { cmd = "python tests/format.py", description = "Checks that Python means what format/ says" }
+test-format = { cmd = "python tests/format.py && python tests/documents.py", description = "Checks that Python means what format/ says, and that links in the documents lead somewhere" }
 check-light = { depends-on = ["lint", "test-format", "test-cli-code", "test-serving", "test-chat"], description = "All checks that need neither Mojo nor GPU, as on GitHub" }
 
 # For giving a model marks: an environment of its own, which pixi fetches only when `pixi run score` is used
