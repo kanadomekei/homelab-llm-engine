@@ -43,6 +43,20 @@ impl Check {
     fn needs_model(&self) -> bool {
         !matches!(self.given, Given::Nothing | Given::Cases | Given::Format)
     }
+
+    /// The folders that its program is made of, besides its own: no program has the engine and the kernels in it.
+    fn folders(&self) -> [&'static str; 2] {
+        [if self.name == "kernels" { "kernels" } else { "engine" }, "shared"]
+    }
+
+    /// Its file, and a number for all that its program is made of.
+    fn sources(&self, root: &Path) -> Result<(PathBuf, String), Problem> {
+        let own = ["follow", "chance", &format!("test_{}", self.name)].map(|name| root.join(format!("tests/engine/{name}.mojo")));
+        let mut files: Vec<_> = self.folders().iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
+        files.extend_from_slice(&own);
+        let [.., from] = own;
+        Ok((from, prepared::number_of_files(root, &files)?))
+    }
 }
 
 const fn check(name: &'static str, gpu: bool, given: Given) -> Check {
@@ -140,15 +154,10 @@ fn unknown(name: &str) -> String {
 fn compile(root: &Path, checks: &[&Check]) -> Result<(HashMap<&'static str, PathBuf>, Vec<String>), Problem> {
     let out = root.join("data/tests");
     fs::create_dir_all(&out)?;
-    let shared: Vec<_> = ["engine", "kernels", "shared"].iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
     let (mut programs, mut failed, mut todo) = (HashMap::new(), vec![], vec![]);
     for check in checks.iter().filter(|c| c.given != Given::Template) {
-        let from = root.join(format!("tests/engine/test_{}.mojo", check.name));
+        let (from, number) = check.sources(root)?;
         let program = out.join(format!("test_{}", check.name));
-        let mut files = shared.clone();
-        files.extend(["follow", "chance"].map(|name| root.join(format!("tests/engine/{name}.mojo"))));
-        files.push(from.clone());
-        let number = prepared::number_of_files(root, &files)?;
         let stamp = program.with_extension("sources");
         if !(program.exists() && fs::read_to_string(&stamp).is_ok_and(|s| s == number)) {
             todo.push((check.name, from, program.clone(), stamp, number));
@@ -262,6 +271,51 @@ mod tests {
         let mut ours: Vec<_> = CHECKS.iter().filter(|c| c.given != Given::Template).map(|c| format!("test_{}.mojo", c.name)).collect();
         ours.sort();
         assert_eq!(there, ours);
+    }
+
+    /// A change in the kernels must not compile all checks again, which takes minutes; but one that is missed would leave an old program.
+    #[test]
+    fn a_check_is_compiled_again_only_for_what_is_in_it() {
+        let root = std::env::temp_dir().join(format!("llm-checks-{}", std::process::id()));
+        let names = ["engine/a", "kernels/b", "shared/c", "tests/engine/follow", "tests/engine/chance", "tests/engine/test_kernels"];
+        for name in names.into_iter().chain(["tests/engine/test_places"]) {
+            let file = root.join(name).with_extension("mojo");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        }
+        let checks = ["kernels", "places"].map(|name| CHECKS.iter().find(|c| c.name == name).unwrap());
+        let mut before = checks.map(|c| c.sources(&root).unwrap());
+        let seen = ["engine/a", "kernels/b", "shared/c", "tests/engine/test_places"].map(|name| {
+            fs::write(root.join(name).with_extension("mojo"), "changed").unwrap();
+            let now = checks.map(|c| c.sources(&root).unwrap());
+            let changed = [0, 1].map(|i| now[i] != before[i]);
+            before = now;
+            changed
+        });
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(seen, [[false, true], [true, false], [true, true], [false, true]]);
+    }
+
+    #[test]
+    fn a_check_has_no_other_folders_in_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let engine: Vec<_> = fs::read_dir(root.join("engine")).unwrap().flatten().filter_map(|f| f.file_name().into_string().ok()).collect();
+        let uses = |file: &Path, folder: &str| {
+            let text = fs::read_to_string(file).unwrap();
+            let used = text.lines().filter_map(|line| line.trim_start().strip_prefix("from ").or(line.trim_start().strip_prefix("import ")));
+            let mut used = used.filter_map(|rest| rest.split(['.', ' ', ',']).next());
+            used.any(|name| if folder == "engine" { engine.iter().any(|e| e.trim_end_matches(".mojo") == name) } else { name == folder })
+        };
+        for check in CHECKS.iter().filter(|c| c.given != Given::Template) {
+            let other = if check.folders().contains(&"kernels") { "engine" } else { "kernels" };
+            let mut files: Vec<_> = check.folders().iter().flat_map(|folder| prepared::mojo_files(&root.join(folder))).collect();
+            files.push(check.sources(&root).unwrap().0);
+            files.extend((other == "kernels").then(|| root.join("tests/engine/follow.mojo")));
+            for file in files {
+                assert!(!uses(&file, other), "{} uses {other}/, so the check {} must look at it", file.display(), check.name);
+            }
+        }
+        assert!(uses(&root.join("tests/engine/test_kernels.mojo"), "kernels") && uses(&root.join("tests/engine/test_places.mojo"), "engine"));
     }
 
     #[test]
