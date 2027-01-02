@@ -11,6 +11,7 @@ from shared.cache_state import MAX_EXPERTS
 from shared.forms import bytes_of_16, form_of
 
 comptime MEASURED = "/measured.json"
+comptime LEAST_CHUNK = 256  # see `Prepared.set_chunk`
 
 
 def sensible(good: Bool, name: String) raises:
@@ -268,6 +269,15 @@ struct Prepared(Movable):
         for l in range(len(self.expert_shapes)):
             out += self.expert_bytes(l, 0) + self.expert_bytes(l, 1)
         return out
+
+    def set_chunk(mut self, most: Int) -> Bool:
+        """Reads no more tokens at once than `most`. False if that is too few, and it is LEAST_CHUNK.
+
+        The engine plans the GPU's memory for a step with so many bytes for each of these tokens (`working`). But the recorded steps for 1, 2, 4
+        and 8 tokens stay there as well, each with all its logits: 13 to 24 MB. With less than about 120 tokens the plan would not even cover
+        those."""
+        self.chunk = min(max(most, LEAST_CHUNK), self.chunk)
+        return most >= self.chunk
 
     def set_length(mut self, length: Int):
         """How many tokens a conversation can have."""

@@ -27,7 +27,7 @@ struct Settings(Copyable, Movable):
     var saved: String  # the folder where conversations stay when the engine ends; "" for nowhere
     var drafts: Bool  # whether several tokens are tried at once (front/drafts.mojo)
     var empty: Bool  # no experts are read: only to measure
-    var chunk: Int  # the most tokens read at once; 0 for as many as the graph can
+    var chunk: Int  # the most tokens read at once, but see `Prepared.set_chunk`; 0 for as many as the graph can
 
     def __init__(out self, length: Int = 32768, *, vram: Int = 0, keep: Int = -1, slots: Int = 0, var saved: String = "", drafts: Bool = True, empty: Bool = False, chunk: Int = 0):
         self.length = length
@@ -56,8 +56,8 @@ struct Engine(Movable):
         if about.gpu != Gpu().kind():
             raise Error("the model was prepared for another GPU, ", about.gpu, ": prepare it again")
         about.set_length(how.length)
-        if how.chunk:
-            about.chunk = max(min(how.chunk, about.chunk), TRIED)
+        if how.chunk and not about.set_chunk(how.chunk):
+            print(t"--chunk {how.chunk} is too little to plan the GPU's memory with: {about.chunk} tokens are read at once", flush=True)
         self.length = how.length
         self.drafts = how.drafts
         self.ready = 0

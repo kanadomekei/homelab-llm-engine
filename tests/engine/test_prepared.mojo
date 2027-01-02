@@ -10,7 +10,7 @@ from base.json import *
 from base.system import File, Room, Writer, read_text, remove_file
 from chance import say
 from runtime.experts import check_form, read_experts
-from runtime.prepared import MEASURED, Prepared
+from runtime.prepared import LEAST_CHUNK, MEASURED, Prepared
 
 comptime NAME = "/made-up-0000"
 
@@ -188,11 +188,20 @@ def in_a_folder(v: Value, folder: String) raises -> Bool:
     return good
 
 
+def chunks(v: Value) raises -> Bool:
+    var good = True
+    for both in [(1, LEAST_CHUNK), (4, LEAST_CHUNK), (255, LEAST_CHUNK), (256, 256), (300, 300), (2048, 2048), (5000, 2048)]:
+        var p = Prepared(v)
+        good &= p.set_chunk(both[0]) == (both[0] >= LEAST_CHUNK) and p.chunk == both[1]
+    return say(good, "too few tokens to read at once become more, and that is said")
+
+
 def main() raises:
     var v = parse(read_text(String(argv()[1])))
     var good = as_it_stands(v)
     good = missing(v) and good
     good = senseless(v) and good
+    good = chunks(v) and good
     var folder = String(argv()[0]) + ".files"
     makedirs(folder, exist_ok=True)
     good = in_a_folder(v, folder) and good
