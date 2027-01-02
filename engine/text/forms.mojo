@@ -8,7 +8,7 @@ from std.collections import Dict
 
 from base.json import *
 from text.grammar import Grammar
-from text.picking import Picker, likeliest
+from text.picking import NO_TOKEN_FITS, Picker
 from text.pieces import Says
 from text.readers import AnswerReader
 from text.schema import Schema
@@ -149,9 +149,9 @@ struct TextForm(Movable):
         var written = tok.word(token)
         return self.after(self.state, written) if len(written) else NOWHERE
 
-    def pick(mut self, logits: Span[Float32, MutUntrackedOrigin], tok: Tokenizer, reader: AnswerReader, marks: Tuple[Int, Int], mut picker: Picker) raises -> Int:
-        """Picks a token like `picker`, but in the answer only one that fits. `reader` says what is being written. `marks`: those of a
-        thought and of a call that may come instead of the answer's beginning, or -1."""
+    def pick[o: MutOrigin](mut self, logits: Span[Float32, o], tok: Tokenizer, reader: AnswerReader, marks: Tuple[Int, Int], mut picker: Picker) raises -> Int:
+        """Picks a token like `picker`, but in the answer only one that fits, or NO_TOKEN_FITS. `reader` says what is being written. `marks`:
+        those of a thought and of a call that may come instead of the answer's beginning, or -1."""
         if reader.family.headers and reader.inside and len(reader.inside.value()) >= LONGEST_HEADER:
             return reader.close  # it has lost its way in there
         if self.called or not reader.answering():
@@ -161,23 +161,16 @@ struct TextForm(Movable):
                     if not after_call or end in tok.answer_ends:
                         logits[end] = Float32.min
             return picker.pick(logits)
-        for n in [16, 1024, len(logits)]:  # nearly always one of the first few fits
-            var fitting = List[Int]()
-            var states = List[Int]()
-            for token in likeliest(logits, n):
-                var state = self.fits(tok, token, marks)
-                if state != NOWHERE:
-                    fitting.append(token)
-                    states.append(state)
-                    if not picker.chance:
-                        break
-            if len(fitting) == 0:
-                continue
-            var token = picker.among(logits, fitting)
-            for i in range(len(fitting)):
-                if fitting[i] == token and states[i] != NO_TEXT:
-                    self.state = states[i]
-                    self.begun = True
-            self.called = token == marks[1]  # a call has a form of its own
+
+        def fits(token: Int) {mut self, imm} -> Bool:
+            return self.fits(tok, token, marks) != NOWHERE
+
+        var token = picker.pick_fitting(logits, fits)
+        if token == NO_TOKEN_FITS:
             return token
-        raise Error("no token fits the form")
+        var state = self.fits(tok, token, marks)
+        if state != NO_TEXT:
+            self.state = state
+            self.begun = True
+        self.called = token == marks[1]  # a call has a form of its own
+        return token

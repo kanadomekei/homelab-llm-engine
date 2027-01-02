@@ -1,28 +1,36 @@
-"""Picks the next token from the logits: the likeliest, or one by chance, the likelier the oftener."""
+"""Picks the next token from the logits: the likeliest, or one by chance, the likelier the oftener.
 
-from std.math import exp, log
+Most of this only reads the logits. What writes to them says so by asking for a span that can be written to."""
+
+from std.math import exp, isnan, log
 from std.time import perf_counter_ns
-
-from base.json import Value
 
 comptime WIDE = 16  # numbers looked at together
 comptime STEPS = 1024  # that `nearest` tells apart
-comptime Logits = Span[Float32, MutUntrackedOrigin]
+comptime NO_TOKEN_FITS = -1
 
 
-def highest(logits: Logits) -> Float32:
+def highest(logits: Span[Float32, _]) raises -> Float32:
+    """All ways to pick a token begin here, so this is where it is noticed if the model is broken. Else any token would do as well."""
+    var bad = SIMD[DType.bool, WIDE](fill=False)
     var best = SIMD[DType.float32, WIDE](Float32.min)
     var p = logits.unsafe_ptr()
     var whole = len(logits) // WIDE * WIDE
     for i in range(0, whole, WIDE):
-        best = max(best, p.unsafe_load[width=WIDE](i))
+        var some = p.unsafe_load[width=WIDE](i)
+        bad |= isnan(some)
+        best = max(best, some)
     var out = best.reduce_max()
+    var broken = bad.reduce_or()
     for i in range(whole, len(logits)):
+        broken |= isnan(logits[i])
         out = max(out, logits[i])
+    if broken:
+        raise Error("the model has computed something that is no number (NaN): its file, or the GPU's memory, may be damaged")
     return out
 
 
-def above(logits: Logits, least: Float32) -> List[Int]:
+def above(logits: Span[Float32, _], least: Float32) -> List[Int]:
     """All tokens with more than `least`, in their order."""
     var out = List[Int]()
     var p = logits.unsafe_ptr()
@@ -38,7 +46,7 @@ def above(logits: Logits, least: Float32) -> List[Int]:
     return out^
 
 
-def in_order(logits: Logits, var tokens: List[Int], most: Int) -> List[Int]:
+def in_order(logits: Span[Float32, _], var tokens: List[Int], most: Int) -> List[Int]:
     """The `most` likeliest of these tokens, the likeliest first; the lower number first if two are the same."""
 
     def before(a: Int, b: Int) {imm} -> Bool:
@@ -50,7 +58,7 @@ def in_order(logits: Logits, var tokens: List[Int], most: Int) -> List[Int]:
     return tokens^
 
 
-def nearest(logits: Logits, tokens: List[Int], best: Float32, depth: Float32, n: Int) -> List[Int]:
+def nearest(logits: Span[Float32, _], tokens: List[Int], best: Float32, depth: Float32, n: Int) -> List[Int]:
     """Of these tokens, none of which is more than `depth` below `best`, the `n` likeliest and few others: counted, not sorted."""
     var steps = List[Int](length=STEPS + 1, fill=0)
 
@@ -67,7 +75,7 @@ def nearest(logits: Logits, tokens: List[Int], best: Float32, depth: Float32, n:
     return [token for token in tokens if step(token) <= last]
 
 
-def likeliest(logits: Logits, n: Int) -> List[Int]:
+def likeliest(logits: Span[Float32, _], n: Int) raises -> List[Int]:
     """The `n` likeliest tokens, the likeliest first."""
     var best = highest(logits)
     for depth in [1, 2, 4, 6, 8, 12, 16, 32, 1024]:  # sorting them all would take longer than the GPU's work for a token
@@ -82,16 +90,16 @@ def likeliest(logits: Logits, n: Int) -> List[Int]:
     return in_order(logits, all^, n)
 
 
-def the_likeliest(logits: Logits) -> Int:
+def the_likeliest(logits: Span[Float32, _]) raises -> Int:
     var best = highest(logits)
     for i in range(len(logits)):
         if logits[i] == best:
             return i
-    return 0  # not a number anywhere
+    return 0
 
 
 struct RandomNumbers(Movable):
-    """Random numbers of its own, so that one answer does not change another's (SplitMix64)."""
+    """One answer has its own, so that it does not change another's (SplitMix64)."""
 
     var state: UInt64
 
@@ -127,7 +135,7 @@ struct Picker(Movable):
         self.min_p = min_p
         self.random = RandomNumbers(start)
 
-    def pick(mut self, logits: Logits) -> Int:
+    def pick(mut self, logits: Span[Float32, _]) raises -> Int:
         if not self.chance:
             return the_likeliest(logits)
         var best = highest(logits)
@@ -168,19 +176,32 @@ struct Picker(Movable):
                 return near[i]
         return near[n - 1]
 
-    def among(mut self, logits: Logits, tokens: List[Int]) -> Int:
-        """One of these tokens, the likeliest of which comes first."""
+    def pick_fitting[o: MutOrigin](mut self, logits: Span[Float32, o], fits: Some[def(Int) -> Bool]) raises -> Int:
+        """One of the tokens that fit, or NO_TOKEN_FITS. `logits` are changed."""
+        for n in [16, 1024, len(logits)]:  # nearly always one of the first few fits
+            var fitting = List[Int]()
+            for token in likeliest(logits, n):
+                if fits(token):
+                    fitting.append(token)
+                    if not self.chance:
+                        break
+            if len(fitting):
+                return self.among(logits, fitting)
+        return NO_TOKEN_FITS
+
+    def among[o: MutOrigin](mut self, logits: Span[Float32, o], tokens: List[Int]) raises -> Int:
+        """One of these tokens, the likeliest of which comes first. The others' logits are lost."""
         if not self.chance or len(tokens) == 1:
             return tokens[0]
         var kept = List[Float32]()
         for t in tokens:
             kept.append(logits[t])
-        Pointer(to=logits)[].fill(Float32.min)
+        logits.fill(Float32.min)
         for i in range(len(tokens)):
             logits[tokens[i]] = kept[i]
         return self.pick(logits)
 
-    def shares(self, logits: Logits, best: Float32, floor: Float32, begin: Int, end: Int) -> Float64:
+    def shares(self, logits: Span[Float32, _], best: Float32, floor: Float32, begin: Int, end: Int) -> Float64:
         """How likely the tokens above `floor` are together, as a multiple of the likeliest one."""
         comptime Wide = SIMD[DType.float32, WIDE]
         var p = logits.unsafe_ptr()
@@ -196,7 +217,7 @@ struct Picker(Movable):
                 out += Float64(exp((logits[k] - best) * by))
         return out
 
-    def any_above(mut self, logits: Logits, best: Float32, floor: Float32) -> Int:
+    def any_above(mut self, logits: Span[Float32, _], best: Float32, floor: Float32) raises -> Int:
         """One of all tokens above `floor`: first finds its part of the vocabulary, then the token there."""
         comptime PART = 1024
         var reached = List[Float64](capacity=len(logits) // PART + 1)

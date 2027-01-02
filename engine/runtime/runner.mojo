@@ -159,10 +159,9 @@ struct Runner(Movable):
         """The likeliest token after all that was read."""
         return self.predicted(self.made - 1)
 
-    def logits_after(self, i: Int) -> Span[Float32, MutUntrackedOrigin]:
-        """How likely every token is after the i-th that was tried."""
-        var row = Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(self.logits.unsafe_ptr()) + i * self.vocab * NUMBER)
-        return Span[Float32, MutUntrackedOrigin](unsafe_ptr=row, length=self.vocab)
+    def logits_after(ref self, i: Int) -> type_of(self.logits.as_span()):
+        """How likely every token is after the i-th that was tried. Only who may change this runner can write to them."""
+        return self.logits.as_span()[i * self.vocab : (i + 1) * self.vocab]
 
-    def last_logits(self) -> Span[Float32, MutUntrackedOrigin]:
+    def last_logits(ref self) -> type_of(self.logits.as_span()):
         return self.logits_after(self.rows_here - 1)

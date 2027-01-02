@@ -10,7 +10,7 @@ from base.json import *
 from base.system import read_text, seconds
 from text.calls import CallForm
 from text.forms import NOWHERE
-from text.picking import Logits, Picker, RandomNumbers
+from text.picking import Picker, RandomNumbers
 from text.pieces import Says
 from text.readers import AnswerReader
 from text.tokenizer import Tokenizer
@@ -102,7 +102,7 @@ def usable(name: String, arguments: String, tools: Value) -> Bool:
     return False
 
 
-def write(tok: Tokenizer, ids: List[Int], tools: Value, slips: List[Int], mut chance: RandomNumbers, logits: Logits, often: Float64) raises -> Written:
+def write(tok: Tokenizer, ids: List[Int], tools: Value, slips: List[Int], mut chance: RandomNumbers, mut logits: List[Float32], often: Float64) raises -> Written:
     """Writes `ids`, and in its calls a slip now and then, which only `CallForm.pick` can stop."""
     var out = Written()
     var reader = AnswerReader(tok, [], tools)
@@ -118,14 +118,14 @@ def write(tok: Tokenizer, ids: List[Int], tools: Value, slips: List[Int], mut ch
         var token = ids[i] if i < len(ids) else slips[Int(chance.next() * Float64(len(slips)))]
         more += Int(i >= len(ids))
         if form.state != NOWHERE and often > 0:
-            Pointer(to=logits)[].fill(0)
+            Span(logits).fill(0)
             for s in slips:
                 logits[s] = Float32(1 + chance.next())
             logits[token] = 3
             var first = token
             if chance.next() < often:
                 first = slips[Int(chance.next() * Float64(len(slips)))]
-            token = form.pick(logits, tok, reader, picker, first)
+            token = form.pick(Span(logits), tok, reader, picker, first)
         elif not form.fits(tok, reader, token) and not out.bad:
             out.bad = String("no way on with '", tok.decode_all([token]), "' after ", tok.decode_all(List[Int](Span(ids)[max(i - 30, 0) : i])))
         i += 1
@@ -298,8 +298,7 @@ def main() raises:
         slips.append(tok.encode(materialize[SLIPS[i]]())[0])
     slips.append(tok.ends[0])
     slips.append(tok.answer_ends[0])
-    var numbers = List[Float32](length=len(tok.is_mark_), fill=0)
-    var logits = Logits(unsafe_ptr=Pointer[Float32, MutUntrackedOrigin](unsafe_from_address=Int(numbers.unsafe_ptr())), length=len(numbers))
+    var logits = List[Float32](length=len(tok.is_mark_), fill=0)
     var chance = RandomNumbers(1)
     var wrong = 0
     var calls = 0

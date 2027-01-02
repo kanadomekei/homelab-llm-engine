@@ -10,7 +10,7 @@ from std.collections import Dict
 from base.json import *
 from text.forms import END, LONGEST_HEADER, NOWHERE, TextForm
 from text.grammar import Grammar, allowed
-from text.picking import Logits, Picker, likeliest
+from text.picking import NO_TOKEN_FITS, Picker
 from text.pieces import Says, without
 from text.readers import AnswerReader
 from text.tokenizer import Tokenizer
@@ -87,7 +87,7 @@ struct CallForm(Movable):
         var written = tok.word(token)
         return len(written) > 0 and self.form.after(self.state, written) != NOWHERE
 
-    def pick(mut self, logits: Logits, tok: Tokenizer, reader: AnswerReader, mut picker: Picker, first: Int) -> Int:
+    def pick[o: MutOrigin](mut self, logits: Span[Float32, o], tok: Tokenizer, reader: AnswerReader, mut picker: Picker, first: Int) raises -> Int:
         """`first` if that fits, else another token that does."""
         if self.state != NOWHERE and self.may_end():
             var lost = reader.family.headers and reader.inside and len(reader.inside.value()) >= LONGEST_HEADER
@@ -95,13 +95,9 @@ struct CallForm(Movable):
                 return self.end(reader)
         if self.fits(tok, reader, first):
             return first
-        for n in [16, 1024, len(logits)]:  # nearly always one of the first few fits
-            var fitting = List[Int]()
-            for token in likeliest(logits, n):
-                if self.fits(tok, reader, token):
-                    fitting.append(token)
-                    if not picker.chance:
-                        break
-            if len(fitting):
-                return picker.among(logits, fitting)
-        return first
+
+        def fits(token: Int) {mut self, imm} -> Bool:
+            return self.fits(tok, reader, token)
+
+        var other = picker.pick_fitting(logits, fits)
+        return other if other != NO_TOKEN_FITS else first
