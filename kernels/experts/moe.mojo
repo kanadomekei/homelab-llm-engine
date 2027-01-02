@@ -22,7 +22,7 @@ from .moe_steps import Columns, MOE_COPY_BLOCKS, _moe_kernel
 from shared.cache_state import *
 from shared.forms import ADDED, FormOf, TIMES, Weights, _packed
 
-comptime FEW = 8  # up to so many experts in use, each block works for one alone: that is faster for a single token
+comptime FEW = 8  # up to so many rows of work, each block works for one expert alone: that is faster for a single token
 
 
 def _check_pool(pool: Some[Tensor], host: Some[Tensor], num_slots: Int, num_experts: Int) raises:
@@ -156,11 +156,13 @@ struct ExpertCacheMoe:
                     block_dim=MOE_THREADS,
                 )
 
-        if most > FEW or not Form.FLOATS:
+        # Not by how many experts there are: eight could share the work of many tokens, for which `h` has no room
+        var few = rows <= FEW
+        if not few or not Form.FLOATS:
             _round[DIM](whole_x_p, imm_ptr[D](x), new, tokens, False, ctx)
         for turn in range((most + num_slots - 1) // num_slots):
             _resolve(imm_ptr[.uint32](starts).unsafe_bitcast[Int32](), state_row, num_experts, num_slots, tokens, ctx, turn)
-            if most <= FEW:
+            if few:
                 send[False]()
             else:
                 send[True]()

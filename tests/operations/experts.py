@@ -104,10 +104,11 @@ class Slots:
         assert not waiting
 
 
-def experts(name, form, act, most, all_here=False):
-    """`all_here`: every expert has a slot from the beginning, as the engine does it where they fit; then those in RAM must not be read."""
-    layers, layer, slots, dim, ffn = 2, 1, 32 if all_here else 12, 512, 256
-    c = SimpleNamespace(experts=32, k=4)
+def experts(name, form, act, most, all_here=False, count=32):
+    """There are `count` experts. `all_here`: every one has a slot from the beginning, as the engine does it where they fit; then those in
+    RAM must not be read."""
+    layers, layer, slots, dim, ffn = 2, 1, count if all_here else count * 3 // 8, 512, 256
+    c = SimpleNamespace(experts=count, k=4)
     shapes, per = ((2 * ffn, dim), (dim, ffn)), 17 if form == "q8_0" else 9
     hosts, plain = [], []
     for n, k in shapes:
@@ -150,6 +151,7 @@ def experts(name, form, act, most, all_here=False):
     # few experts, more than there are slots, and one token after the other with experts here, missing, and given up
     for tokens, among in (3, 9), (150, 32), (40, 10), *[(1, 32)] * 6, (2, 32), (70, 32):
         x, weight = chance.normal(size=(tokens, dim)), chance.uniform(size=(tokens, c.k))
+        among = min(among, count)
         index = np.stack([chance.permutation(among)[: c.k] for _ in range(tokens)]).astype(np.int32)
         y = back(model.execute(put(x), put(weight), put(index), *standing)[0])
         right = np.zeros((tokens, dim))
@@ -187,6 +189,7 @@ def check_experts():
     experts("NVFP4 with SiTU, as Inkling", "nvfp4", "situ", 0.02)
     experts("8 bits with SiTU, as Inkling's last layers", "q8_0", "situ", 0.02)
     experts("Q4_K, all in VRAM", "q4_k", "silu", 0.02, all_here=True)
+    experts("Q4_K, only eight", "q4_k", "silu", 0.02, count=8)
 
 
 def check_dense():

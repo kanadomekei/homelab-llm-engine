@@ -9,6 +9,7 @@ from extensibility import Input, MutableInput, Output, Tensor
 from extensibility.workspace import Workspace
 from max.gpu.host import DeviceContext
 
+from shared.agreed import SEEN_NUMBER
 from ..pointers import as_imm, as_mut, imm_ptr, mut_ptr, size, ws_mut
 from ..device import FEW_ROWS, JOIN_THREADS, MANY_ROWS, MOST_BLOCKS, _few_rows, _join_kernel, _kernel, _threads
 from .scores import ByDistance, Everything, OverChosen, Scores, WithSinks
@@ -174,8 +175,8 @@ struct AttentionStepOverChosen:
         ws: Some[Workspace],
         ctx: DeviceContext,
     ) raises:
-        if size[0](seen) != size[0](q):
-            raise Error("attention: `seen` must have a row for each token")
+        if size[0](seen) != size[0](q) or size[1](seen) * SEEN_NUMBER < size[1](kv):
+            raise Error("attention: `seen` must have a row for each token, and a bit for every block of positions")
         _attend[OverChosen, HEAD, SHARE, SCALED](y, q, kv, start, ws, 0, OverChosen(imm_ptr[.uint16](seen), size[1](seen)), ctx)
 
 
