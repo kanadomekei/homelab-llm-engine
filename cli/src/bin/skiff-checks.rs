@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -110,6 +111,7 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
             (names.iter().map(one).collect::<Result<_, _>>()?, vec![models::find_file(root, model)?])
         }
     };
+    let files = commit(root); // now, as somebody may change them while the checks run
     let (programs, mut failed) = compile(root, &chosen)?;
     let mut unseen = vec![];
     if args.is_empty() {
@@ -123,7 +125,7 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
         }
     }
     // one that cannot be compiled is said at the end, and keeps none of the others from running
-    for check in chosen.into_iter().filter(|c| c.given == Given::Template || programs.contains_key(c.name)) {
+    for check in chosen.iter().filter(|c| c.given == Given::Template || programs.contains_key(c.name)) {
         let models: Vec<_> = if check.needs_model() { with.iter().map(Some).collect() } else { vec![None] };
         for model in models {
             let name = check.name.to_string() + &model.map(|m| format!(" with {}", m.name)).unwrap_or_default();
@@ -137,11 +139,38 @@ fn run(root: &Path, args: &[String]) -> Result<i32, Problem> {
         println!("NOT CHECKED, as their files are in none of your folders (pixi run models FOLDER...): {}", unseen.join(", "));
     }
     if failed.is_empty() {
+        if let ([_, ..], [model]) = (args, &with[..]) {
+            note(root, &model.name, &files, &chosen.iter().map(|c| c.name).collect::<Vec<_>>())?;
+        }
         println!("all is right");
         return Ok(0);
     }
     println!("FAILED: {}", failed.join(", "));
     Ok(1)
+}
+
+/// What the files are that are checked: the last commit, and whether something has changed since.
+fn commit(root: &Path) -> String {
+    let git = |words: &[&str]| {
+        let out = Command::new("git").arg("--no-optional-locks").arg("-C").arg(root).args(words).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    match (git(&["rev-parse", "--short=12", "HEAD"]), git(&["status", "--porcelain"])) {
+        (Some(commit), Some(changes)) if changes.is_empty() => format!("{commit} (clean)"),
+        (Some(commit), _) => format!("{commit} (with changes)"),
+        _ => "no commit".into(),
+    }
+}
+
+/// Adds a line to data/cases/MODEL/passed.txt: GitHub cannot run the checks on the GPU, so only this says later which have passed with what.
+fn note(root: &Path, model: &str, files: &str, names: &[&str]) -> Result<(), Problem> {
+    let date = Command::new("date").arg("+%Y-%m-%d %H:%M").output()?;
+    let date = String::from_utf8_lossy(&date.stdout);
+    let folder = root.join("data/cases").join(model);
+    fs::create_dir_all(&folder)?;
+    let mut all = fs::OpenOptions::new().create(true).append(true).open(folder.join("passed.txt"))?;
+    writeln!(all, "{} {files}: {}", date.trim(), names.join(" "))?;
+    Ok(())
 }
 
 fn unknown(name: &str) -> String {
@@ -316,6 +345,33 @@ mod tests {
             }
         }
         assert!(uses(&root.join("tests/engine/test_kernels.mojo"), "kernels") && uses(&root.join("tests/engine/test_places.mojo"), "engine"));
+    }
+
+    #[test]
+    fn what_has_passed_is_noted() {
+        let root = std::env::temp_dir().join(format!("llm-passed-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let git = |words: &[&str]| {
+            let who = ["-c", "user.name=test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false"];
+            assert!(Command::new("git").arg("-C").arg(&root).args(who).args(words).stdout(Stdio::null()).status().unwrap().success());
+        };
+        let mut seen = vec![commit(&root)];
+        git(&["init", "--quiet"]);
+        fs::write(root.join(".gitignore"), "/data/\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "--message", "one"]);
+        seen.push(commit(&root));
+        fs::write(root.join("new"), "").unwrap();
+        seen.push(commit(&root));
+        note(&root, "m", &seen[1], &["numbers"]).unwrap();
+        note(&root, "m", &seen[2], &["kernels", "answers"]).unwrap();
+        let noted = fs::read_to_string(root.join("data/cases/m/passed.txt")).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(seen[0], "no commit");
+        assert!(seen[1].len() == 20 && seen[1].ends_with(" (clean)") && seen[2].ends_with(" (with changes)"), "{seen:?}");
+        let lines: Vec<_> = noted.lines().collect();
+        assert!(lines.len() == 2 && lines[0].starts_with("20") && lines[0].ends_with(" (clean): numbers"), "{noted}");
+        assert!(lines[1].ends_with(" (with changes): kernels answers"), "{noted}");
     }
 
     #[test]
