@@ -73,12 +73,12 @@
 | `families/gemma4.py`、`gpt_oss.py`、`qwen36.py`、`qwen4.py`、`lfm25.py`、`inkling.py` | そのモデルだけのもの。大きさ、層の組み立て、重みの名前 |
 | `families/qwen.py` | Qwen3.6とQwen4に共通のもの |
 | `__main__.py` | 準備の全体。設計図と重みを、エンジンが読む形で保存する |
-| `gguf/file.py`、`forms.py`、`weights.py` | GGUFを読む、重みの形式（普通の数に戻す、GPUの計算が読む並びにする）、部品が受け取る形にする |
+| `gguf/file.py`、`forms.py`、`weights.py` | GGUFを読む（誰も読まなかった名前も分かる）、重みの形式（普通の数に戻す、GPUの計算が読む並びにする）、部品が受け取る形にし、設計図と合うかを比べる |
 | `graph/sizes.py`、`definition.py`、`whole.py` | どのモデルにも共通の骨組み。大きさ、グラフの入力の名前、層を順に通る道 |
 | `graph/modules.py`、`operations.py` | 層の部品、GPUの計算の呼び出し |
 | `graph/memories.py` | 層が会話の何を覚えるか（全部・最近の分・決まった大きさ）。エンジンも同じ3つの名前を使う |
 | `saving/graph.py`、`about.py` | 設計図を書き出す、エンジンが読む `model.json` を書く |
-| `saving/tokens.py`、`sources.py` | 文字の変換に要るものと会話の形を取り出す、準備に使ったコードを覚える |
+| `saving/tokens.py`、`sources.py` | 文字の変換に要るものと会話の形を取り出す（系統ごとの違いもここ）、準備に使ったコードを覚える |
 | `agreed.py` | `format/` の約束を読み、Mojo用のファイル（`shared/agreed.mojo`、`engine/front/agreed.mojo`）にする |
 
 | `format/` | 内容 |

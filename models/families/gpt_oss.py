@@ -9,7 +9,6 @@ from max import functional as F
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.gguf.weights import Weights
 from models.graph.definition import Definition
 from models.graph.memories import ALL, WINDOW, Memory
 from models.graph.modules import CachedExperts, Linear, norm
@@ -114,8 +113,8 @@ class GptOss(Definition):
         c = self.c
         return Stack(c, [Layer(l, c) for l in range(c.layers)], norm(c))
 
-    def weights(self):
-        f, out = self.file, Weights(self.file)
+    def weights(self, out):
+        f = self.file
         beside = lambda *names: np.concatenate([f.floats(n) for n in names], -1)
         out["model.last.weight"] = f.floats("output_norm.weight")
         out.matrix("model.head", "output.weight")
@@ -126,4 +125,3 @@ class GptOss(Definition):
             out.matrix(name + "attention.out", blk + "attn_output.weight")
             out[name + "attention.bias"] = beside(*(f"{blk}attn_{m}.bias" for m in "qkv"))
             out[name + "experts.gate_up_bias"] = beside(*(f"{blk}ffn_{m}_exps.bias" for m in ("gate", "up")))
-        return out

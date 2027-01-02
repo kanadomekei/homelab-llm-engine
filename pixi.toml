@@ -49,7 +49,7 @@ test = { cmd = "data/cargo/release/skiff-checks", depends-on = ["_cli"], descrip
 test-quick = { cmd = "data/cargo/release/skiff-checks", depends-on = ["_cli"], description = "Of these, the ones that need no GPU, with every prepared model" }
 test-operations = { cmd = "data/cargo/release/skiff limit python -m tests.operations", depends-on = ["_cli"], env = { MEM = "16", WATCH = "1" }, description = "Checks our GPU operations against plain calculations, without a model: [attention distance mixing choose delta experts dense]" }
 test-unchanged = { cmd = "data/cargo/release/skiff limit python -m tests.unchanged", depends-on = ["_cli"], env = { MEM = "12", WATCH = "1" }, description = "Whether the models' graphs and the kernels' machine code are as recorded, without the GPU: [NAME...] [weights] [again]" }
-test-preparing = { cmd = "python -m tests.preparing", description = "Whether mistakes are noticed while a model is prepared" }
+test-preparing = { cmd = "python -m tests.preparing", description = "Whether mistakes are noticed while a model is prepared, with tiny models that are made up" }
 test-server = { cmd = "python tests/server/api.py", description = "Checks a running server through OpenAI's library: [PORT] [KEY] [MODEL]" }
 test-hours = { cmd = "python tests/server/endurance.py", depends-on = ["_cli"], description = "Uses the server for hours, with badly behaved clients: [HOURS] [MODEL...]" }
 test-memory = { cmd = "python tests/server/memory.py", description = "Whether a running server grows with use: PORT KEY ROUNDS [short]" }

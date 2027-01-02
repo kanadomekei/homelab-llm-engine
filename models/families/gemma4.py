@@ -10,7 +10,6 @@ from max.nn import Module
 from max.nn.norm import rms_norm
 from max.tensor import Tensor
 
-from models.gguf.weights import Weights
 from models.graph.definition import Definition
 from models.graph.memories import ALL, WINDOW, Memory
 from models.graph.modules import CachedExperts, Dense, Linear, norm
@@ -141,8 +140,8 @@ class Gemma4(Definition):
         c = self.c
         return Capped(c, [Layer(l, c) for l in range(c.layers)])
 
-    def weights(self):
-        f, c, out = self.file, self.c, Weights(self.file)
+    def weights(self, out):
+        f, c = self.file, self.c
         out["model.last.weight"] = f.floats("output_norm.weight")
         out.as_it_is("model.head", "token_embd.weight")
         for l in range(c.layers):
@@ -155,9 +154,3 @@ class Gemma4(Definition):
             out.norms(name + "attention.norms", *(f"{blk}attn_{m}_norm.weight" for m in "qk"), eps=c.eps)
             gate_up = [f"{blk}ffn_{m}.weight" for m in ("gate", "up")]
             out.dense(name + "dense", gate_up, blk + "ffn_down.weight", as_it_is=True)
-        return out
-
-    def expert_files(self, l):
-        if l < self.c.without:
-            return [], []
-        return [f"blk.{l}.ffn_gate_up_exps.weight"], [f"blk.{l}.ffn_down_exps.weight"]

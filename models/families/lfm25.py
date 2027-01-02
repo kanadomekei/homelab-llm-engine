@@ -1,4 +1,5 @@
-"""LFM2.5-24B-A2B from a GGUF file. Matrices other than the experts' are computed in Q4_0 if all are in that form, else in 8 bits.
+"""LFM2.5-24B-A2B from a GGUF file. If its first matrix is in Q4_0, all but the experts' and the word table must be, and are
+computed in that form. Else they are computed in 8 bits.
 
 MAX's library has only the smaller LFM2 models without experts, in its old style, so the layers are put together here from MAX's parts,
 as Hugging Face's transformers does it (Apache 2.0, models/lfm2_moe). Three of four layers have no attention: they mix each token with
@@ -9,7 +10,6 @@ from max import functional as F
 from max.nn import Module
 from max.tensor import Tensor
 
-from models.gguf.weights import Weights
 from models.graph.definition import Definition
 from models.graph.memories import ALL, FIXED, Memory
 from models.graph.modules import Attention, CachedExperts, Dense, Linear, TopRouter, norm
@@ -90,8 +90,8 @@ class Lfm25(Definition):
         c = self.c
         return Stack(c, [Layer(l, c) for l in range(c.layers)], norm(c))
 
-    def weights(self):
-        f, c, out = self.file, self.c, Weights(self.file)
+    def weights(self, out):
+        f, c = self.file, self.c
         matrix = out.as_it_is if c.form == "q4_0" else out.matrix
         out["model.last.weight"] = f.floats("token_embd_norm.weight")
         out.matrix("model.head", "token_embd.weight")
@@ -113,4 +113,3 @@ class Lfm25(Definition):
             else:
                 out[name + "second.router.weight"] = f.floats(blk + "ffn_gate_inp.weight")
                 out[name + "second.router.bias"] = f.floats(blk + "exp_probs_b.bias")
-        return out

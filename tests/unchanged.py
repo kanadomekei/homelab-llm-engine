@@ -96,9 +96,9 @@ def model_files():
     }
 
 
-def graph_of(made):
+def graph_of(made, whole):
     """The graph line by line, and what the engine is told besides."""
-    text = str(made.traced().graph.module.mlir_module)
+    text = str(made.traced(whole).graph.module.mlir_module)
     told = asdict(about(made, {}, 0, ""))
     return [
         *re.sub(r",? ?_kernel_library_paths = \[.*?\]", "", text).splitlines(),
@@ -110,8 +110,8 @@ def graph_of(made):
     ]
 
 
-def weights_of(made):
-    for name, a in made.weights().items():
+def weights_of(made, whole):
+    for name, a in made.read(whole).items():
         yield f"{name} {a.dtype} {[*a.shape]} {number(memoryview(np.ascontiguousarray(a)).cast('B'))}"
 
 
@@ -176,9 +176,10 @@ def main(args):
             print(f"NOT CHECKED: {name}, as its file is in none of your folders (pixi run models FOLDER...)")
         else:
             made = definition_of(files[name])(files[name])
-            compare(name, CASES / name / "graph.txt", graph_of(made), again)
+            whole = made.whole()
+            compare(name, CASES / name / "graph.txt", graph_of(made, whole), again)
             if weights:
-                compare(f"{name}, weights", CASES / name / "weights.txt", weights_of(made), again)
+                compare(f"{name}, weights", CASES / name / "weights.txt", weights_of(made, whole), again)
     print(
         "OK"
         if not failed
