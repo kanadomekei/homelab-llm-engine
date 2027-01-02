@@ -50,8 +50,6 @@ impl State {
     }
 }
 
-/// What models/ writes, and before version 8 not in a folder for each GPU but in the model's own.
-const FILES: [&str; 7] = ["graph.mef", "weights.bin", "model.json", "tokens.bin", "tokens.json", "chat.json", "ready.json"];
 const FP8: &str = "-fp8";
 const MOMENT: Duration = Duration::from_millis(50); // in which models/ renames a few files
 
@@ -67,9 +65,7 @@ fn chosen(root: &Path, model: &str) -> String {
 
 /// Whether the model's conversations are kept in 8 bits, as was chosen when it was prepared the last time.
 pub fn fp8_kv(root: &Path, model: &str) -> bool {
-    let chosen = chosen(root, model);
-    let before = || read(&all_of(root, model)).is_some_and(|r| r.fp8_kv);
-    chosen.ends_with(FP8) || (chosen.is_empty() && before())
+    chosen(root, model).ends_with(FP8)
 }
 
 /// The folder for this PC's GPU, whether there is something in it or not.
@@ -85,13 +81,9 @@ pub fn folder(root: &Path, model: &str) -> PathBuf {
     folder_with(root, model, fp8_kv(root, model))
 }
 
-/// From now on this one is in use. What an older version left in the model's own folder is not needed any more.
+/// From now on this one is in use.
 pub fn choose(root: &Path, model: &str, folder: &Path) -> Result<(), Problem> {
-    let all = all_of(root, model);
-    fs::write(all.join("chosen"), folder.file_name().ok_or("a folder without a name")?.as_encoded_bytes())?;
-    for name in FILES {
-        let _ = fs::remove_file(all.join(name));
-    }
+    fs::write(all_of(root, model).join("chosen"), folder.file_name().ok_or("a folder without a name")?.as_encoded_bytes())?;
     Ok(())
 }
 
@@ -146,8 +138,7 @@ pub fn names(root: &Path) -> Vec<String> {
 
 /// Whether there is something in a model's folder, also from another version or for another GPU.
 fn prepared_once(all: &Path) -> bool {
-    let inner = fs::read_dir(all).into_iter().flatten().flatten().map(|f| f.path());
-    inner.chain([all.to_path_buf()]).any(|folder| folder.join("ready.json").exists())
+    fs::read_dir(all).into_iter().flatten().flatten().any(|folder| folder.path().join("ready.json").exists())
 }
 
 fn read(folder: &Path) -> Option<Ready> {
@@ -312,17 +303,14 @@ mod tests {
     fn a_model_can_be_prepared_in_two_ways() {
         let root = std::env::temp_dir().join(format!("llm-chosen-{}", std::process::id()));
         let all = root.join("data/prepared/m");
-        fs::create_dir_all(all.join("kv")).unwrap();
-        let old = serde_json::json!({"version": 7, "ram": 1, "fp8_kv": true, "sources": {}, "tools": ""});
-        fs::write(all.join("ready.json"), old.to_string()).unwrap(); // as version 7 left it
-        let before = (names(&root), fp8_kv(&root, "m"), ready(&root, "m").is_some());
+        fs::create_dir_all(&all).unwrap();
+        let before = fp8_kv(&root, "m");
         choose(&root, "m", &folder_with(&root, "m", false)).unwrap();
-        let first = (fp8_kv(&root, "m"), all.join("ready.json").exists(), all.join("kv").exists());
+        let first = (fp8_kv(&root, "m"), folder(&root, "m") == folder_with(&root, "m", false));
         choose(&root, "m", &folder_with(&root, "m", true)).unwrap();
         let second = (fp8_kv(&root, "m"), folder(&root, "m") == folder_with(&root, "m", true));
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(before, (vec!["m".to_string()], true, false));
-        assert_eq!((first, second), ((false, false, true), (true, true)));
+        assert_eq!((before, first, second), (false, (false, true), (true, true)));
     }
 
     #[test]
